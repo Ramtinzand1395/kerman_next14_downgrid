@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MongoClient, ObjectId } from "mongodb";
 import { MongoMemoryReplSet } from "mongodb-memory-server";
-import { readinessIndexes } from "./scripts/payment-readiness-indexes.mjs";
+import { inspectConversionSupport, readinessIndexes } from "./scripts/payment-readiness-indexes.mjs";
 import { loadApplication } from "./scripts/test-load-application.mjs";
 
 test("migration index definitions match schemas and named identity indexes", () => {
@@ -33,6 +33,25 @@ test("migration index definitions match schemas and named identity indexes", () 
   }
 });
 
+test("conversion requires a MongoDB 6.0+ primary and readable stable FCV", async () => {
+  const primary = { setName: "local", isWritablePrimary: true, maxWireVersion: 17 };
+  const admin = (fcv) => ({ command: async () => ({ featureCompatibilityVersion: fcv }) });
+  for (const hello of [
+    { ...primary, maxWireVersion: 13 }, { ...primary, isWritablePrimary: false },
+    { ...primary, msg: "isdbgrid" }, { ...primary, setName: undefined },
+  ]) {
+    assert.equal((await inspectConversionSupport(admin({ version: "6.0" }), hello)).supported, false);
+  }
+  for (const fcv of [{ version: "5.0" }, { version: "6.0", targetVersion: "7.0" }, { version: "6.0", previousVersion: "7.0" }, null]) {
+    assert.equal((await inspectConversionSupport(admin(fcv), primary)).supported, false);
+  }
+  const unavailable = { command: async () => { throw Object.assign(new Error("private details"), { code: 13 }); } };
+  assert.deepEqual(await inspectConversionSupport(unavailable, primary), {
+    supported: false, maxWireVersion: 17, reason: "conversion_fcv_unavailable", code: 13,
+  });
+  assert.equal((await inspectConversionSupport(admin({ version: "6.0" }), primary)).supported, true);
+});
+
 test("approved migration on an isolated replica set", {
   skip: process.env.PAYMENT_READINESS_LOCAL_TESTS !== "true", timeout: 120_000,
 }, async (t) => {
@@ -48,6 +67,11 @@ test("approved migration on an isolated replica set", {
     "scripts/migrate-payment-readiness.mjs", ...args, "--database", db.databaseName,
   ], { encoding: "utf8", env: { ...process.env, MONGODB_URI: uri }, timeout: 30_000 });
   const approval = ["--apply", "--approval", "CHG-TEST"];
+  const installLegacyIndexes = async (db) => {
+    await db.collection("orders").createIndex({ paymentAuthority: 1 }, { sparse: true });
+    await db.collection("couponusages").createIndex({ order: 1 });
+  };
+  const byName = async (db, collection, name) => (await db.collection(collection).indexes()).find((index) => index.name === name);
 
   await t.test("dry run, approved create, and replay preserve unrelated indexes", async () => {
     const db = client.db("indexes_ok");
@@ -89,6 +113,102 @@ test("approved migration on an isolated replica set", {
     assert.equal(plan.find((i) => i.name === "order_1").duplicateGroups, 1);
     assert.equal(plan.find((i) => i.name === "unique_google_subject").duplicateGroups, 1);
     assert.equal(await db.listCollections({ name: "hybridcheckouts" }).hasNext(), false);
+  });
+
+  await t.test("convert both exact legacy indexes in place, preserving sparse behavior, documents and unrelated indexes", async () => {
+    const db = client.db("convert_ok");
+    await installLegacyIndexes(db);
+    await db.collection("orders").createIndex({ internal: 1 });
+    const original = [{ paymentAuthority: "one" }, { note: "no authority" }, { note: "another without authority" }];
+    await db.collection("orders").insertMany(original);
+    const usage = { order: new ObjectId() };
+    await db.collection("couponusages").insertOne(usage);
+    const dry = invoke(db, ["indexes"]);
+    assert.equal(dry.status, 0, dry.stderr);
+    const plan = JSON.parse(dry.stdout);
+    assert.equal(plan.conversionSupport.supported, true);
+    assert.equal(plan.indexes.filter((index) => index.action === "convert" && !index.prepared).length, 2);
+    assert.equal(plan.indexes.filter((index) => index.action === "create").length, 7);
+    assert.equal((await byName(db, "orders", "paymentAuthority_1")).prepareUnique, undefined);
+    assert.equal((await byName(db, "orders", "paymentAuthority_1")).unique, undefined);
+    assert.equal(await db.listCollections({ name: "hybridcheckouts" }).hasNext(), false);
+    const applied = invoke(db, ["indexes", ...approval]);
+    assert.equal(applied.status, 0, applied.stderr);
+    for (const phase of ["prepare", "validate", "finalize"]) {
+      assert.equal([...applied.stdout.matchAll(new RegExp(`"conversion":"${phase}"`, "g"))].length, 2);
+    }
+    const orderIndex = await byName(db, "orders", "paymentAuthority_1");
+    assert.equal(orderIndex.unique, true);
+    assert.equal(orderIndex.sparse, true);
+    const couponIndex = await byName(db, "couponusages", "order_1");
+    assert.equal(couponIndex.unique, true);
+    assert.ok(!couponIndex.sparse);
+    assert.ok(await byName(db, "orders", "internal_1"));
+    assert.deepEqual(await db.collection("orders").find().toArray(), original);
+    assert.deepEqual(await db.collection("couponusages").findOne(), usage);
+    await assert.rejects(db.collection("orders").insertOne({ paymentAuthority: "one" }), { code: 11000 });
+    await assert.rejects(db.collection("couponusages").insertOne({ order: usage.order }), { code: 11000 });
+    const replay = invoke(db, ["indexes", ...approval]);
+    assert.equal(replay.status, 0, replay.stderr);
+    const final = JSON.parse(replay.stdout).indexes;
+    assert.equal(final.length, 9);
+    assert.ok(final.every((index) => index.action === "present"));
+  });
+
+  await t.test("duplicate legacy data blocks all work, including an interrupted prepared index", async () => {
+    const db = client.db("convert_duplicate");
+    await installLegacyIndexes(db);
+    await db.collection("orders").insertMany([{ paymentAuthority: "private-duplicate" }, { paymentAuthority: "private-duplicate" }]);
+    for (const prepared of [false, true]) {
+      if (prepared) await db.command({ collMod: "orders", index: { name: "paymentAuthority_1", prepareUnique: true } });
+      const report = invoke(db, ["indexes", ...approval]);
+      assert.equal(report.status, 1);
+      assert.doesNotMatch(report.stdout + report.stderr, /private-duplicate/);
+      const index = JSON.parse(report.stdout).indexes.find((entry) => entry.name === "paymentAuthority_1");
+      assert.equal(index.reason, "unique_data_conflict");
+      assert.equal(index.duplicateGroups, 1);
+      const unchanged = await byName(db, "orders", "paymentAuthority_1");
+      assert.equal(Boolean(unchanged.prepareUnique), prepared);
+      assert.equal(unchanged.unique, undefined);
+      assert.equal((await byName(db, "couponusages", "order_1")).prepareUnique, undefined);
+      assert.equal(await db.listCollections({ name: "hybridcheckouts" }).hasNext(), false);
+    }
+  });
+
+  await t.test("resume after preparation or after one completed conversion", async () => {
+    for (const firstFinalized of [false, true]) {
+      const db = client.db(`convert_resume_${firstFinalized}`);
+      await installLegacyIndexes(db);
+      await db.command({ collMod: "orders", index: { name: "paymentAuthority_1", prepareUnique: true } });
+      if (firstFinalized) {
+        await db.command({ collMod: "orders", index: { name: "paymentAuthority_1", unique: true } });
+        await db.command({ collMod: "couponusages", index: { name: "order_1", prepareUnique: true } });
+      }
+      const dry = invoke(db, ["indexes"]);
+      assert.equal(dry.status, 0, dry.stderr);
+      assert.equal(JSON.parse(dry.stdout).indexes.filter((index) => index.action === "convert" && index.prepared).length, 1);
+      const applied = invoke(db, ["indexes", ...approval]);
+      assert.equal(applied.status, 0, applied.stderr);
+      assert.equal([...applied.stdout.matchAll(/"conversion":"prepare"/g)].length, firstFinalized ? 0 : 1);
+      assert.equal((await byName(db, "orders", "paymentAuthority_1")).unique, true);
+      assert.equal((await byName(db, "couponusages", "order_1")).unique, true);
+    }
+  });
+
+  await t.test("reject wrong legacy names, sparse options, hidden indexes and same-name different keys", async () => {
+    for (const [suffix, key, options] of [
+      ["wrong_name", { paymentAuthority: 1 }, { name: "other_name", sparse: true }],
+      ["hidden", { paymentAuthority: 1 }, { sparse: true, hidden: true }],
+      ["wrong_key", { unrelated: 1 }, { name: "paymentAuthority_1", sparse: true }],
+    ]) {
+      const db = client.db(`convert_bad_${suffix}`);
+      await db.collection("orders").createIndex(key, options);
+      await db.collection("couponusages").createIndex({ order: 1 }, { sparse: true });
+      const rejected = invoke(db, ["indexes", ...approval]);
+      assert.equal(rejected.status, 1);
+      assert.equal(JSON.parse(rejected.stdout).indexes.filter((entry) => entry.reason === "incompatible_existing_index").length, 2);
+      assert.equal(await db.listCollections({ name: "hybridcheckouts" }).hasNext(), false);
+    }
   });
 
   await t.test("four pinned charges only, with evidence, atomic rejection and safe replay", async () => {

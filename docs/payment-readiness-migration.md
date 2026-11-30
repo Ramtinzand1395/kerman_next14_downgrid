@@ -18,52 +18,74 @@ The migration has separate `indexes` and `charges` operations. Both default to d
 | `users` | `unique_google_subject` | Ascending `googleSubject`, unique, partial on strings |
 | `emaillinkchallenges` | `expiresAt_1` | Ascending TTL on `expiresAt`, `expireAfterSeconds: 0` |
 
-The first six and the TTL definitions match the Mongoose models. The identity indexes match the User string paths, the existing email index migration, and the exact names checked by the Google linking route. The migration checks key order, options, and name collisions, and checks qualifying rows for duplicates before building new unique indexes. A blocked item prevents all builds for that run. Non-simple target collection collations and unexpected multikey values require review. MongoDB enforces uniqueness again during each index build. DDL builds are separate operations, so an interrupted apply can leave a subset installed. Re-run dry-run before retrying. Repeated apply skips compatible existing indexes. The TTL can expire existing email verification challenges once built. It applies only to that challenge collection.
+The first six and the TTL definitions match the Mongoose models. The identity indexes match the User string paths, the existing email index migration, and the exact names checked by the Google linking route. The migration checks key order, options, and name collisions, and checks qualifying rows for duplicates before any DDL. A blocked item prevents all mutations for that run. Non-simple target collection collations and unexpected multikey values require review. The TTL applies only to the email verification challenge collection.
+
+The follow-up production preflight identified seven indexes to create and two exact non-unique indexes to convert in place. `orders.paymentAuthority_1` is ascending and sparse, and `couponusages.order_1` is ascending and non-sparse. The owner reported 5 order rows and 0 coupon usage rows with no duplicate, missing, null, or array keys. Recheck against current data before applying. The CLI dry run uses read-only catalog and data queries. It reports both indexes as `convert`, including `prepared: true` if a previous attempt reached that stage. It never sends `collMod` in CLI dry-run mode.
+
+For in-place conversion the script requires a writable replica-set primary running MongoDB 6.0 or later (wire version 17 or newer) and a stable `featureCompatibilityVersion` of 6.0 or later. The approved apply sets `prepareUnique: true`, then issues MongoDB's `collMod` uniqueness check with `dryRun: true`, then finalizes `unique: true`. It prepares and validates both indexes before finalizing either and handles previously prepared or finalized indexes on a later run. This preserves sparse behavior on `orders`, both index names, existing documents, and unrelated indexes. Only after conversions succeed does the script build the missing indexes. DDL statements are separate operations. After any interruption, capture a fresh read-only plan and check the change record before resuming. [MongoDB in-place conversion](https://www.mongodb.com/docs/manual/core/index-unique/convert-to-unique/)
 
 ## VPS preparation and dry run
 
-Run as the approved repository operator with Node 24. Use a detached audit worktree and the full, reviewed feature-branch SHA containing this migration. Use the private credential files below with mode `0600`. Configure each with an explicit `/test` database component in `MONGODB_URI` and verify the cluster in the provider console. Database name alone cannot distinguish production from staging.
+Run as the approved repository operator with Node 24. Update the existing detached audit worktree to the full, reviewed feature-branch SHA. Use the private credential files below with mode `0600`. Configure each with an explicit `/test` database component in `MONGODB_URI` and verify the cluster in the provider console. Database name alone cannot distinguish production from staging.
 
 ```bash
 set -eu
 set +x
 umask 077
-repo="$HOME/projects/kerman_next14_downgrid"
 audit_checkout="$HOME/projects/kermanatari-payment-audit"
 private="$HOME/.config/kermanatari"
-cd "$repo"
+cd "$audit_checkout"
+test -z "$(git status --porcelain)"
 git fetch origin refs/heads/feature/profile-support-email-wallet
 printf 'Reviewed full migration SHA: '
 read -r migration_sha
 test "$(git rev-parse FETCH_HEAD)" = "$migration_sha"
-git worktree add --detach "$audit_checkout" "$migration_sha"
-cd "$audit_checkout"
-npm ci --ignore-scripts
+previous_sha=$(git rev-parse HEAD)
+git switch --detach "$migration_sha"
+if ! test -f node_modules/mongodb/package.json || ! git diff --quiet "$previous_sha" "$migration_sha" -- package-lock.json; then
+  npm ci --ignore-scripts
+fi
 
+baseline=$(mktemp "$private/payment-indexes-before.XXXXXX")
+printf 'Preflight report: %s\n' "$baseline"
 env -u MONGODB_URI -u NODE_OPTIONS node --env-file="$private/mongo-audit.env" \
   scripts/migrate-payment-readiness.mjs indexes --database test \
-  > "$private/payment-indexes-before.json"
-cat "$private/payment-indexes-before.json"
+  > "$baseline"
+cat "$baseline"
 ```
 
-Review the preflight with the database owner. A same-key or same-name index with different options requires a separate decision. Conflicting keys and records stay in place. The `mongo-audit.env` identity needs database-level read and index listing access. `mongo-index.env` uses a separate identity with those reads and scoped creation permissions on the target collections. When a target collection is absent, the approved scope must allow its implicit creation. `mongo-charge-maintenance.env` uses a third identity with reads on `wallets`, `temppayments` and `wallettransactions` and update permission only on `wallettransactions`.
+Review the preflight with the database owner. Before the first apply, expect seven `create`, two `convert`, zero `blocked`, and `conversionSupport.supported: true`. Any different state needs review or an explanation from the recorded progress.
+
+| Credential | Minimum access for this procedure |
+| --- | --- |
+| `mongo-audit.env` | `listCollections` on `test`, `listIndexes` and `find` on the target collections, and cluster `getParameter` for the FCV query on `admin`. Use a read-only account. |
+| `mongo-index.env` | The same inspection access plus `collMod` on `test.orders` and `test.couponusages`, and `createIndex` on the collections with missing indexes. Allow collection creation within that scope if a target does not exist. Document update, delete, and index-drop privileges are unnecessary. |
+| `mongo-charge-maintenance.env` | Reads on `wallets`, `temppayments` and `wallettransactions`, plus `update` on `wallettransactions`. Used only for the separately approved charge procedure. |
+
+If the provider restricts FCV inspection or `collMod`, stop and request a provider-supported procedure with its own approval. The migration treats an unreadable FCV as unverified and refuses to proceed. [MongoDB privilege actions](https://www.mongodb.com/docs/manual/reference/privilege-actions/) · [Read the FCV](https://www.mongodb.com/docs/manual/reference/command/setfeaturecompatibilityversion/#get-featurecompatibilityversion)
 
 ### Index apply after explicit approval
 
-Verify a current restorable backup and review the existing challenge TTL exposure. Serialize this index operation with other schema work. Capture the dry-run baseline before applying. Run this block only with the owner's approved index change ID.
+Verify a current restorable backup and review the existing challenge TTL exposure. Reserve a quiet maintenance window because `collMod` can lock the target collection. Serialize this operation with other DDL, including automated index changes and any server or FCV upgrade. Capture the dry-run baseline before applying. Run this block only with the owner's approved index change ID covering both conversions and the seven creates.
 
 ```bash
 cd "$HOME/projects/kermanatari-payment-audit"
+set -eu
+set +x
+umask 077
 private="$HOME/.config/kermanatari"
 printf 'Approved index change ID: '
 read -r index_change
 env -u MONGODB_URI -u NODE_OPTIONS node --env-file="$private/mongo-index.env" \
-  scripts/migrate-payment-readiness.mjs indexes --database test --apply --approval "$index_change"
+  scripts/migrate-payment-readiness.mjs indexes --database test --apply --approval "$index_change" \
+  >> "$private/payment-index-apply.log" 2>&1
 env -u MONGODB_URI -u NODE_OPTIONS node --env-file="$private/mongo-audit.env" \
   scripts/migrate-payment-readiness.mjs indexes --database test
 ```
 
-The final dry run must show all nine as `present` before the index change is accepted. Preserve the original baseline and the change log to distinguish newly built indexes from pre-existing ones.
+The apply checks that all nine indexes are `present`. Confirm the same in the final read-only run before accepting the change. Preserve the original baseline and the change log to distinguish newly built indexes from pre-existing ones. If the command fails after a conversion starts, retry only after a new dry run and explicit approval to resume. An index that remains prepared rejects new duplicates even before finalization. The log reports failure phase and numeric server code without including any conflicting document IDs.
+
+If in-place conversion is unsupported, stop. Under a separate change approval, the DBA can plan a supported replica-set upgrade and rehearse this migration on a restored copy. If an upgrade is unavailable, rehearse a targeted unique replacement on a restored copy, preserving the order index's sparse option. Confirm whether the server allows the old and new indexes side by side, and document the exact index definitions, writer pause, application compatibility, recovery, and any retirement of the old index. Execute such a replacement only through the separately approved DBA procedure. This script never drops or replaces an index.
 
 ## The four owner test charges
 
@@ -108,8 +130,18 @@ The operation marks the four ledger rows `failed` in one transaction and records
 
 ## Rollback
 
+- If an index is only prepared, the preferred recovery is to leave the duplicate guard in place, investigate the failure, and resume after approval. If the DBA must revert the guard, first verify the exact name, key and sparse option with `listIndexes`, confirm that `prepareUnique: true` is present and `unique: true` is absent, and obtain a separate rollback approval. On the verified `test` database, run **only** the applicable command below with the scoped `collMod` identity. Then re-run the read-only plan.
+- Once finalized, MongoDB does not support reverting `unique` to `false` with `collMod`. Keep the converted index during an application rollback. A downgrade that actually requires removal of the uniqueness constraint needs a separately approved replacement and restore rehearsal. [MongoDB `collMod` limitations](https://www.mongodb.com/docs/manual/reference/command/collmod/)
 - Leave compatible additive indexes in place during normal application rollback. If a particular index must be removed, obtain separate approval. Compare the saved preflight and the execution log and confirm that the exact name and definition were created by this change and are unused by the running version. Remove only that named index with the DBA's scoped credential and `db.getCollection("<reviewed collection>").dropIndex("<reviewed exact name>")` in the verified database. A pre-existing or concurrently created index requires its own review. Then run the read-only dry run again. Removing the TTL index does not restore already expired challenges.
 - An aborted charge apply leaves the batch unchanged. If evidence changes after a successful apply, preserve the historical markers and confirm the merchant outcome independently. Route any captured payment to an approved reconciliation. Reopening failed ledger rows or restoring a whole backup in place can create duplicate payment or overwrite unrelated activity and requires a separately reviewed recovery procedure.
+
+```javascript
+// Approved rollback of preparation only. Select only the affected index.
+db.getSiblingDB("test").runCommand({ collMod: "orders",
+  index: { name: "paymentAuthority_1", prepareUnique: false }, writeConcern: { w: "majority" } });
+db.getSiblingDB("test").runCommand({ collMod: "couponusages",
+  index: { name: "order_1", prepareUnique: false }, writeConcern: { w: "majority" } });
+```
 
 ## Post-deployment maintenance checklist
 

@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { MongoClient } from "mongodb";
-import { planIndexes } from "./payment-readiness-indexes.mjs";
+import { convertLegacyIndexes, inspectConversionSupport, planIndexes } from "./payment-readiness-indexes.mjs";
 import { reviewOwnerTestCharges, validateChargeManifest } from "./reconcile-owner-wallet-test-charges.mjs";
 
 async function main() {
@@ -22,7 +22,7 @@ async function main() {
   const manifest = values.manifest ? JSON.parse(await readFile(values.manifest, "utf8")) : undefined;
   if (manifest) validateChargeManifest(manifest);
   const mode = values.apply ? "apply" : "dry-run";
-  const client = new MongoClient(uri, { serverSelectionTimeoutMS: 5000 });
+  const client = new MongoClient(uri, { serverSelectionTimeoutMS: 5000, readPreference: "primary" });
   try {
     await client.connect();
     const db = client.db(values.database);
@@ -30,9 +30,13 @@ async function main() {
     if (!hello.setName || hello.logicalSessionTimeoutMinutes == null) throw new Error("replica_set_required");
     if (operation === "indexes") {
       const indexes = await planIndexes(db);
-      console.log(JSON.stringify({ mode, operation, indexes }, null, 2));
+      const conversions = indexes.filter(({ action }) => action === "convert");
+      const conversionSupport = conversions.length ? await inspectConversionSupport(db.admin(), hello) : undefined;
+      console.log(JSON.stringify({ mode, operation, indexes, conversionSupport }, null, 2));
       if (indexes.some((index) => index.action === "blocked")) throw new Error("index_preflight_blocked");
+      if (conversionSupport && !conversionSupport.supported) throw new Error(conversionSupport.reason);
       if (values.apply) {
+        await convertLegacyIndexes(db, conversions, values.approval);
         for (const { action, collection, key, options, name } of indexes) {
           if (action !== "create") continue;
           await db.collection(collection).createIndex(key, { ...options, name, writeConcern: { w: "majority" } });
