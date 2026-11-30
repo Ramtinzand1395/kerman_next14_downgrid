@@ -138,7 +138,9 @@ test("local MongoDB verifies legacy filtering, private projections and role gate
   try {
     const { default: dbConnect } = await import("./lib/mongodb.ts");
     const { default: Category } = await import("./model/Category.ts");
+    const { default: Tag } = await import("./model/Tag.ts");
     await dbConnect();
+    await Tag.init();
     const category = await Category.create({ name: "Local test", slug: "local-test" });
     const base = { ...productInput, category: category._id, status: "published", deletedAt: null };
     await Product.collection.insertMany(Array.from({ length: 11 }, (_, i) => ({

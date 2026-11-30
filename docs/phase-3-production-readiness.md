@@ -77,7 +77,7 @@ Restore the archive with `mongorestore --config=/secure/path/sandbox-tools.yml -
 
 ## VPS commands after approval
 
-The existing GitHub workflow publishes only a validated main SHA to `vps-release`. Execute the following as `ramtin` after approval to release a validated SHA through the existing architecture. Keep the automatic release gate disabled during the supervised rollout. Nginx must proxy the public application to `127.0.0.1:3000` and the origin app port must be unreachable from the internet. Confirm this with `ss -ltnp` and the host firewall. In the existing TLS server block, add exact-match locations to block public requests to the internal cron endpoints. Keep the public Zarinpal callback reachable.
+The existing GitHub workflow publishes only a validated main SHA to `vps-release`. Execute the following as `ramtin` after approval to release a validated SHA through the existing architecture. Keep the automatic release gate disabled during the supervised rollout. Nginx must proxy the public application to `127.0.0.1:3000` and the origin app port must be unreachable from the internet. Confirm this with `ss -ltnp` and the host firewall. Inventory existing cron callers before adding the Nginx rules. Move any scheduled credit-expiry call to authenticated loopback before blocking public requests, and disable duplicate payment cleanup jobs once the new timer is verified. In the existing TLS server block, add exact-match locations to block public requests to the internal cron endpoints. Keep the public Zarinpal callback reachable.
 
 ```nginx
 location = /api/payments/cleanup-pending { return 404; }
@@ -154,3 +154,10 @@ Begin with hybrid disabled. Verify mobile OTP and support, full-wallet checkout 
 5. Compare merchant, wallet ledger, orders, stock and POS totals. Confirm one purchase analytics ID, one paid notification event per recipient, and no retries that create a second financial effect.
 
 Rollback starts by setting `HYBRID_CHECKOUT_ENABLED=false` and restarting the web process. Keep this callback and cleanup version running while any attempt can settle or require review. To roll back a binary after that drain, verify the previous symlink and release health, take a fresh backup, and use the existing validated-release procedure. Keep MongoDB fields and indexes additive. A data restore requires a separate recovery decision and reconciliation of payments received after the backup.
+
+## Local audit verification
+
+- TypeScript, ESLint and the Next.js production build passed.
+- The Windows regression run passed 351 tests, with all opt-in local MongoDB integration groups enabled. A focused run of 73 payment, profile, admin access and shipping tests also passed. The product-profit fixture now waits for tag collection initialization before its aggregate queries.
+- Chromium browser checks on the production build passed at 320px and 1440px with hybrid enabled and disabled. They covered support receipt, optional Google configuration, full-wallet checkout, and an explicitly confirmed mixed split against a mocked gateway. Paid orders had an invoice and a tender sum equal to the final total.
+- The Linux deployment-poll test requires Linux with `flock` and remains blocked on this Windows host. The cleanup shell script passed `bash -n`. The real systemd timer, deployed Nginx rules, production MongoDB readiness and merchant acceptance remain release gates.
