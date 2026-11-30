@@ -35,6 +35,7 @@ export async function upsertLegacyConversation(contactMessageId: string | mongoo
         $setOnInsert: {
           customerId: contact.user,
           subject: contact.subject,
+          orderId: contact.orderId,
           contactSnapshot: { name: contact.name, email: contact.email, phone: contact.phone },
           status: "waiting_store",
           lastMessageAt: contact.createdAt,
@@ -51,22 +52,27 @@ export async function upsertLegacyConversation(contactMessageId: string | mongoo
     conversation = await SupportConversation.findOne({ legacyContactMessageId: contact._id });
   }
   if (!conversation) throw new Error("LEGACY_CONVERSATION_CREATE_FAILED");
-  await SupportMessage.findOneAndUpdate(
-    { legacyContactMessageId: contact._id },
-    {
-      $setOnInsert: {
-        conversationId: conversation._id,
-        authorType: "customer",
-        authorId: contact.user,
-        body: contact.message,
-        customerReadAt: contact.createdAt,
-        adminReadAt: null,
-        legacyContactMessageId: contact._id,
-        createdAt: contact.createdAt,
+  try {
+    await SupportMessage.findOneAndUpdate(
+      { legacyContactMessageId: contact._id },
+      {
+        $setOnInsert: {
+          conversationId: conversation._id,
+          authorType: "customer",
+          authorId: contact.user,
+          body: contact.message,
+          customerReadAt: contact.createdAt,
+          adminReadAt: null,
+          legacyContactMessageId: contact._id,
+          createdAt: contact.createdAt,
+        },
       },
-    },
-    { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
-  );
+      { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
+    );
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === 11000)) throw error;
+    if (!await SupportMessage.exists({ legacyContactMessageId: contact._id })) throw error;
+  }
   return conversation;
 }
 

@@ -18,6 +18,7 @@ const ContactMessageSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    orderId: { type: mongoose.Schema.Types.ObjectId, ref: "Order" },
     name: {
       type: String,
       required: true,
@@ -28,7 +29,6 @@ const ContactMessageSchema = new mongoose.Schema(
     },
     email: {
       type: String,
-      required: true,
       trim: true,
       lowercase: true,
       maxlength: CONTACT_LIMITS.email.max,

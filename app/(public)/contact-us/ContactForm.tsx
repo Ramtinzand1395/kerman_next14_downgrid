@@ -9,17 +9,11 @@ import { ButtonLoading } from "@/app/components/loading/LoadingSystem";
 import { STORE_CONTACT } from "@/lib/store-contact";
 
 type FormData = {
-  name: string;
-  email: string;
-  phone: string;
   subject: string;
   message: string;
 };
 
 const initialFormData: FormData = {
-  name: "",
-  email: "",
-  phone: "",
   subject: "",
   message: "",
 };
@@ -60,6 +54,7 @@ const contactChannels = [
 export default function ContactForm({ initialSubject = "" }: { initialSubject?: string }) {
   const { status } = useSession();
   const [formData, setFormData] = useState<FormData>(() => ({ ...initialFormData, subject: initialSubject }));
+  const request = React.useRef<{ values: string; id: string } | undefined>(undefined);
   const previousSubject = React.useRef(initialSubject);
   const [submitting, setSubmitting] = useState(false);
 
@@ -105,10 +100,12 @@ export default function ContactForm({ initialSubject = "" }: { initialSubject?: 
     try {
       setSubmitting(true);
 
+      const values = JSON.stringify(formData);
+      if (request.current?.values !== values) request.current = { values, id: crypto.randomUUID() };
       const res = await fetch("/api/contact-us", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(formData),
+        body: JSON.stringify({ ...formData, requestId: request.current.id }),
       });
 
       const data = await res.json();
@@ -123,6 +120,7 @@ export default function ContactForm({ initialSubject = "" }: { initialSubject?: 
       }
 
       toast.success("پیام شما ارسال شد؛ برای پاسخ‌گویی با شما تماس می‌گیریم.");
+      request.current = undefined;
       setFormData({ ...initialFormData, subject: initialSubject });
       sessionStorage.removeItem(CONTACT_DRAFT_KEY);
     } catch (error) {
@@ -153,70 +151,7 @@ export default function ContactForm({ initialSubject = "" }: { initialSubject?: 
           </p>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <div className="space-y-2">
-            <label
-              htmlFor="name"
-              className="text-sm font-medium text-slate-700"
-            >
-              نام و نام خانوادگی
-            </label>
-            <input
-              id="name"
-              type="text"
-              name="name"
-              placeholder="مثلاً: علی محمدی"
-              value={formData.name}
-              onChange={handleChange}
-              required
-              minLength={CONTACT_LIMITS.name.min}
-              maxLength={CONTACT_LIMITS.name.max}
-              className="w-full rounded-xl border border-slate-300 px-4 py-3 text-sm outline-none transition focus:border-blue-500"
-            />
-          </div>
-
-          <div className="space-y-2">
-            <label
-              htmlFor="phone"
-              className="text-sm font-medium text-slate-700"
-            >
-              شماره تماس
-            </label>
-            <input
-              id="phone"
-              type="tel"
-              name="phone"
-              placeholder="مثلاً: ۰۹۱۲۳۴۵۶۷۸۹"
-              value={formData.phone}
-              onChange={handleChange}
-              required
-              minLength={CONTACT_LIMITS.phone.min}
-              maxLength={CONTACT_LIMITS.phone.max}
-              pattern="(?:09[0-9]{9}|(?:[+]98|0098)9[0-9]{9})"
-              className="w-full rounded-xl border border-slate-300 px-4 py-3 text-sm outline-none transition focus:border-blue-500"
-            />
-          </div>
-
-          <div className="space-y-2">
-            <label
-              htmlFor="email"
-              className="text-sm font-medium text-slate-700"
-            >
-              ایمیل
-            </label>
-            <input
-              id="email"
-              type="email"
-              name="email"
-              placeholder="مثلاً: you@example.com"
-              value={formData.email}
-              onChange={handleChange}
-              required
-              maxLength={CONTACT_LIMITS.email.max}
-              className="w-full rounded-xl border border-slate-300 px-4 py-3 text-sm outline-none transition focus:border-blue-500"
-            />
-          </div>
-
+        <div className="grid gap-4">
           <div className="space-y-2">
             <label
               htmlFor="subject"

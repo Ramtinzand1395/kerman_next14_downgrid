@@ -74,9 +74,9 @@ function formHarness(savedDraft, status='authenticated') {
 const draft={name:'مشتری آزمایشی',phone:'09123456789',email:'test@example.test',message:'پیام قبلی مشتری حفظ شود.',subject:'موضوع شخصی مشتری'};
 
 test('a new intent updates only the subject and preserves entered fields and message',()=>{
-  const h=formHarness();h.render('مشاوره خرید بازی و کنسول');h.change('name',draft.name);h.change('message',draft.message);
+  const h=formHarness();h.render('مشاوره خرید بازی و کنسول');h.change('message',draft.message);
   h.render('پشتیبانی پس از خرید');
-  assert.equal(h.data.subject,'پشتیبانی پس از خرید');assert.equal(h.data.name,draft.name);assert.equal(h.data.message,draft.message);
+  assert.equal(h.data.subject,'پشتیبانی پس از خرید');assert.equal(h.data.message,draft.message);
 });
 
 test('login drafts preserve edited subjects for the same intent, while a different intent preserves other fields',()=>{
@@ -91,7 +91,9 @@ test('context survives login redirect and never leaks draft metadata into the st
   assert.equal(guest.draft.contactTopic,'پشتیبانی پس از خرید');
   assert.equal(new URL(guest.redirect,'https://example.test').searchParams.get('callbackUrl'),'/contact-us?topic=after-sales#contact-form');
   const signedIn=formHarness(guest.draft);signedIn.render('پشتیبانی پس از خرید');await signedIn.submit();
-  assert.deepEqual(signedIn.submitted,draft);assert.equal(signedIn.data.subject,'پشتیبانی پس از خرید');assert.equal(signedIn.data.message,'');
+  const { requestId, ...submitted } = signedIn.submitted;
+  assert.match(requestId, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(submitted, { subject: draft.subject, message: draft.message });assert.equal(signedIn.data.subject,'پشتیبانی پس از خرید');assert.equal(signedIn.data.message,'');
 });
 
 test('contact card uses the full store address for maps and the same hours as the public schedule',()=>{
