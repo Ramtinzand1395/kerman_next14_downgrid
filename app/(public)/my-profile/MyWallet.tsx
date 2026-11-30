@@ -48,7 +48,8 @@ const outcomeMessage: Record<string, string> = {
 
 export default function MyWallet() {
   const params = useSearchParams();
-  const chargeOutcome = params.get("charge") || "";
+  const callbackOutcome = params.get("charge") || "";
+  const [chargeOutcome, setChargeOutcome] = useState(callbackOutcome);
   const retryAuthority = params.get("authority");
   const chargeRequest = useRef<{ amount: number; requestId: string } | null>(null);
 
@@ -63,8 +64,12 @@ export default function MyWallet() {
   }
 
   useEffect(() => {
-    if (["success", "cancelled", "failed"].includes(chargeOutcome)) {
+    if (callbackOutcome && Object.hasOwn(outcomeMessage, callbackOutcome)) setChargeOutcome(callbackOutcome);
+    if (["success", "cancelled", "failed"].includes(callbackOutcome)) {
       rememberCharge(null);
+      const url = new URL(window.location.href);
+      url.searchParams.delete("charge");
+      window.history.replaceState(null, "", url);
       return;
     }
     try {
@@ -72,7 +77,7 @@ export default function MyWallet() {
     } catch {
       chargeRequest.current = null;
     }
-  }, [chargeOutcome]);
+  }, [callbackOutcome]);
 
   const [summary, setSummary] = useState<WalletSummary | null>(null);
   const [loadingSummary, setLoadingSummary] = useState(true);
