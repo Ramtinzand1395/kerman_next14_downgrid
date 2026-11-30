@@ -53,7 +53,7 @@ export default function PaymentForm({
   appliedCoupon,
   setAppliedCoupon,
 }: PaymentFormProps) {
-  const { cart, removePurchasedItems } = useCartStore();
+  const { cart } = useCartStore();
   const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [walletLoading, setWalletLoading] = useState(false);
@@ -418,7 +418,6 @@ export default function PaymentForm({
       }
       if (result.orderId) {
         rememberHold(null);
-        removePurchasedItems(buildPayload.items);
         router.push("/payment-success?orderId=" + result.orderId);
       } else if (result.url) {
         router.push(result.url);
@@ -463,7 +462,6 @@ export default function PaymentForm({
       }
 
       toast.success("پرداخت از کیف پول انجام شد؛ سفارش شما ثبت شده است.");
-      removePurchasedItems(buildPayload.items);
       router.push(`/payment-success?orderId=${data.orderId}`);
     } catch (error) {
       toast.error(

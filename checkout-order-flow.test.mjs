@@ -1,4 +1,5 @@
 import test from "node:test";
+import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { summarizeOrderMoney } from "./lib/orderSummary.ts";
 import { buildOrderIdentifiers } from "./lib/orderIdentifierValue.ts";
@@ -59,4 +60,14 @@ test("successful checkout removes only purchased quantities", () => {
     { id: "a", productId: "p1", variantId: "v1", quantity: 1 },
     { id: "b", productId: "p2", quantity: 1 },
   ]);
+});
+
+
+test("the paid receipt removes purchased items after checkout navigation", async () => {
+  const [checkout, receipt] = await Promise.all([
+    readFile("app/(public)/components/PaymentForm.tsx", "utf8"),
+    readFile("app/(public)/payment-success/ClearCartOnSuccess.tsx", "utf8"),
+  ]);
+  assert.doesNotMatch(checkout, /removePurchasedItems/);
+  assert.match(receipt, /removePurchasedItems\(items\)/);
 });
