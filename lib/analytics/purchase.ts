@@ -1,9 +1,12 @@
-import { ecommerceParams, type AnalyticsSession } from "./ecommerce";
+import { recordedPaymentSplit } from "../orderSummary.ts";
+import { ecommerceParams, type AnalyticsSession } from "./ecommerce.ts";
 
 export interface PurchaseOrder {
   _id: { toString(): string };
   paymentVerifiedAt: Date;
   finalPrice: number;
+  walletPaidAmount?: number;
+  gatewayPaidAmount?: number;
   shippingCost?: number | null;
   items: {
     product: { toString(): string };
@@ -39,6 +42,7 @@ export function purchasePayload(order: PurchaseOrder, session: AnalyticsSession,
     quantity: item.quantity,
   })));
 
+  const split = recordedPaymentSplit(order);
   const conversion = reportingConversion();
   // ecommerceParams converts toman to rial (*10). With a configured reporting
   // currency, translate that rial amount back to toman, then to the target unit.
@@ -61,6 +65,7 @@ export function purchasePayload(order: PurchaseOrder, session: AnalyticsSession,
         shipping: shipping * 10 * factor,
         // Preserve the exact original store amounts for custom GA4 metrics.
         value_toman: merchandiseTotal,
+        ...(split ? { wallet_paid_toman: split.wallet, gateway_paid_toman: split.gateway } : {}),
         shipping_toman: shipping,
         session_id: session.sessionId,
         engagement_time_msec: 1,

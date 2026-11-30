@@ -6,9 +6,14 @@ export async function notifyOrderPaid(input: {
   orderId: string | mongoose.Types.ObjectId;
   userId: string | mongoose.Types.ObjectId;
   amount: number;
-  gateway: "wallet" | "zarinpal";
+  gateway: "wallet" | "zarinpal" | "mixed";
+  walletAmount?: number;
+  gatewayAmount?: number;
 }) {
   const orderId = input.orderId.toString();
+  const walletAmount = input.walletAmount ?? (input.gateway === "wallet" ? input.amount : 0);
+  const metadata = { gateway: input.gateway, amount: input.amount,
+    ...(input.walletAmount !== undefined ? { walletAmount, gatewayAmount: input.gatewayAmount } : {}) };
   await Promise.all([
     notifyUser({
       userId: input.userId,
@@ -31,7 +36,7 @@ export async function notifyOrderPaid(input: {
       entityId: input.orderId,
       link: "/my-profile?step=5",
       eventKey: `PAYMENT_SUCCESS:${orderId}`,
-      metadata: { gateway: input.gateway, amount: input.amount },
+      metadata,
     }),
     notifyAdmins({
       title: "سفارش جدید ثبت شد",
@@ -53,14 +58,14 @@ export async function notifyOrderPaid(input: {
       entityId: input.orderId,
       link: "/dashboard/orders",
       eventKey: `ADMIN_PAYMENT_SUCCESS:${orderId}`,
-      metadata: { gateway: input.gateway, amount: input.amount },
+      metadata,
     }),
-    ...(input.gateway === "wallet"
+    ...(walletAmount > 0
       ? [
           notifyUser({
             userId: input.userId,
             title: "برداشت از کیف پول",
-            message: `مبلغ ${input.amount.toLocaleString("fa-IR")} تومان بابت پرداخت سفارش از کیف پول شما کسر شد.`,
+            message: "مبلغ " + walletAmount.toLocaleString("fa-IR") + " تومان بابت پرداخت سفارش از کیف پول شما کسر شد.",
             type: "WALLET_DEBITED",
             category: "wallet",
             entityType: "Order",
@@ -101,7 +106,7 @@ export async function notifyPaymentFailed(input: {
   ]);
 }
 
-export async function notifyLowInventory(productIds: Array<string | mongoose.Types.ObjectId>) {
+export async function notifyLowInventory(productIds: Array<string | mongoose.Types.ObjectId>, orderId?: string) {
   const ids = [...new Set(productIds.map(String))];
   if (!ids.length) return;
   const products = await Product.find({ _id: { $in: ids }, stock: { $lte: 5 } })
@@ -121,7 +126,7 @@ export async function notifyLowInventory(productIds: Array<string | mongoose.Typ
       entityId: product._id,
       link: "/dashboard/products",
       priority: out ? "urgent" : "high",
-      eventKey: `${out ? "OUT_OF_STOCK" : "LOW_STOCK"}:${product._id}:${product.stock}:${new Date(product.updatedAt).getTime()}`,
+      eventKey: orderId ? "ORDER_INVENTORY:" + orderId + ":" + product._id : `${out ? "OUT_OF_STOCK" : "LOW_STOCK"}:${product._id}:${product.stock}:${new Date(product.updatedAt).getTime()}`,
     });
   }));
 }

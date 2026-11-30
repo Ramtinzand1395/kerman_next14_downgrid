@@ -2,39 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { dirname, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import mongoose from "mongoose";
+import { loadApplication } from "./scripts/test-load-application.mjs";
 import { MongoMemoryReplSet } from "mongodb-memory-server";
-import ts from "typescript";
-
-const require = createRequire(import.meta.url);
-
-function loadApplication(mocks) {
-  const modules = new Map();
-  function load(path) {
-    const absolute = resolve(path);
-    const filename = [absolute + ".ts", resolve(absolute, "index.ts")].find((candidate) => existsSync(candidate));
-    assert.ok(filename, path);
-    if (modules.has(filename)) return modules.get(filename).exports;
-    const module = { exports: {} };
-    modules.set(filename, module);
-    const code = ts.transpileModule(readFileSync(filename, "utf8"), {
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
-    }).outputText;
-    new Function("require", "module", "exports", code)((name) => {
-      if (Object.hasOwn(mocks, name)) return mocks[name];
-      if (name.includes("nextauth]/options")) return { authOptions: {} };
-      if (name.startsWith("@/")) return load(name.slice(2));
-      if (name.startsWith(".")) return load(resolve(dirname(filename), name));
-      return createRequire(pathToFileURL(filename))(name);
-    }, module, module.exports);
-    return module.exports;
-  }
-  return load;
-}
 
 test("customer support, verified email and wallet against an isolated MongoDB replica set", {
   skip: process.env.PROFILE_PHASE1_LOCAL_TESTS !== "true", timeout: 120_000,

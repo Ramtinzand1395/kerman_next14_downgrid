@@ -1,0 +1,344 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import mongoose from "mongoose";
+import { MongoMemoryReplSet } from "mongodb-memory-server";
+import { splitCheckout } from "./lib/hybrid-checkout-policy.ts";
+import { purchasePayload } from "./lib/analytics/purchase.ts";
+import { recordedPaymentSplit } from "./lib/orderSummary.ts";
+import { loadApplication } from "./scripts/test-load-application.mjs";
+
+test("checkout split keeps the total exact and requires a valid gateway remainder", () => {
+  for (const [available, wallet, gateway] of [[0, 0, 1000], [450, 450, 550], [1000, 1000, 0], [1500, 1000, 0]]) {
+    const result = splitCheckout(1000, available, 100);
+    assert.equal(result.walletAmount, wallet);
+    assert.equal(result.gatewayAmount, gateway);
+    assert.equal(result.postPurchaseBalance, available - wallet);
+  }
+  assert.deepEqual(splitCheckout(1000, 950, 100), {
+    walletAmount: 900, gatewayAmount: 100, adjusted: true, blocked: false, postPurchaseBalance: 50,
+  });
+  assert.equal(splitCheckout(50, 25, 100).blocked, true);
+  assert.equal(splitCheckout(100, 50, 100).walletAmount, 0);
+  assert.equal(recordedPaymentSplit({ finalPrice: 1000 }), null);
+  const payload = purchasePayload({
+    _id: "receipt", paymentVerifiedAt: new Date(), items: [], finalPrice: 1000, shippingCost: 100,
+    walletPaidAmount: 250, gatewayPaidAmount: 750,
+  }, { clientId: "1.2", sessionId: 3 }, false).events[0].params;
+  assert.equal(payload.value_toman, 900);
+  assert.equal(payload.wallet_paid_toman, 250);
+  assert.equal(payload.gateway_paid_toman, 750);
+});
+
+test("hybrid checkout commits and recovers on an isolated MongoDB replica set", {
+  skip: process.env.HYBRID_CHECKOUT_LOCAL_TESTS !== "true", timeout: 120_000,
+}, async (t) => {
+  const mongo = await MongoMemoryReplSet.create({ replSet: { ip: "127.0.0.1", count: 1 } });
+  const uri = mongo.getUri("hybrid_checkout_test");
+  process.env.MONGODB_URI = uri;
+  await mongoose.connect(uri);
+  const originalFetch = globalThis.fetch;
+  t.after(async () => { globalThis.fetch = originalFetch; await mongoose.disconnect(); await mongo.stop(); });
+  process.env.HYBRID_CHECKOUT_ENABLED = "true";
+  process.env.ZARINPAL_MERCHANT_ID = randomUUID();
+  process.env.ZARINPAL_CHECKOUT_MIN_TOMAN = "100";
+  process.env.SITE_URL = "https://shop.example.test";
+  process.env.NEXTAUTH_URL = process.env.SITE_URL;
+  let sessionUser;
+  const smsOrders = new Set();
+  const load = loadApplication({
+    "@/lib/mongodb": async () => mongoose,
+    "next-auth": { getServerSession: async () => sessionUser },
+    "@/lib/sms/order-patterns": { smsProductOrderPaid: async (order) => smsOrders.add(String(order._id)) },
+  });
+  const Product = load("model/Product").default;
+  const User = load("model/User").default;
+  const Address = load("model/Address").default;
+  const Order = load("model/Order").default;
+  const Temp = load("model/TempPayment").default;
+  const Category = load("model/Category").default;
+  const Attempt = load("model/HybridCheckout").default;
+  const Wallet = load("model/Loyalty Club/Wallet").default;
+  const Ledger = load("model/Loyalty Club/WalletTransaction").default;
+  const Log = load("model/Loyalty Club/WalletLog").default;
+  const Coupon = load("model/Loyalty Club/Coupon").default;
+  const Usage = load("model/Loyalty Club/CouponUsage").default;
+  const Notification = load("model/Notification").default;
+  const Change = load("model/PosCatalogChange").default;
+  await Promise.all([Product, User, Address, Order, Temp, Attempt, Wallet, Ledger, Log, Coupon, Usage, Change, Notification].map((model) => model.init()));
+  const hybrid = load("lib/hybrid-checkout");
+  const { debit, expireCredits } = load("lib/loyalty/wallet.service");
+  const { POST } = load("app/api/payment-hybrid/route");
+  const refunds = load("app/api/admin/order/hybrid-refunds/route");
+  const gatewayOnly = load("app/api/payment-zarinpal/request/route");
+  const { GET: callback } = load("app/api/payment-zarinpal/verify/route");
+  const { NextRequest } = await import("next/server.js");
+  let requestCount = 0;
+  let requestMode = "success";
+  let verifyMode = "success";
+  const charges = new Map();
+  globalThis.fetch = async (url, init) => {
+    const target = new URL(url);
+    assert.equal(target.origin, "https://payment.zarinpal.com");
+    const body = JSON.parse(init.body);
+    assert.equal(body.merchant_id, process.env.ZARINPAL_MERCHANT_ID);
+    if (target.pathname.endsWith("/request.json")) {
+      requestCount++;
+      assert.equal(body.callback_url, "https://shop.example.test/api/payment-zarinpal/verify");
+      if (requestMode === "timeout") throw new DOMException("timeout", "TimeoutError");
+      if (requestMode === "reject") return Response.json({ errors: { code: -12 } }, { status: 422 });
+      const authority = "A" + String(requestCount).padStart(35, "0");
+      charges.set(authority, { amount: body.amount, verified: false });
+      return Response.json({ data: { code: 100, authority } });
+    }
+    const charge = charges.get(body.authority);
+    assert.ok(charge);
+    assert.equal(body.amount, charge.amount);
+    if (verifyMode === "timeout") throw new DOMException("timeout", "TimeoutError");
+    if (verifyMode === "unpaid") return Response.json({ errors: { code: -51 } }, { status: 422 });
+    if (verifyMode === "wrong_amount") return Response.json({ data: { code: 100, amount: charge.amount + 10 } });
+    const code = charge.verified ? 101 : 100;
+    charge.verified = true;
+    return Response.json({ data: { code, amount: charge.amount, ref_id: 91234 } });
+  };
+  let fixtureNumber = 0;
+  const category = await Category.create({ name: "Synthetic", slug: "synthetic" });
+  const coupon = await Coupon.create({ code: "LOCAL", type: "fixed", value: 100, usageLimit: 1, perUserLimit: 1 });
+  async function fixture(balance, { price = 1000, stock = 6, digital = true, credits = [], active = true } = {}) {
+    fixtureNumber++;
+    const user = await User.create({ mobile: "0912" + String(fixtureNumber).padStart(7, "0"), username: "Fixture customer" });
+    const wallet = await Wallet.create({ user: user._id, balance, expiringCredits: credits, isActive: active });
+    const product = await Product.create({
+      title: "Test product", slug: "test-product-" + fixtureNumber, price, stock, mainImage: "/test.webp",
+      category: category._id, status: "published", productType: "single", isDigital: digital, purchasePrices: { single: 40 },
+    });
+    return { user, userId: String(user._id), wallet, product, payload: {
+      items: [{ productId: String(product._id), quantity: 1 }], analytics: { clientId: "123.456", sessionId: 123 },
+    } };
+  }
+  const balanceOf = async (f) => (await Wallet.findById(f.wallet._id)).balance;
+  const quote = async (f, useWallet = true) => (await hybrid.quoteHybridCheckout(f.userId, f.payload, undefined, useWallet)).quote;
+  const start = async (f, q, requestId = randomUUID(), useWallet = true) =>
+    hybrid.startHybridCheckout(f.userId, requestId, q.confirmation, f.payload, useWallet);
+  const request = (path, body, { method = "POST", origin = process.env.SITE_URL, headers = {} } = {}) =>
+    new NextRequest(process.env.SITE_URL + path, {
+      method, body: body === undefined ? undefined : JSON.stringify(body),
+      headers: { "content-type": "application/json", origin, ...headers },
+    });
+  const callbackRequest = (authority, status = "OK") => new NextRequest(process.env.SITE_URL
+    + "/api/payment-zarinpal/verify?" + new URLSearchParams({ Authority: authority, Status: status }));
+
+  await t.test("exact and excess wallet settle digital carts with no gateway, no duplicate ledger or rewards", async () => {
+    for (const balance of [1000, 1400]) {
+      const f = await fixture(balance);
+      const id = randomUUID();
+      const q = await quote(f);
+      const before = requestCount;
+      const first = await start(f, q, id);
+      const again = await start(f, q, id);
+      assert.equal(first.orderId, again.orderId);
+      assert.equal(requestCount, before);
+      const rewards = await Ledger.find({ user: f.user._id, type: "cashback", status: "completed" });
+      assert.equal(rewards.length, 1);
+      assert.equal(await balanceOf(f), balance - 1000 + rewards[0].amount);
+      const order = await Order.findById(first.orderId).select("+purchaseAnalytics");
+      assert.equal(order.paymentGateway, "wallet");
+      assert.deepEqual(recordedPaymentSplit(order), { wallet: 1000, gateway: 0 });
+      assert.ok(order.invoiceNumber && order.trackingCode && order.purchaseAnalytics);
+      assert.equal(await Ledger.countDocuments({ user: f.user._id, status: "completed", type: "payment" }), 1);
+      assert.equal(await Change.countDocuments({ productId: f.product._id }), 1);
+      assert.equal((await Product.findById(f.product._id)).stock, 5);
+      assert.equal((await User.findById(f.user._id)).successfulOrders, 1);
+      assert.equal(await Notification.countDocuments({ eventKey: "PAYMENT_SUCCESS:" + order._id }), 1);
+      assert.ok(smsOrders.has(String(order._id)));
+    }
+    const free = await fixture(0, { price: 100 });
+    const allOff = await Coupon.create({ code: "FREE", type: "fixed", value: 100 });
+    free.payload.couponCode = allOff.code;
+    const receipt = await start(free, await quote(free, false), randomUUID(), false);
+    assert.deepEqual(recordedPaymentSplit(await Order.findById(receipt.orderId)), { wallet: 0, gateway: 0 });
+    assert.equal(await Ledger.countDocuments({ user: free.user._id }), 0);
+  });
+
+  await t.test("physical shipping and coupon produce an immutable mixed charge", async () => {
+    const f = await fixture(400, { digital: false });
+    const addressId = new mongoose.Types.ObjectId();
+    await Address.collection.insertOne({ _id: addressId, userId: f.user._id, province: "کرمان", city: "کرمان",
+      postalCode: "7613912345", address: "خیابان آزمایشی", plaque: "1" });
+    Object.assign(f.payload, { addressId: String(addressId), shippingMethod: "kerman_local", couponCode: coupon.code });
+    const q = await quote(f);
+    assert.equal(q.summary.couponDiscount, 100);
+    assert.ok(q.summary.shippingCost > 0);
+    assert.equal(q.gatewayAmount, q.summary.payable - 400);
+    const id = randomUUID();
+    const payment = await start(f, q, id);
+    assert.equal((await start(f, q, id)).authority, payment.authority);
+    assert.equal(await balanceOf(f), 0);
+    assert.equal(charges.get(payment.authority).amount, q.gatewayAmount * 10);
+    assert.equal(await Order.countDocuments({ user: f.user._id }), 0);
+    assert.equal((await Coupon.findById(coupon._id)).usedCount, 1);
+    verifyMode = "wrong_amount";
+    assert.equal((await hybrid.verifyHybridCheckout(payment.authority, "OK")).status, "pending");
+    verifyMode = "success";
+    const replies = await Promise.all([callback(callbackRequest(payment.authority)), callback(callbackRequest(payment.authority))]);
+    for (const response of replies) assert.match(response.headers.get("location"), /payment-success/);
+    const order = await Order.findOne({ user: f.user._id });
+    assert.equal(order.paymentGateway, "mixed");
+    assert.deepEqual(recordedPaymentSplit(order), { wallet: 400, gateway: q.gatewayAmount });
+    assert.equal(await Usage.countDocuments({ order: order._id, releasedAt: null }), 1);
+    assert.equal(await Change.countDocuments({ productId: f.product._id }), 1);
+    assert.equal((await User.findById(f.user._id)).successfulOrders, 1);
+    assert.equal((await hybrid.verifyHybridCheckout(payment.authority, "NOK")).status, "completed");
+
+    const results = await Promise.all([
+      hybrid.refundCancelledHybridOrder(String(order._id), f.userId, { status: "cancelled" }),
+      hybrid.refundCancelledHybridOrder(String(order._id), f.userId, { status: "cancelled" }),
+    ]);
+    assert.equal(results.filter(Boolean).length, 1);
+    assert.ok(await balanceOf(f) >= q.summary.payable);
+    assert.equal(await Ledger.countDocuments({ user: f.user._id, type: "refund" }), 1);
+    assert.equal((await Coupon.findById(coupon._id)).usedCount, 0);
+  });
+
+  await t.test("zero and disabled wallets use the legacy gateway. Tampering and stale prices are rejected", async () => {
+    const disabled = await fixture(1000, { active: false });
+    assert.equal((await quote(disabled)).walletAmount, 0);
+    const empty = await fixture(0);
+    const q = await quote(empty);
+    assert.equal(q.walletAmount, 0);
+    sessionUser = { user: { id: empty.userId, role: "user" } };
+    const wrong = await gatewayOnly.POST(request("/api/payment-zarinpal/request", { ...empty.payload, expectedTotalToman: 50 }));
+    assert.equal(wrong.status, 409);
+    const gateway = await (await gatewayOnly.POST(request("/api/payment-zarinpal/request", {
+      ...empty.payload, expectedTotalToman: q.summary.payable,
+    }, { headers: { "Idempotency-Key": randomUUID() } }))).json();
+    assert.ok(gateway.authority);
+    assert.match((await callback(callbackRequest(gateway.authority))).headers.get("location"), /payment-success/);
+    const legacy = await Order.findOne({ user: empty.user._id });
+    assert.equal(legacy.paymentGateway, "zarinpal");
+    assert.equal(recordedPaymentSplit(legacy), null);
+
+    const f = await fixture(950);
+    sessionUser = { user: { id: f.userId, role: "user" } };
+    const adjusted = await quote(f);
+    assert.deepEqual([adjusted.adjusted, adjusted.walletAmount, adjusted.gatewayAmount], [true, 900, 100]);
+    const invalid = await POST(request("/api/payment-hybrid", { action: "start", payload: { ...f.payload, walletAmount: 950 },
+      confirmation: adjusted.confirmation, requestId: randomUUID() }));
+    assert.equal(invalid.status, 400);
+    assert.equal((await POST(request("/api/payment-hybrid", { action: "quote", payload: f.payload },
+      { origin: "https://other.example" }))).status, 403);
+    await Product.updateOne({ _id: f.product._id }, { $set: { price: 1200 } });
+    await assert.rejects(start(f, adjusted), { code: "QUOTE_CHANGED" });
+    assert.ok(await balanceOf(f) >= 950);
+  });
+
+  await t.test("reservation prevents concurrent spends, restores live credit on cancel and never restores expired credit", async () => {
+    const expiry = new Date(Date.now() + 120_000);
+    const sourceTx = new mongoose.Types.ObjectId();
+    const f = await fixture(500, { credits: [{ amount: 200, expiresAt: expiry, sourceTx }] });
+    const q = await quote(f);
+    const repeated = await Promise.allSettled([start(f, q), start(f, q)]);
+    assert.equal(repeated.filter((result) => result.status === "fulfilled").length, 1);
+    const pay = repeated.find((result) => result.status === "fulfilled").value;
+    assert.equal(await balanceOf(f), 0);
+    assert.equal((await debit({ userId: f.userId, amount: 1, type: "payment", idempotencyKey: "while-held" })).ok, false);
+    verifyMode = "timeout";
+    assert.equal((await hybrid.verifyHybridCheckout(pay.authority, "NOK")).status, "pending");
+    assert.equal(await balanceOf(f), 0);
+    verifyMode = "unpaid";
+    assert.equal((await hybrid.verifyHybridCheckout(pay.authority, "NOK")).status, "released");
+    assert.equal((await hybrid.verifyHybridCheckout(pay.authority, "NOK")).status, "released");
+    assert.equal(await balanceOf(f), 500);
+    const restored = await Wallet.findById(f.wallet._id);
+    assert.equal(String(restored.expiringCredits[0].sourceTx), String(sourceTx));
+    assert.equal(restored.expiringCredits[0].expiresAt.getTime(), expiry.getTime());
+
+    const next = await start(f, await quote(f));
+    const attempt = await Attempt.findOne({ authority: next.authority });
+    await Attempt.updateOne({ _id: attempt._id }, { $set: {
+      expiresAt: new Date(0), "credits.0.expiresAt": new Date(0),
+    } });
+    await hybrid.recoverHybridCheckouts();
+    assert.equal(await balanceOf(f), 300);
+    verifyMode = "success";
+    assert.equal((await hybrid.verifyHybridCheckout(next.authority, "OK")).status, "refund_required");
+    assert.equal(await Order.countDocuments({ user: f.user._id }), 0);
+    sessionUser = { user: { id: f.userId, role: "user" } };
+    assert.equal((await refunds.GET()).status, 403);
+    sessionUser.user.role = "superadmin";
+    assert.equal((await refunds.PUT(request("/api/admin/order/hybrid-refunds", {
+      id: String(attempt._id), amount: 499, reference: "refund-local",
+    }, { method: "PUT" }))).status, 409);
+    const record = () => refunds.PUT(request("/api/admin/order/hybrid-refunds", {
+      id: String(attempt._id), amount: 500, reference: "refund-local",
+    }, { method: "PUT" }));
+    assert.equal((await record()).status, 200);
+    assert.equal((await record()).status, 200);
+    assert.equal(await Log.countDocuments({ user: f.user._id, action: "record_external_checkout_refund" }), 1);
+    assert.equal((await hybrid.verifyHybridCheckout(next.authority, "OK")).status, "refunded");
+
+    const staleCredits = await fixture(500, { credits: [{ amount: 200, expiresAt: new Date(0) }] });
+    assert.equal((await quote(staleCredits)).availableBalance, 300);
+    await expireCredits();
+    assert.equal(await balanceOf(staleCredits), 300);
+    await expireCredits();
+    assert.equal(await balanceOf(staleCredits), 300);
+  });
+
+  await t.test("timeouts, DB failures, and inventory failures preserve payment evidence and permit recovery", async () => {
+    const f = await fixture(500);
+    const q = await quote(f);
+    const id = randomUUID();
+    requestMode = "timeout";
+    await assert.rejects(start(f, q, id), { code: "GATEWAY_PENDING" });
+    assert.equal(await balanceOf(f), 0);
+    requestMode = "success";
+    const createTemp = Temp.create;
+    Temp.create = async () => { throw new Error("injected authority write failure"); };
+    try { await assert.rejects(start(f, q, id), /injected authority write failure/); }
+    finally { Temp.create = createTemp; }
+    assert.equal(await Temp.countDocuments({ userId: f.user._id }), 0);
+    const held = await Attempt.findOne({ user: f.user._id });
+    await Attempt.updateOne({ _id: held._id }, { $set: { leaseUntil: new Date(0) } });
+    const payment = await start(f, q, id);
+    const createOrder = Order.create;
+    Order.create = async () => { throw new Error("injected order write failure"); };
+    try { assert.equal((await hybrid.verifyHybridCheckout(payment.authority, "OK")).status, "pending"); }
+    finally { Order.create = createOrder; }
+    assert.ok((await Attempt.findById(held._id)).gatewayVerifiedAt);
+    assert.equal((await Product.findById(f.product._id)).stock, 6);
+    assert.equal(await Order.countDocuments({ user: f.user._id }), 0);
+    await hybrid.recoverHybridCheckouts();
+    assert.equal((await hybrid.verifyHybridCheckout(payment.authority, "OK")).status, "completed");
+    assert.equal(await Order.countDocuments({ user: f.user._id }), 1);
+
+    const depleted = await fixture(200, { stock: 1 });
+    const another = await start(depleted, await quote(depleted));
+    await Product.updateOne({ _id: depleted.product._id }, { $set: { stock: 0 } });
+    assert.equal((await hybrid.verifyHybridCheckout(another.authority, "OK")).status, "refund_required");
+    assert.equal(await balanceOf(depleted), 200);
+    assert.equal(await Order.countDocuments({ user: depleted.user._id }), 0);
+    assert.equal(await Change.countDocuments({ productId: depleted.product._id }), 0);
+
+    const rejected = await fixture(200);
+    requestMode = "reject";
+    try { await assert.rejects(start(rejected, await quote(rejected)), { code: "GATEWAY_REJECTED" }); }
+    finally { requestMode = "success"; }
+    assert.equal(await balanceOf(rejected), 200);
+  });
+
+  await t.test("flag rollback blocks new holds and keeps prior authorities recoverable", async () => {
+    const f = await fixture(300);
+    const q = await quote(f);
+    const id = randomUUID();
+    const payment = await start(f, q, id);
+    process.env.HYBRID_CHECKOUT_ENABLED = "false";
+    try {
+      assert.equal((await start(f, q, id)).authority, payment.authority);
+      await assert.rejects(start(f, q), { code: "HYBRID_DISABLED" });
+      assert.equal((await hybrid.verifyHybridCheckout(payment.authority, "OK")).status, "completed");
+    } finally {
+      process.env.HYBRID_CHECKOUT_ENABLED = "true";
+    }
+  });
+});

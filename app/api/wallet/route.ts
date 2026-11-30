@@ -1,6 +1,7 @@
 // app/api/wallet/route.ts
 // GET: موجودی + خلاصه کیف پول کاربر
 import { ok, requireUser } from "@/lib/loyalty/api";
+import { walletAvailable } from "@/lib/loyalty/wallet-allocation";
 import Wallet from "@/model/Loyalty Club/Wallet";
 export interface IExpiringCredit {
   amount: number;
@@ -33,7 +34,9 @@ export async function GET() {
 
   return ok({
     balance: wallet?.balance,
+    availableBalance: walletAvailable(wallet, now),
     expiringSoon,
     isActive: wallet?.isActive,
+    hybridCheckoutEnabled: process.env.HYBRID_CHECKOUT_ENABLED === "true",
   });
 }

@@ -40,11 +40,13 @@ function computeDiscount(
 
 export async function validateCoupon(
   input: ValidateCouponInput,
+  session?: mongoose.ClientSession,
 ): Promise<CouponValidation> {
   const code = input.code.trim().toUpperCase();
   if (!code) return { ok: false, error: "کد تخفیف را وارد کنید" };
 
-  const coupon = await Coupon.findOne({ code });
+  const couponQuery = Coupon.findOne({ code });
+  const coupon = await (session ? couponQuery.session(session) : couponQuery);
   if (!coupon || !coupon.isActive)
     return { ok: false, error: "کد تخفیف معتبر نیست" };
 
@@ -76,11 +78,12 @@ export async function validateCoupon(
   }
 
   // سقف استفاده به‌ازای کاربر
-  const userUses = await CouponUsage.countDocuments({
+  const userUsesQuery = CouponUsage.countDocuments({
     coupon: coupon._id,
     user: input.userId,
     releasedAt: null,
   });
+  const userUses = await (session ? userUsesQuery.session(session) : userUsesQuery);
   if (userUses >= coupon.perUserLimit) {
     return { ok: false, error: "شما قبلاً از این کد استفاده کرده‌اید" };
   }
@@ -92,7 +95,9 @@ export async function validateCoupon(
     const productIds = coupon.products.map((p: mongoose.Types.ObjectId) => p.toString());
     let categoryIds = coupon.categories.map((c: mongoose.Types.ObjectId) => c.toString());
     if (categoryIds.length) {
-      const categories = await Category.find().select("_id parent").lean();
+      const categoryQuery = Category.find().select("_id parent");
+      if (session) categoryQuery.session(session);
+      const categories = await categoryQuery.lean();
       const rows = categories.map((category) => ({
         _id: String(category._id), parent: category.parent ? String(category.parent) : null,
       }));
@@ -195,13 +200,36 @@ export async function applyCoupon(input: {
   };
 }
 
+/** Holds one coupon use for a checkout. The caller owns the transaction. */
+export async function reserveCheckoutCoupon(
+  input: ValidateCouponInput & { orderId: string; discount: number },
+  session: mongoose.ClientSession,
+) {
+  const validation = await validateCoupon(input, session);
+  if (!validation.ok || !validation.coupon || validation.discountAmount !== input.discount) return false;
+  const coupon = validation.coupon;
+  const uses = await CouponUsage.find({ coupon: coupon._id, user: input.userId, releasedAt: null })
+    .select("usageSlot").session(session).lean();
+  const occupied = new Set(uses.map((use) => use.usageSlot));
+  let usageSlot = 1;
+  while (occupied.has(usageSlot)) usageSlot++;
+  if (usageSlot > coupon.perUserLimit) return false;
+  const updated = await Coupon.updateOne({ _id: coupon._id }, { $inc: { usedCount: 1 } }, { session });
+  if (!updated.matchedCount) return false;
+  await CouponUsage.create([{
+    coupon: coupon._id, user: input.userId, order: input.orderId,
+    discountAmount: input.discount, usageSlot,
+  }], { session });
+  return true;
+}
+
 /** آزادسازی کوپن هنگام لغو سفارش */
-export async function releaseCoupon(orderId: string): Promise<void> {
+export async function releaseCoupon(orderId: string, session?: mongoose.ClientSession): Promise<void> {
   const usage = await CouponUsage.findOneAndUpdate(
     { order: orderId, releasedAt: null },
     { $set: { releasedAt: new Date() } },
-    { returnDocument: "before" },
+    { returnDocument: "before", session },
   );
   if (!usage) return;
-  await Coupon.updateOne({ _id: usage.coupon, usedCount: { $gt: 0 } }, { $inc: { usedCount: -1 } });
+  await Coupon.updateOne({ _id: usage.coupon, usedCount: { $gt: 0 } }, { $inc: { usedCount: -1 } }, { session });
 }

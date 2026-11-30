@@ -230,13 +230,14 @@ export type InventoryAdjustmentInput = {
 };
 
 type InventoryAdjustmentBatchOptions = {
+  session?: ClientSession,
   afterAdjustments?: (
     session: ClientSession,
     products: ProductDocument[],
   ) => Promise<void>;
 };
 
-class InventoryAdjustmentUnavailableError extends Error {
+export class InventoryAdjustmentUnavailableError extends Error {
   constructor() {
     super("POS_CATALOG_INVENTORY_UNAVAILABLE");
     this.name = "InventoryAdjustmentUnavailableError";
@@ -270,7 +271,7 @@ export async function adjustProductInventoriesWithCatalogChange(
   }
 
   try {
-    return await runCatalogTransaction(async (session) => {
+    const adjust = async (session: ClientSession) => {
       if (idempotencyKeys.length > 0) {
         const existingCount = await PosCatalogChange.countDocuments({
           idempotencyKey: { $in: idempotencyKeys },
@@ -360,8 +361,10 @@ export async function adjustProductInventoriesWithCatalogChange(
 
       await options.afterAdjustments?.(session, updatedProducts);
       return updatedProducts;
-    });
+    };
+    return options.session ? await adjust(options.session) : await runCatalogTransaction(adjust);
   } catch (error) {
+    if (options.session) throw error;
     if (error instanceof InventoryAdjustmentUnavailableError) return null;
 
     const duplicate = error as {

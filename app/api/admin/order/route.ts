@@ -1,3 +1,5 @@
+import { recordedPaymentSplit } from "@/lib/orderSummary";
+import { refundCancelledHybridOrder } from "@/lib/hybrid-checkout";
 
 import dbConnect from "@/lib/mongodb";
 import Order from "@/model/Order";
@@ -57,12 +59,14 @@ export async function GET(req: Request) {
           : null;
       return {
         ...order,
+        paymentBreakdown: recordedPaymentSplit(order),
         grossProfit: websiteSaleProfit({ ...order, salePurchasePrices }),
         address: order.addressSnapshot ?? order.address ?? null,
         financials: {
           itemsSubtotalToman: Number(order.totalPrice || 0),
           couponDiscountToman: Number(order.couponDiscount || 0),
           shippingFeeToman,
+          ...(recordedPaymentSplit(order) ? { gatewayAmountToman: order.gatewayPaidAmount, walletAmountToman: order.walletPaidAmount } : {}),
           onlinePaymentAmountToman: Number(order.finalPrice || 0),
           shippingIncludedInOnlinePayment: shippingFeeToman !== null,
         },
@@ -108,8 +112,18 @@ export async function PUT(req: NextRequest) {
   }
 
   // فقط در صورتی به کیف پول برگردان که قبلاً لغو نشده باشد — اتمیک و idempotent
-  const order = await Order.findOneAndUpdate(
-    { _id: orderId, ...(status !== undefined ? { status: { $ne: "cancelled" } } : {}) },
+  let hybridRefund = null;
+  if (status === "cancelled") {
+    try {
+      hybridRefund = await refundCancelledHybridOrder(orderId, session.user.id, set);
+    } catch (error) {
+      console.error("[hybrid-checkout] administrator cancellation failed", error instanceof Error ? error.name : "unknown");
+      return NextResponse.json({ error: "لغو سفارش تکمیل نشد. وضعیت سفارش را بررسی کنید." }, { status: 503 });
+    }
+  }
+  const order = hybridRefund || await Order.findOneAndUpdate(
+    { _id: orderId, ...(status !== undefined ? { status: { $ne: "cancelled" } } : {}),
+      ...(status === "cancelled" ? { walletReservationId: null } : {}) },
     { $set: set },
     { returnDocument: "after" },
   );
@@ -122,11 +136,11 @@ export async function PUT(req: NextRequest) {
 
   // بازگشت مبلغ سفارش لغوشده به کیف پول کاربر (فقط سفارش‌های پرداخت‌شده)
   // خطای این بخش تغییر وضعیت را برنمی‌گرداند ولی لاگ می‌شود.
-  if (status === "cancelled" && order.paymentStatus === "paid") {
+  if (!hybridRefund && status === "cancelled" && order.paymentStatus === "paid") {
     try {
-      const { credit } = await import("@/lib/loyalty/wallet.service");
+      const { refundLegacyOrderWallet } = await import("@/lib/loyalty/wallet.service");
       const { releaseCoupon } = await import("@/lib/loyalty/coupon.service");
-      await credit({
+      await refundLegacyOrderWallet({
         userId: order.user.toString(),
         amount: order.finalPrice,
         type: "refund",
@@ -151,7 +165,9 @@ export async function PUT(req: NextRequest) {
     processing: { title: "سفارش در حال آماده‌سازی است", message: "آماده‌سازی سفارش شما آغاز شد.", type: "ORDER_PROCESSING" },
     shipped: { title: "سفارش ارسال شد", message: "سفارش شما تحویل واحد ارسال شد.", type: "ORDER_SHIPPED" },
     delivered: { title: "سفارش تکمیل شد", message: "سفارش شما با موفقیت تکمیل شد.", type: "ORDER_COMPLETED" },
-    cancelled: { title: "سفارش لغو شد", message: "سفارش شما لغو شد. در صورت پرداخت، مبلغ به کیف پول بازمی‌گردد.", type: "ORDER_CANCELLED", priority: "high" },
+    cancelled: { title: "سفارش لغو شد", message: hybridRefund
+      ? "سفارش شما لغو شد. مبلغ بازگشتی به کیف پول: " + Number(hybridRefund.walletRefundedAmount).toLocaleString("fa-IR") + " تومان."
+      : "سفارش شما لغو شد. در صورت پرداخت، مبلغ به کیف پول بازمی‌گردد.", type: "ORDER_CANCELLED", priority: "high" },
   };
   const notification = status ? statusInfo[status] : undefined;
   if (order.user && notification) {

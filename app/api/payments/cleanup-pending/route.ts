@@ -1,64 +1,4 @@
-// import dbConnect from "@/lib/mongodb";
-// import TempPayment from "@/model/TempPayment";
-// import { NextRequest, NextResponse } from "next/server";
-
-// export async function POST(req: NextRequest) {
-//   await dbConnect();
-
-//   const token = req.headers.get("x-cron-token");
-//   if (!process.env.CRON_SECRET || token !== process.env.CRON_SECRET) {
-//     return NextResponse.json(
-//       { success: false, error: "Unauthorized" },
-//       { status: 401 },
-//     );
-//   }
-
-//   const now = new Date();
-//   const failedResult = await TempPayment.updateMany(
-//     {
-//       status: "initiated",
-//       expiresAt: { $lte: now },
-//     },
-//     {
-//       $set: {
-//         status: "failed",
-//         failedAt: now,
-//       },
-//     },
-//   );
-
-//   const refundResult = await TempPayment.updateMany(
-//     {
-//       status: "paid_pending",
-//       expiresAt: { $lte: now },
-//     },
-//     {
-//       $set: {
-//         status: "refund_required",
-//       },
-//     },
-//   );
-
-//   console.info(
-//     JSON.stringify({
-//       event: "payment.cleanup.expired",
-//       failedMatched: failedResult.matchedCount,
-//       failedModified: failedResult.modifiedCount,
-//       refundMatched: refundResult.matchedCount,
-//       refundModified: refundResult.modifiedCount,
-//     }),
-//   );
-
-//   return NextResponse.json({
-//     success: true,
-//     failedMatched: failedResult.matchedCount,
-//     failedModified: failedResult.modifiedCount,
-//     refundMatched: refundResult.matchedCount,
-//     refundModified: refundResult.modifiedCount,
-//   });
-// }
-
-// بعد از chat
+import { recoverHybridCheckouts } from "@/lib/hybrid-checkout";
 import dbConnect from "@/lib/mongodb";
 import TempPayment from "@/model/TempPayment";
 import { NextRequest, NextResponse } from "next/server";
@@ -73,8 +13,6 @@ function isAuthorized(req: NextRequest): boolean {
 }
 
 async function handler(req: NextRequest) {
-  await dbConnect();
-
   if (!isAuthorized(req)) {
     return NextResponse.json(
       { success: false, error: "Unauthorized" },
@@ -82,11 +20,13 @@ async function handler(req: NextRequest) {
     );
   }
 
+  await dbConnect();
   const now = new Date();
   const failedResult = await TempPayment.updateMany(
     {
       status: "initiated",
       expiresAt: { $lte: now },
+      purpose: { $ne: "hybrid_checkout" },
     },
     {
       $set: {
@@ -100,6 +40,7 @@ async function handler(req: NextRequest) {
     {
       status: "paid_pending",
       expiresAt: { $lte: now },
+      purpose: { $ne: "hybrid_checkout" },
     },
     {
       $set: {
@@ -107,6 +48,8 @@ async function handler(req: NextRequest) {
       },
     },
   );
+
+  const hybrid = await recoverHybridCheckouts();
 
   console.info(
     JSON.stringify({
@@ -120,6 +63,7 @@ async function handler(req: NextRequest) {
 
   return NextResponse.json({
     success: true,
+    hybrid,
     failedMatched: failedResult.matchedCount,
     failedModified: failedResult.modifiedCount,
     refundMatched: refundResult.matchedCount,

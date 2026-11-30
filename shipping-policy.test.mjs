@@ -178,12 +178,14 @@ test("product JSON-LD never announces zero-cost shipping", async () => {
 });
 
 test("payment endpoints derive shipping server-side and preserve the snapshot", async () => {
-  const [requestSource, walletSource, callbackSource] = await Promise.all([
+  const [requestSource, pricingSource, walletSource, callbackSource] = await Promise.all([
     readFile("app/api/payment-zarinpal/request/route.ts", "utf8"),
+    readFile("lib/checkout-pricing.ts", "utf8"),
     readFile("app/api/payment-wallet/route.ts", "utf8"),
     readFile("app/api/payment-zarinpal/verify/route.ts", "utf8"),
   ]);
-  for (const source of [requestSource, walletSource]) {
+  assert.match(requestSource, /priceCheckout\(/);
+  for (const source of [pricingSource, walletSource]) {
     assert.match(source, /getStoreShippingSettings/);
     assert.match(source, /createOrderShippingSnapshot/);
     assert.doesNotMatch(source, /payload\.shippingCost/);

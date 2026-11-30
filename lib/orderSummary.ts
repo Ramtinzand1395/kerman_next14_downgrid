@@ -61,3 +61,12 @@ export function summarizeOrderMoney(input: {
     itemCount: items.reduce((sum, item) => sum + money(item.quantity), 0),
   };
 }
+
+export function recordedPaymentSplit(record: {
+  walletPaidAmount?: unknown; gatewayPaidAmount?: unknown; finalPrice?: unknown;
+}) {
+  const { walletPaidAmount: wallet, gatewayPaidAmount: gateway, finalPrice } = record;
+  return typeof wallet === "number" && Number.isSafeInteger(wallet) && wallet >= 0
+    && typeof gateway === "number" && Number.isSafeInteger(gateway) && gateway >= 0
+    && wallet + gateway === finalPrice ? { wallet, gateway } : null;
+}

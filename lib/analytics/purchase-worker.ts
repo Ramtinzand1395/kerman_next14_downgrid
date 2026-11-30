@@ -71,7 +71,7 @@ export async function sendNextPurchase(endpoint: URL, cutoff: Date, debugMode: b
     sort: { "purchaseAnalytics.nextAttemptAt": 1 },
     returnDocument: "after",
     timestamps: false,
-  }).select("_id items finalPrice shippingCost paymentVerifiedAt +purchaseAnalytics")
+  }).select("_id items finalPrice walletPaidAmount gatewayPaidAmount shippingCost paymentVerifiedAt +purchaseAnalytics")
     .lean<PurchaseOrder & { purchaseAnalytics: { session: AnalyticsSession; attempts: number } }>();
   if (!order) return false;
 

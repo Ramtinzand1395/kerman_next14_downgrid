@@ -19,7 +19,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "react-toastify";
 import { ButtonLoading } from "@/app/components/loading/LoadingSystem";
 import { COLLECT_SHIPPING_NOTE, type ShippingCalculation, type ShippingMethod } from "@/lib/shipping";
-import { summarizeOrderMoney } from "@/lib/orderSummary";
+import { summarizeOrderMoney, type OrderMoneySummary } from "@/lib/orderSummary";
 import OrderMoneySummaryView from "./OrderMoneySummary";
 
 interface PaymentFormProps {
@@ -33,6 +33,21 @@ export interface AppliedCoupon {
   discountAmount: number;
 }
 
+type HybridQuote = {
+  summary: OrderMoneySummary;
+  availableBalance: number;
+  walletAmount: number;
+  gatewayAmount: number;
+  postPurchaseBalance: number;
+  minimum: number;
+  blocked: boolean;
+  adjusted: boolean;
+  confirmation: string;
+};
+
+type HeldCheckout = { signature: string; requestId: string; quote: HybridQuote; useWallet: boolean };
+const pendingKey = "hybrid-checkout-pending";
+
 export default function PaymentForm({
   selectedAddress,
   appliedCoupon,
@@ -43,6 +58,7 @@ export default function PaymentForm({
   const [loading, setLoading] = useState(false);
   const [walletLoading, setWalletLoading] = useState(false);
   const idempotencyKeyRef = useRef<string>(crypto.randomUUID());
+  const selectedAddressId = selectedAddress?._id;
   const [shippingOptions, setShippingOptions] = useState<ShippingCalculation[]>([]);
   const [selectedShippingMethod, setSelectedShippingMethod] =
     useState<ShippingMethod | null>(null);
@@ -55,13 +71,13 @@ export default function PaymentForm({
   const shippingCost = selectedAddress ? shippingInfo?.feeToman ?? 0 : 0;
 
   useEffect(() => {
-    if (!selectedAddress) return;
+    if (!selectedAddressId) return;
     let cancelled = false;
     setShippingLoading(true);
     setShippingError("");
     setShippingOptions([]);
     setSelectedShippingMethod(null);
-    fetch(`/api/shipping?addressId=${encodeURIComponent(selectedAddress._id)}`)
+    fetch(`/api/shipping?addressId=${encodeURIComponent(selectedAddressId)}`)
       .then(async (response) => ({
         response,
         body: await response.json().catch(() => ({})),
@@ -85,10 +101,20 @@ export default function PaymentForm({
     return () => {
       cancelled = true;
     };
-  }, [selectedAddress?._id]);
+  }, [selectedAddressId]);
 
   // ── کیف پول ──
   const [walletBalance, setWalletBalance] = useState<number | null>(null);
+  const [walletActive, setWalletActive] = useState(false);
+  const [hybridEnabled, setHybridEnabled] = useState(false);
+  const [useWallet, setUseWallet] = useState(false);
+  const [hybridQuote, setHybridQuote] = useState<HybridQuote | null>(null);
+  const [quoteLoading, setQuoteLoading] = useState(false);
+  const [quoteError, setQuoteError] = useState("");
+  const [quoteRefresh, setQuoteRefresh] = useState(0);
+  const [held, setHeld] = useState<HeldCheckout | null>(null);
+  const [gatewaySummary, setGatewaySummary] = useState<OrderMoneySummary | null>(null);
+  const submitting = useRef(false);
 
   // ── کوپن ──
   const [couponInput, setCouponInput] = useState("");
@@ -99,7 +125,9 @@ export default function PaymentForm({
       .then((res) => (res.ok ? res.json() : null))
       .then((json) => {
         if (json?.ok && typeof json.data?.balance === "number") {
-          setWalletBalance(json.data.balance);
+          setWalletBalance(json.data.availableBalance ?? json.data.balance);
+          setWalletActive(json.data.isActive !== false);
+          setHybridEnabled(json.data.hybridCheckoutEnabled === true);
         }
       })
       .catch(() => {});
@@ -183,9 +211,22 @@ export default function PaymentForm({
     [cart],
   );
 
+  const signature = JSON.stringify([selectedAddressId, selectedShippingMethod, cartValidationKey, appliedCoupon?.code]);
+  const activeHold = held?.signature === signature ? held : null;
+
   useEffect(() => {
     idempotencyKeyRef.current = crypto.randomUUID();
-  }, [selectedAddress?._id, selectedShippingMethod, cartValidationKey, appliedCoupon?.code]);
+    setGatewaySummary(null);
+    try {
+      const saved: HeldCheckout | null = JSON.parse(sessionStorage.getItem(pendingKey) ?? "null");
+      if (saved?.signature === signature && saved.quote?.confirmation && saved.requestId) {
+        setHeld(saved);
+        setUseWallet(saved.useWallet ?? true);
+      }
+    } catch {
+      // Checkout still works when session storage is unavailable.
+    }
+  }, [signature]);
 
   useEffect(() => {
     if (!appliedCoupon?.code) return;
@@ -232,16 +273,57 @@ export default function PaymentForm({
     // cartValidationKey intentionally represents the exact checkout lines.
   }, [appliedCoupon?.code, cart, cartValidationKey, setAppliedCoupon]);
 
-  const buildPayload = () => ({
-    addressId: selectedAddress?._id,
-    shippingMethod: selectedShippingMethod,
+  const buildPayload = useMemo(() => ({
+    addressId: selectedAddressId,
+    shippingMethod: selectedAddressId ? selectedShippingMethod : null,
     couponCode: appliedCoupon?.code,
     items: cart.map((item) => ({
       productId: item.productId,
-      variantId: item.variantId,
+      variantId: item.variantId || undefined,
       quantity: item.quantity,
     })),
-  });
+  }), [selectedAddressId, selectedShippingMethod, appliedCoupon?.code, cart]);
+
+  const quoteNeeded = useWallet || (hybridEnabled && (gatewaySummary ?? orderSummary).payable === 0);
+
+  useEffect(() => {
+    setHybridQuote(null);
+    setQuoteError("");
+    if (!quoteNeeded || activeHold || !hybridEnabled || !shippingReady || !buildPayload.items.length) {
+      setQuoteLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    setQuoteLoading(true);
+    fetch("/api/payment-hybrid", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "quote", payload: buildPayload, useWallet }),
+      signal: controller.signal,
+    }).then(async (response) => {
+      const data = await response.json();
+      if (!response.ok || !data.quote) throw new Error(data.error || "مبلغ پرداخت محاسبه نشد.");
+      if (!controller.signal.aborted) setHybridQuote(data.quote);
+    }).catch((error: Error) => {
+      if (!controller.signal.aborted) setQuoteError(error.message);
+    }).finally(() => {
+      if (!controller.signal.aborted) setQuoteLoading(false);
+    });
+    return () => controller.abort();
+  }, [activeHold, buildPayload, hybridEnabled, quoteNeeded, quoteRefresh, shippingReady, useWallet]);
+
+  function rememberHold(record: HeldCheckout | null) {
+    setHeld(record);
+    try {
+      if (record) sessionStorage.setItem(pendingKey, JSON.stringify(record));
+      else sessionStorage.removeItem(pendingKey);
+    } catch {
+      // The same request ID remains available for retries on this page.
+    }
+  }
+
+  const displayedQuote = activeHold?.quote ?? hybridQuote;
+  const shownSummary = quoteNeeded && displayedQuote ? displayedQuote.summary : gatewaySummary ?? orderSummary;
 
   const redirectToLogin = () => {
     toast.info("نشست کاربری شما منقضی شده است؛ لطفاً دوباره وارد شوید.");
@@ -251,8 +333,9 @@ export default function PaymentForm({
   };
 
   const submitOrder = async () => {
-    if (cart.length === 0 || loading || walletLoading || !shippingReady) return;
+    if (cart.length === 0 || submitting.current || walletLoading || !shippingReady) return;
 
+    submitting.current = true;
     setLoading(true);
 
     try {
@@ -263,7 +346,7 @@ export default function PaymentForm({
           "Content-Type": "application/json",
           "Idempotency-Key": idempotencyKeyRef.current,
         },
-        body: JSON.stringify({ ...buildPayload(), analytics: await readAnalyticsSession() }),
+        body: JSON.stringify({ ...buildPayload, expectedTotalToman: shownSummary.payable, analytics: await readAnalyticsSession() }),
       });
 
       const paymentData = await paymentResponse.json().catch(() => ({}));
@@ -276,6 +359,11 @@ export default function PaymentForm({
         return;
       }
 
+      if (paymentData.code === "QUOTE_CHANGED" && paymentData.summary) {
+        setGatewaySummary(paymentData.summary);
+        setUseWallet(false);
+        idempotencyKeyRef.current = crypto.randomUUID();
+      }
       if (!paymentResponse.ok || !paymentData.success || !paymentData.url) {
         throw new Error(paymentData.error || "PAYMENT_REQUEST_FAILED");
       }
@@ -291,7 +379,59 @@ export default function PaymentForm({
 
       toast.error(errorMessage);
     } finally {
+      submitting.current = false;
       setLoading(false);
+    }
+  };
+
+  const submitHybrid = async () => {
+    if (submitting.current || !displayedQuote || displayedQuote.blocked || !shippingReady) return;
+    if (!displayedQuote.walletAmount && displayedQuote.gatewayAmount) {
+      await submitOrder();
+      return;
+    }
+    submitting.current = true;
+    setWalletLoading(true);
+    const pending = activeHold ?? { signature, requestId: crypto.randomUUID(), quote: displayedQuote, useWallet };
+    rememberHold(pending);
+    try {
+      const response = await fetch("/api/payment-hybrid", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "start", requestId: pending.requestId, confirmation: pending.quote.confirmation, useWallet: pending.useWallet,
+          payload: { ...buildPayload, analytics: await readAnalyticsSession() },
+        }),
+      });
+      const result = await response.json();
+      if (response.status === 401) {
+        redirectToLogin();
+        return;
+      }
+      if (!response.ok || !result.success) {
+        if (["QUOTE_CHANGED", "RESERVATION_EXPIRED", "GATEWAY_REJECTED", "GATEWAY_MINIMUM",
+          "GATEWAY_ONLY", "HYBRID_DISABLED", "REQUEST_CONFLICT", "CHECKOUT_INVALID", "INSUFFICIENT_STOCK"].includes(result.code)) {
+          rememberHold(null);
+          setQuoteRefresh((value) => value + 1);
+        }
+        throw new Error(result.error || "پرداخت انجام نشد.");
+      }
+      if (result.orderId) {
+        rememberHold(null);
+        removePurchasedItems(buildPayload.items);
+        router.push("/payment-success?orderId=" + result.orderId);
+      } else if (result.url) {
+        router.push(result.url);
+      } else if (result.pending && result.authority) {
+        router.push("/api/payment-zarinpal/verify?" + new URLSearchParams({ Authority: result.authority, Status: "OK" }));
+      } else {
+        toast.info("درخواست در حال پردازش است. همین پرداخت را دوباره بررسی کنید.");
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "پرداخت انجام نشد.");
+    } finally {
+      submitting.current = false;
+      setWalletLoading(false);
     }
   };
 
@@ -308,7 +448,7 @@ export default function PaymentForm({
           "Content-Type": "application/json",
           "Idempotency-Key": idempotencyKeyRef.current,
         },
-        body: JSON.stringify({ ...buildPayload(), analytics: await readAnalyticsSession() }),
+        body: JSON.stringify({ ...buildPayload, analytics: await readAnalyticsSession() }),
       });
 
       const data = await res.json().catch(() => ({}));
@@ -323,7 +463,7 @@ export default function PaymentForm({
       }
 
       toast.success("پرداخت از کیف پول انجام شد؛ سفارش شما ثبت شده است.");
-      removePurchasedItems(buildPayload().items);
+      removePurchasedItems(buildPayload.items);
       router.push(`/payment-success?orderId=${data.orderId}`);
     } catch (error) {
       toast.error(
@@ -337,7 +477,7 @@ export default function PaymentForm({
   };
 
   const canPayWithWallet =
-    walletBalance !== null && walletBalance >= orderSummary.payable;
+    walletActive && walletBalance !== null && walletBalance >= orderSummary.payable;
 
   return (
     <div className="rounded-3xl border border-slate-200 bg-white p-4 shadow-sm md:p-6">
@@ -522,24 +662,39 @@ export default function PaymentForm({
             )}
           </div>
 
-          <div className="rounded-2xl border border-slate-200 p-4">
+          <div className="min-w-0 rounded-2xl border border-slate-200 p-4">
             <OrderMoneySummaryView
-              summary={orderSummary}
+              summary={shownSummary}
               shippingLabel={!selectedAddress ? "بدون ارسال" : shippingInfo?.label || "پس از انتخاب روش ارسال"}
               compact
             />
           </div>
 
-          {/* موجودی کیف پول */}
           {walletBalance !== null && (
-            <div className="flex items-center justify-between rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm">
-              <span className="flex items-center gap-1.5 text-slate-600">
-                <Wallet className="h-4 w-4 text-cyan-700" />
-                موجودی کیف پول
-              </span>
-              <span className="font-bold text-slate-900">
-                {formatPrice(walletBalance)} تومان
-              </span>
+            <div className="min-w-0 space-y-3 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-slate-700">
+                <span className="flex items-center gap-1.5"><Wallet className="h-4 w-4 text-cyan-700" /> موجودی قابل استفاده کیف پول</span>
+                <strong>{formatPrice(useWallet && displayedQuote ? displayedQuote.availableBalance : walletBalance)} تومان</strong>
+              </div>
+              {(hybridEnabled || activeHold) && <label className="flex items-center gap-2">
+                <input type="checkbox" checked={useWallet} disabled={Boolean(activeHold) || loading || walletLoading || !walletActive || !walletBalance}
+                  onChange={(event) => setUseWallet(event.target.checked)} />
+                استفاده از موجودی کیف پول
+              </label>}
+              {quoteNeeded && quoteLoading && <p role="status">در حال محاسبه سهم کیف پول…</p>}
+              {quoteNeeded && quoteError && <p role="alert" className="text-rose-700">{quoteError} <button type="button"
+                onClick={() => setQuoteRefresh((value) => value + 1)} className="underline">تلاش دوباره</button></p>}
+              {useWallet && displayedQuote && (
+                <>
+                  <dl className="space-y-2 text-slate-700">
+                    <div className="flex flex-wrap justify-between gap-2"><dt>سهم کیف پول</dt><dd>{formatPrice(displayedQuote.walletAmount)} تومان</dd></div>
+                    <div className="flex flex-wrap justify-between gap-2"><dt>مانده پرداخت درگاه</dt><dd>{formatPrice(displayedQuote.gatewayAmount)} تومان</dd></div>
+                    <div className="flex flex-wrap justify-between gap-2"><dt>موجودی پس از خرید</dt><dd>{formatPrice(displayedQuote.postPurchaseBalance)} تومان</dd></div>
+                  </dl>
+                  {displayedQuote.adjusted && <p className="text-amber-800">حداقل پرداخت درگاه {formatPrice(displayedQuote.minimum)} تومان است. پرداخت با مبالغ بالا نیاز به تأیید شما دارد.</p>}
+                  {displayedQuote.blocked && <p role="alert" className="text-rose-700">با این موجودی، مانده سفارش به حداقل مبلغ درگاه نمی‌رسد.</p>}
+                </>
+              )}
             </div>
           )}
         </aside>
@@ -548,26 +703,33 @@ export default function PaymentForm({
       <div id="payment-actions" className="mt-5 grid grid-cols-1 gap-3 md:grid-cols-2">
         <button
           type="button"
-          onClick={submitOrder}
-          disabled={loading || walletLoading || cart.length === 0 || !shippingReady}
+          onClick={quoteNeeded || activeHold ? submitHybrid : submitOrder}
+          disabled={loading || walletLoading || cart.length === 0 || !shippingReady || (
+            (quoteNeeded || Boolean(activeHold)) && (!displayedQuote || displayedQuote.blocked || quoteLoading)
+          )}
           className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-900 py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:bg-slate-300"
         >
-          {loading ? (
+          {loading || walletLoading ? (
             <ButtonLoading label="در حال اتصال به درگاه…" />
           ) : (
             <>
               <CreditCard className="h-4 w-4" />
-              پرداخت با درگاه زرین‌پال
+              {activeHold ? "ادامه پرداخت"
+                : displayedQuote && displayedQuote.summary.payable === 0 ? "تأیید و ثبت سفارش"
+                : useWallet && displayedQuote?.adjusted ? "تأیید مبالغ و پرداخت"
+                : useWallet && !displayedQuote?.gatewayAmount ? "تأیید و پرداخت از کیف پول"
+                : useWallet && displayedQuote?.walletAmount ? "تأیید سهم کیف پول و درگاه"
+                : "پرداخت با درگاه زرین‌پال"}
               <ArrowLeft className="h-4 w-4" />
             </>
           )}
         </button>
 
-        <button
+        {!hybridEnabled && !activeHold && <button
           type="button"
           onClick={payWithWallet}
           disabled={
-            loading || walletLoading || cart.length === 0 || !canPayWithWallet || !shippingInfo
+            loading || walletLoading || cart.length === 0 || !canPayWithWallet || !shippingReady
           }
           title={
             !canPayWithWallet && walletBalance !== null
@@ -587,7 +749,7 @@ export default function PaymentForm({
               )}
             </>
           )}
-        </button>
+        </button>}
       </div>
     </div>
   );

@@ -1,5 +1,5 @@
 import { formatOrderShippingDisplay } from "@/lib/shipping";
-import { summarizeOrderMoney } from "@/lib/orderSummary";
+import { recordedPaymentSplit, summarizeOrderMoney } from "@/lib/orderSummary";
 
 type AnyRecord = Record<string, any>;
 
@@ -87,6 +87,7 @@ export function toOrderDto(record: AnyRecord, source: "order" | "payment_attempt
     updatedAt: isoDate(record.updatedAt),
     status: stringValue(record.status),
     payment: {
+      breakdown: isOrder && record.paymentStatus === "paid" ? recordedPaymentSplit(record) : null,
       status: isOrder ? stringValue(record.paymentStatus) : attemptPaymentStatus,
       gateway: isOrder ? stringValue(record.paymentGateway) || null : null,
       amountPaidOnlineToman:

@@ -133,7 +133,7 @@ export async function onSuccessfulPurchase(input: PurchaseHookInput): Promise<vo
           },
         },
       ],
-      { returnDocument: "after" },
+      { returnDocument: "after", updatePipeline: true },
     ).lean();
     const user =
       updatedUser ??

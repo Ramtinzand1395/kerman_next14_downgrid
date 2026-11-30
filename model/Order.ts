@@ -175,9 +175,14 @@ const OrderSchema = new mongoose.Schema(
     },
     paymentGateway: {
       type: String,
-      enum: ["zarinpal", "wallet"],
+      enum: ["zarinpal", "wallet", "mixed"],
       default: null,
     },
+    walletPaidAmount: { type: Number, min: 0 },
+    gatewayPaidAmount: { type: Number, min: 0 },
+    walletRefundedAmount: { type: Number, min: 0 },
+    walletRefundedAt: Date,
+    walletReservationId: { type: mongoose.Schema.Types.ObjectId, ref: "HybridCheckout" },
     paymentAuthority: {
       type: String,
       unique: true,

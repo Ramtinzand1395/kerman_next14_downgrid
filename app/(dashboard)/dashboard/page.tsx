@@ -85,6 +85,9 @@ type DashboardReport = {
       points: Point[];
       totals: {
         grossPaidAmount: number;
+        walletPaid?: number;
+        gatewayPaid?: number;
+        splitMissingAmount?: number;
         refundedAmount: number;
         netPaidAmount: number;
         paidOrders: number;
@@ -798,9 +801,13 @@ export default function DashboardPage() {
                 title="مبلغ ناخالص سفارش‌های پرداخت‌شده"
                 value={toman(commerce.totals.grossPaidAmount)}
                 note={
-                  <p className="text-xs text-slate-500">
-                    همراه ارسال، پس از تخفیف
-                  </p>
+                  <div className="space-y-1 text-xs text-slate-500">
+                    <p>همراه ارسال، پس از تخفیف</p>
+                    {commerce.totals.walletPaid !== undefined && (
+                      <p>سهم ثبت‌شده کیف پول {toman(commerce.totals.walletPaid)} · درگاه {toman(commerce.totals.gatewayPaid ?? 0)}</p>
+                    )}
+                    {Boolean(commerce.totals.splitMissingAmount) && <p>مبلغ سفارش‌های بدون تفکیک پرداخت {toman(commerce.totals.splitMissingAmount ?? 0)}</p>}
+                  </div>
                 }
                 icon={CircleDollarSign}
                 tone="emerald"

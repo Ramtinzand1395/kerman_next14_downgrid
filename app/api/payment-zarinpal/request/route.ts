@@ -1,36 +1,14 @@
 import dbConnect from "@/lib/mongodb";
 import { parseAnalyticsSession } from "@/lib/analytics/ecommerce";
-import Address from "@/model/Address";
-// import Order from "@/model/Order";
-import Product from "@/model/Product";
+import { summarizeOrderMoney } from "@/lib/orderSummary";
+import { checkoutGatewayMinimum } from "@/lib/loyalty/wallet-zarinpal";
 import TempPayment from "@/model/TempPayment";
-import User from "@/model/User";
 import { authOptions } from "@/app/api/auth/[...nextauth]/options";
 import { getServerSession } from "next-auth";
-import mongoose from "mongoose";
-import { createAddressSnapshot } from "@/lib/addressSnapshot";
 import { NextRequest, NextResponse } from "next/server";
 import { getSiteUrl } from "@/lib/baseUrl";
-import { validateCoupon } from "@/lib/loyalty/coupon.service";
-import { createStoreIdentitySnapshot } from "@/lib/storeIdentity";
-import {
-  calculateShippingInfo,
-  createOrderShippingSnapshot,
-  InvalidShippingDestinationError,
-  ShippingMethodUnavailableError,
-  type ShippingMethod,
-} from "@/lib/shipping";
-import { getStoreShippingSettings } from "@/lib/shippingSettings";
-import {
-  getVariantAttributeSelections,
-  isVariantMappedForSale,
-} from "@/lib/variantSelector";
-
-interface CheckoutItem {
-  productId: string;
-  quantity: number;
-  variantId?: string;
-}
+import { CheckoutPricingError, priceCheckout, type CheckoutPayload } from "@/lib/checkout-pricing";
+import { InvalidShippingDestinationError, ShippingMethodUnavailableError } from "@/lib/shipping";
 
 type ZarinpalResponse = {
   data?: {
@@ -63,250 +41,14 @@ export async function POST(req: NextRequest) {
   try {
     await dbConnect();
 
-    const payload: {
-      addressId?: string;
-      items?: CheckoutItem[];
-      couponCode?: string;
-      shippingMethod?: ShippingMethod;
-      analytics?: unknown;
-    } = await req.json();
+    const payload: CheckoutPayload & { expectedTotalToman?: number } = await req.json();
     const idempotencyKey = req.headers.get("Idempotency-Key")?.trim() || null;
-    if (
-      !Array.isArray(payload.items) ||
-      payload.items.length === 0
-    ) {
-      return NextResponse.json(
-        { success: false, error: "درخواست سفارش نامعتبر است." },
-        { status: 400 },
-      );
+    const { couponItems: _couponItems, ...snapshot } = await priceCheckout(session.user.id, payload);
+    const { finalPrice } = snapshot;
+    if (payload.expectedTotalToman !== undefined && payload.expectedTotalToman !== finalPrice) {
+      return NextResponse.json({ success: false, code: "QUOTE_CHANGED", summary: summarizeOrderMoney(snapshot),
+        error: "مبلغ سفارش تغییر کرده است. مبلغ جدید را بررسی و تأیید کنید." }, { status: 409 });
     }
-
-    const buyer = await User.findById(session.user.id)
-      .select("username mobile")
-      .lean();
-    if (!buyer) {
-      return NextResponse.json(
-        { success: false, error: "اطلاعات خریدار یافت نشد." },
-        { status: 400 },
-      );
-    }
-
-    const normalizedItems = payload.items
-      .map((item) => ({
-        productId: item.productId,
-        quantity: Number(item.quantity),
-        variantId: item.variantId,
-      }))
-      .filter(
-        (item) =>
-          mongoose.isValidObjectId(item.productId) &&
-          (!item.variantId || mongoose.isValidObjectId(item.variantId)) &&
-          Number.isInteger(item.quantity) &&
-          item.quantity > 0,
-      );
-
-    if (normalizedItems.length !== payload.items.length) {
-      return NextResponse.json(
-        { success: false, error: "اطلاعات اقلام سفارش نامعتبر است." },
-        { status: 400 },
-      );
-    }
-
-    const uniqueProductIds = [
-      ...new Set(normalizedItems.map((item) => item.productId)),
-    ];
-    const products = await Product.find({
-      _id: { $in: uniqueProductIds },
-      status: "published",
-      deletedAt: null,
-    })
-      .select("isDigital isOnlineGame title sku mainImage price discountPrice stock productType variants variantSelector category")
-      .lean();
-
-    const digitalOnly = products.length > 0 && products.every((product) => product.isDigital === true);
-    if (!digitalOnly && !mongoose.isValidObjectId(payload.addressId)) {
-      return NextResponse.json(
-        { success: false, error: "شناسه آدرس معتبر نیست." },
-        { status: 400 },
-      );
-    }
-
-    const address = digitalOnly ? null : await Address.findOne({
-      _id: payload.addressId,
-      userId: session.user.id,
-    }).lean();
-
-    if (!digitalOnly && !address) {
-      return NextResponse.json(
-        { success: false, error: "آدرس انتخابی معتبر نیست." },
-        { status: 400 },
-      );
-    }
-
-    if (products.length !== uniqueProductIds.length) {
-      return NextResponse.json(
-        { success: false, error: "برخی از محصولات نامعتبر، ناموجود یا غیرفعال هستند." },
-        { status: 400 },
-      );
-    }
-
-    const productMap = new Map(
-      products.map((product) => [String(product._id), product]),
-    );
-
-    const requestedQtyByVariant = new Map<string, number>();
-    const requestedQtyByProduct = new Map<string, number>();
-    for (const item of normalizedItems) {
-      if (item.variantId) {
-        const vKey = `${item.productId}:${item.variantId}`;
-        requestedQtyByVariant.set(
-          vKey,
-          (requestedQtyByVariant.get(vKey) || 0) + item.quantity,
-        );
-      }
-      requestedQtyByProduct.set(
-        item.productId,
-        (requestedQtyByProduct.get(item.productId) || 0) + item.quantity,
-      );
-    }
-
-    const checkoutItems = normalizedItems.map((item) => {
-      const product = productMap.get(item.productId);
-      if (!product) throw new Error("PRODUCT_NOT_FOUND");
-
-      const isMulti = product.productType === "multi";
-
-      if (isMulti) {
-        if (!item.variantId) {
-          throw new Error("VARIANT_REQUIRED");
-        }
-
-        const selectedVariant = (product.variants || []).find(
-          (variant: any) => String(variant._id) === String(item.variantId),
-        );
-
-        if (!selectedVariant) throw new Error("INVALID_VARIANT");
-        if (selectedVariant.isActive === false) throw new Error("INACTIVE_VARIANT");
-        if (!isVariantMappedForSale(product.variantSelector as any, String(selectedVariant._id))) {
-          throw new Error("INVALID_VARIANT");
-        }
-
-        const totalVariantQty =
-          requestedQtyByVariant.get(`${item.productId}:${item.variantId}`) ||
-          item.quantity;
-        if (Number(selectedVariant.stock || 0) < totalVariantQty) {
-          throw new Error("INSUFFICIENT_STOCK");
-        }
-
-        const totalProductQty =
-          requestedQtyByProduct.get(item.productId) || item.quantity;
-        if (Number(product.stock || 0) < totalProductQty) {
-          throw new Error("INSUFFICIENT_STOCK");
-        }
-
-        const unitOriginalPrice = Number(selectedVariant.price || 0);
-        const unitDiscountPrice =
-          selectedVariant.discountPrice === null ||
-          selectedVariant.discountPrice === undefined
-            ? null
-            : Number(selectedVariant.discountPrice);
-        const unitEffectivePrice = unitDiscountPrice ?? unitOriginalPrice;
-
-        return {
-          product: item.productId,
-          isOnlineGame: product.isDigital === true && product.isOnlineGame === true,
-          productTitle: product.title,
-          productImage: product.mainImage,
-          productSku: product.sku || null,
-          variantId: selectedVariant._id,
-          variantTitle: selectedVariant.title,
-          variantSku: selectedVariant.sku || null,
-          variantAttributes: getVariantAttributeSelections(
-            product.variantSelector as any,
-            String(selectedVariant._id),
-          ),
-          price: unitOriginalPrice,
-          discountPrice: unitDiscountPrice,
-          quantity: item.quantity,
-          total: unitEffectivePrice * item.quantity,
-        };
-      }
-
-      const totalProductQty =
-        requestedQtyByProduct.get(item.productId) || item.quantity;
-      if (Number(product.stock ?? 0) < totalProductQty) {
-        throw new Error("INSUFFICIENT_STOCK");
-      }
-
-      const unitOriginalPrice = Number(product.price || 0);
-      const unitDiscountPrice =
-        product.discountPrice === null || product.discountPrice === undefined
-          ? null
-          : Number(product.discountPrice);
-      const unitEffectivePrice = unitDiscountPrice ?? unitOriginalPrice;
-
-      return {
-        product: item.productId,
-        isOnlineGame: product.isDigital === true && product.isOnlineGame === true,
-          productTitle: product.title,
-        productImage: product.mainImage,
-        productSku: product.sku || null,
-        variantId: null,
-        variantTitle: null,
-        variantSku: null,
-        price: unitOriginalPrice,
-        discountPrice: unitDiscountPrice,
-        quantity: item.quantity,
-        total: unitEffectivePrice * item.quantity,
-      };
-    });
-
-    const addressSnapshot = !address ? undefined : createAddressSnapshot(address, {
-      name: buyer.username,
-      mobile: buyer.mobile,
-    });
-    
-    const shippingInfo = !address ? null : calculateShippingInfo({
-      province: address.province,
-      city: address.city,
-      postalCode: address.postalCode,
-      address: address.address,
-    }, payload.shippingMethod, await getStoreShippingSettings());
-    const shippingCost = shippingInfo ? shippingInfo.feeToman : 0;
-    const shippingPaymentType = shippingInfo?.paymentType ?? "PREPAID";
-    const shipping = shippingInfo && addressSnapshot ? createOrderShippingSnapshot(shippingInfo, addressSnapshot) : undefined;
-
-    const totalPrice = checkoutItems.reduce((acc, item) => acc + item.total, 0);
-
-    // ── کوپن تخفیف (باشگاه مشتریان) ──
-    let couponCode: string | null = null;
-    let couponDiscount = 0;
-    const rawCoupon = payload.couponCode?.trim();
-    if (rawCoupon) {
-      const validation = await validateCoupon({
-        code: rawCoupon,
-        userId: session.user.id,
-        orderAmount: totalPrice,
-        items: normalizedItems.map((item, index) => ({
-          productId: item.productId,
-          amount: checkoutItems[index].total,
-          categoryIds: productMap.get(item.productId)?.category
-            ? [String(productMap.get(item.productId)!.category)]
-            : [],
-        })),
-      });
-      if (!validation.ok) {
-        return NextResponse.json(
-          { success: false, error: validation.error },
-          { status: 400 },
-        );
-      }
-      couponCode = validation.coupon!.code;
-      couponDiscount = validation.discountAmount!;
-    }
-
-    const finalPrice = totalPrice - couponDiscount + (shippingCost ?? 0);
-
     const merchant_id = process.env.ZARINPAL_MERCHANT_ID?.trim();
     if (!merchant_id) {
       return NextResponse.json(
@@ -319,12 +61,14 @@ export async function POST(req: NextRequest) {
       const existingPayment = await TempPayment.findOne({
         userId: session.user.id,
         idempotencyKey,
+        purpose: { $nin: ["hybrid_checkout", "wallet_charge"] },
       }).lean();
 
       if (
         existingPayment &&
         existingPayment.authority &&
-        existingPayment.status !== "failed"
+        existingPayment.status === "initiated" &&
+        existingPayment.finalPrice === finalPrice
       ) {
         return NextResponse.json({
           success: true,
@@ -338,7 +82,7 @@ export async function POST(req: NextRequest) {
     const callback_url = `${getSiteUrl()}/api/payment-zarinpal/verify`;
     const amount = finalPrice * 10;
 
-    if (!Number.isFinite(amount) || amount < 1000) {
+    if (!Number.isSafeInteger(amount) || finalPrice < checkoutGatewayMinimum()) {
       return NextResponse.json(
         { success: false, error: "مبلغ پرداخت نامعتبر است" },
         { status: 400 },
@@ -388,7 +132,7 @@ export async function POST(req: NextRequest) {
     const authority = result.data.authority;
 
     await TempPayment.findOneAndUpdate(
-      { authority },
+      { authority, purpose: { $nin: ["hybrid_checkout", "wallet_charge"] } },
       {
         authority,
         idempotencyKey,
@@ -396,21 +140,7 @@ export async function POST(req: NextRequest) {
         failedAt: null,
         expiresAt: new Date(Date.now() + PENDING_PAYMENT_TTL_MS),
         userId: session.user.id,
-        address: digitalOnly ? undefined : payload.addressId,
-        addressSnapshot,
-        buyerSnapshot: {
-          name: String(buyer.username || "کاربر"),
-          mobile: String(buyer.mobile || ""),
-        },
-        sellerSnapshot: createStoreIdentitySnapshot(),
-        items: checkoutItems,
-        totalPrice,
-        shippingCost,
-        shippingPaymentType,
-        shipping,
-        finalPrice,
-        couponCode,
-        couponDiscount,
+        ...snapshot,
         gatewayAmount: amount,
         analyticsSession: parseAnalyticsSession(payload.analytics),
       },
@@ -432,6 +162,7 @@ export async function POST(req: NextRequest) {
     });
   } catch (error) {
     if (
+      error instanceof CheckoutPricingError ||
       error instanceof InvalidShippingDestinationError ||
       error instanceof ShippingMethodUnavailableError
     ) {

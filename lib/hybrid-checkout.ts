@@ -1,0 +1,450 @@
+import { Types, type ClientSession } from "mongoose";
+import { createHash, randomUUID } from "node:crypto";
+import { parseAnalyticsSession } from "@/lib/analytics/ecommerce";
+import { priceCheckout, type CheckoutPayload } from "@/lib/checkout-pricing";
+import { splitCheckout } from "@/lib/hybrid-checkout-policy";
+import { releaseCoupon, reserveCheckoutCoupon } from "@/lib/loyalty/coupon.service";
+import { allocateWalletFunds, walletAvailable } from "@/lib/loyalty/wallet-allocation";
+import {
+  callWalletGateway, checkoutGatewayMinimum, WALLET_AUTHORITY, walletCallbackUrl,
+  walletMerchant, walletStartPay, walletTomanToRial,
+} from "@/lib/loyalty/wallet-zarinpal";
+import { notifyInventoryFailure, notifyLowInventory, notifyOrderPaid } from "@/lib/notifications/events";
+import { onSuccessfulPurchase } from "@/lib/loyalty/purchase.hooks";
+import { snapshotOrderPurchasePrices } from "@/lib/order-purchase-prices";
+import { buildOrderIdentifiers } from "@/lib/orderIdentifiers";
+import { summarizeOrderMoney } from "@/lib/orderSummary";
+import { adjustProductInventoriesWithCatalogChange, InventoryAdjustmentUnavailableError, runCatalogTransaction } from "@/lib/pos/catalog-outbox";
+import { smsProductOrderPaid } from "@/lib/sms/order-patterns";
+import HybridCheckout from "@/model/HybridCheckout";
+import Wallet from "@/model/Loyalty Club/Wallet";
+import WalletLog from "@/model/Loyalty Club/WalletLog";
+import WalletTransaction from "@/model/Loyalty Club/WalletTransaction";
+import Order from "@/model/Order";
+import TempPayment from "@/model/TempPayment";
+import User from "@/model/User";
+
+const holdDurationMs = 15 * 60_000;
+const leaseDurationMs = 45_000;
+const activeStates: Attempt["status"][] = ["reserved", "awaiting_gateway"];
+const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+const attemptId = (userId: string, requestId: string) => new Types.ObjectId(hash(userId + ":" + requestId).slice(0, 24));
+type Attempt = NonNullable<Awaited<ReturnType<typeof findAttempt>>>;
+
+function findAttempt(id: Types.ObjectId, session?: ClientSession) {
+  return HybridCheckout.findById(id).session(session ?? null).lean();
+}
+
+export class HybridCheckoutError extends Error {
+  constructor(readonly code: string, readonly status: number, message: string) { super(message); }
+}
+
+export async function releaseExpiredHybridCheckouts(userId: string) {
+  const attempts = await HybridCheckout.find({ user: userId, status: { $in: activeStates }, expiresAt: { $lte: new Date() } })
+    .select("_id").sort({ expiresAt: 1 }).limit(20).lean();
+  for (const attempt of attempts) await resolveUnfulfilled(attempt._id, "expired", true);
+}
+
+export async function quoteHybridCheckout(userId: string, payload: CheckoutPayload, session?: ClientSession, useWallet = true) {
+  const snapshot = await priceCheckout(userId, payload, session);
+  const wallet = await Wallet.findOne({ user: userId }).session(session ?? null);
+  const now = new Date();
+  const availableBalance = walletAvailable(wallet, now);
+  const minimum = checkoutGatewayMinimum();
+  const split = splitCheckout(snapshot.finalPrice, useWallet ? availableBalance : 0, minimum);
+  split.postPurchaseBalance = availableBalance - split.walletAmount;
+  const summary = summarizeOrderMoney(snapshot);
+  const confirmation = hash(JSON.stringify({
+    userId, address: snapshot.addressSnapshot, shipping: snapshot.shipping, coupon: snapshot.couponCode,
+    items: snapshot.items.map((item) => [
+      String(item.product), String(item.variantId ?? ""), item.quantity, item.price, item.discountPrice,
+    ]).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+    summary, availableBalance, useWallet, ...split,
+  }));
+  return {
+    quote: { ...split, summary, availableBalance, minimum, confirmation, walletActive: wallet?.isActive !== false },
+    snapshot, wallet, now,
+  };
+}
+
+async function createPaidOrder(attempt: Attempt, session: ClientSession) {
+  const { couponItems: _couponItems, ...snapshot } = attempt.snapshot;
+  const verifiedAt = new Date();
+  if (attempt.expiresAt <= verifiedAt) throw expired();
+  if (attempt.walletAmount + attempt.gatewayAmount !== snapshot.finalPrice
+    || walletTomanToRial(attempt.gatewayAmount) !== attempt.gatewayRial
+    || (attempt.gatewayAmount > 0 && (!attempt.authority || !attempt.gatewayVerifiedAt))) {
+    throw new Error("HYBRID_PAYMENT_SNAPSHOT_INCONSISTENT");
+  }
+
+  const orderId = attempt._id;
+  const quantities = new Map<string, { productId: string; variantId?: string; quantity: number }>();
+  for (const item of snapshot.items) {
+    const productId = String(item.product);
+    const variantId = item.variantId ? String(item.variantId) : undefined;
+    const key = productId + ":" + (variantId ?? "single");
+    const quantity = (quantities.get(key)?.quantity ?? 0) + item.quantity;
+    quantities.set(key, { productId, variantId, quantity });
+  }
+  await adjustProductInventoriesWithCatalogChange([...quantities].map(([key, item]) => ({
+    productId: item.productId, variantId: item.variantId, quantityDelta: -item.quantity,
+    requireAvailable: item.quantity, source: "wallet", idempotencyKey: "hybrid:" + orderId + ":" + key,
+  })), { session });
+
+  if (attempt.expiresAt <= new Date()) throw expired();
+  const gateway = attempt.gatewayAmount ? "mixed" : attempt.walletAmount ? "wallet" : null;
+  await Order.create([{
+    ...snapshot, _id: orderId, user: attempt.user,
+    paymentStatus: "paid", paymentGateway: gateway, paymentVerifiedAt: verifiedAt,
+    paymentAuthority: attempt.authority, paymentRefId: attempt.paymentRefId,
+    walletPaidAmount: attempt.walletAmount, gatewayPaidAmount: attempt.gatewayAmount,
+    walletReservationId: attempt._id,
+    salePurchasePrices: await snapshotOrderPurchasePrices(snapshot.items, session),
+    ...(attempt.analyticsSession ? { purchaseAnalytics: { session: attempt.analyticsSession, nextAttemptAt: verifiedAt } } : {}),
+    ...buildOrderIdentifiers(orderId),
+  }], { session });
+  const debit = attempt.walletAmount && await WalletTransaction.findOneAndUpdate(
+    { reservationId: orderId, idempotencyKey: "hybrid-debit:" + orderId, status: "pending", amount: attempt.walletAmount },
+    { $set: { status: "completed", ref: { kind: "Order", item: orderId } } },
+    { session, returnDocument: "after" },
+  );
+  if (attempt.walletAmount && !debit) throw new Error("HYBRID_DEBIT_MISSING");
+  const completed = await HybridCheckout.updateOne(
+    { _id: orderId, status: { $in: activeStates } },
+    { $set: { status: "completed", nextEffectsAt: verifiedAt } }, { session },
+  );
+  if (!completed.matchedCount) throw new Error("HYBRID_RESERVATION_CHANGED");
+  if (attempt.authority) {
+    await TempPayment.updateOne({ authority: attempt.authority, hybridAttempt: orderId },
+      { $set: { status: "completed" } }, { session });
+  }
+  await User.updateOne({ _id: attempt.user }, { $addToSet: { orders: orderId } }, { session });
+}
+
+const expired = () => new HybridCheckoutError("RESERVATION_EXPIRED", 409, "مهلت پرداخت این سفارش پایان یافته است.");
+
+async function reserve(userId: string, requestId: string, confirmation: string, payload: CheckoutPayload, useWallet: boolean) {
+  const id = attemptId(userId, requestId);
+  try {
+    return await runCatalogTransaction(async (session) => {
+      const existing = await findAttempt(id, session);
+      if (existing) return existing;
+      const { quote, snapshot, wallet, now } = await quoteHybridCheckout(userId, payload, session, useWallet);
+      if (quote.confirmation !== confirmation) {
+        throw new HybridCheckoutError("QUOTE_CHANGED", 409, "مبلغ یا موجودی تغییر کرده است. مبلغ جدید را بررسی و تأیید کنید.");
+      }
+      if (quote.blocked) throw new HybridCheckoutError("GATEWAY_MINIMUM", 409, "مانده سفارش کمتر از حداقل مبلغ درگاه است.");
+      if (snapshot.finalPrice && (!quote.walletAmount || !wallet)) {
+        throw new HybridCheckoutError("GATEWAY_ONLY", 409, "پرداخت این سفارش از طریق درگاه انجام می‌شود.");
+      }
+      const merchant = quote.gatewayAmount ? walletMerchant() : null;
+      if (quote.gatewayAmount && (!merchant || !walletCallbackUrl())) {
+        throw new HybridCheckoutError("GATEWAY_CONFIG", 503, "درگاه پرداخت موقتاً در دسترس نیست.");
+      }
+      const funds = wallet && quote.walletAmount ? allocateWalletFunds(wallet, quote.walletAmount, now) : null;
+      if (quote.walletAmount && !funds) throw new HybridCheckoutError("QUOTE_CHANGED", 409, "موجودی کیف پول تغییر کرده است.");
+      const expiresAt = new Date(Math.min(now.getTime() + holdDurationMs,
+        ...(funds?.credits ?? []).map((credit) => credit.expiresAt.getTime())));
+
+      if (snapshot.couponCode && !await reserveCheckoutCoupon({
+        code: snapshot.couponCode, userId, orderId: String(id), orderAmount: snapshot.totalPrice,
+        items: snapshot.couponItems, discount: snapshot.couponDiscount,
+      }, session)) throw new HybridCheckoutError("QUOTE_CHANGED", 409, "ظرفیت یا مبلغ کد تخفیف تغییر کرده است.");
+
+      if (funds && wallet) {
+        const balanceBefore = wallet.balance;
+        wallet.balance -= quote.walletAmount;
+        wallet.version += 1;
+        wallet.expiringCredits = funds.buckets;
+        await wallet.save({ session });
+        const [debit] = await WalletTransaction.create([{
+          wallet: wallet._id, user: userId, type: "payment", status: "pending", amount: quote.walletAmount,
+          balanceAfter: wallet.balance, reservationId: id, idempotencyKey: "hybrid-debit:" + id,
+          description: "رزرو موجودی برای پرداخت سفارش",
+        }], { session });
+        await WalletLog.create([{
+          wallet: wallet._id, user: userId, action: "reserve_checkout", success: true, amount: quote.walletAmount,
+          balanceBefore, balanceAfter: wallet.balance, transaction: debit._id, context: { reservationId: id },
+        }], { session });
+      }
+      const [attempt] = await HybridCheckout.create([{
+        _id: id, user: userId, wallet: wallet?._id, confirmation, snapshot, status: "reserved",
+        walletAmount: quote.walletAmount, gatewayAmount: quote.gatewayAmount,
+        gatewayRial: walletTomanToRial(quote.gatewayAmount), credits: funds?.credits ?? [], expiresAt,
+        merchantFingerprint: merchant?.fingerprint, analyticsSession: parseAnalyticsSession(payload.analytics),
+      }], { session });
+      if (!attempt.gatewayAmount) await createPaidOrder(attempt.toObject(), session);
+      return { ...attempt.toObject(), status: attempt.gatewayAmount ? attempt.status : "completed" as const };
+    });
+  } catch (error) {
+    if (error instanceof InventoryAdjustmentUnavailableError) {
+      throw new HybridCheckoutError("INSUFFICIENT_STOCK", 409, "موجودی برخی محصولات کافی نیست.");
+    }
+    if ((error as { code?: number })?.code === 11000) {
+      const existing = await findAttempt(id);
+      if (existing) return existing;
+    }
+    throw error;
+  }
+}
+
+async function restoreWallet(attempt: Attempt, amount: number, gatewayRefund: number, session: ClientSession) {
+  if (!attempt.wallet) throw new Error("HYBRID_WALLET_MISSING");
+  const wallet = await Wallet.findOne({ _id: attempt.wallet, user: attempt.user }).session(session);
+  if (!wallet) throw new Error("HYBRID_WALLET_MISSING");
+  const now = new Date();
+  const eligible = attempt.credits.filter((credit) => credit.expiresAt > now);
+  const expiredAmount = attempt.credits.reduce((sum, credit) => credit.expiresAt <= now ? sum + credit.amount : sum, 0);
+  const restored = amount - expiredAmount + gatewayRefund;
+  const balanceBefore = wallet.balance;
+  wallet.balance += restored;
+  wallet.version += 1;
+  wallet.expiringCredits.push(...eligible);
+  await wallet.save({ session });
+  return { restored, balanceBefore, balanceAfter: wallet.balance, expiredAmount };
+}
+
+async function releaseFunds(attempt: Attempt, reason: string, session: ClientSession) {
+  const balance = await restoreWallet(attempt, attempt.walletAmount, 0, session);
+  const debit = await WalletTransaction.findOneAndUpdate({
+    reservationId: attempt._id, idempotencyKey: "hybrid-debit:" + attempt._id, status: "pending",
+  }, { $set: { status: "cancelled", balanceAfter: balance.balanceAfter } }, { session, returnDocument: "after" });
+  if (!debit) throw new Error("HYBRID_PENDING_DEBIT_MISSING");
+  await releaseCoupon(String(attempt._id), session);
+  await WalletLog.create([{
+    wallet: attempt.wallet, user: attempt.user, action: "release_checkout", success: true,
+    amount: balance.restored, balanceBefore: balance.balanceBefore, balanceAfter: balance.balanceAfter,
+    transaction: debit._id, context: { reservationId: attempt._id, reason, expiredAmount: balance.expiredAmount },
+  }], { session });
+}
+
+async function resolveUnfulfilled(id: Types.ObjectId, reason: string, onlyExpired = false) {
+  return runCatalogTransaction(async (session) => {
+    const attempt = await findAttempt(id, session);
+    if (!attempt || attempt.status === "completed" || attempt.status === "refunded") return attempt?.status;
+    if (onlyExpired && attempt.expiresAt > new Date()) return attempt.status;
+    if (activeStates.includes(attempt.status)) await releaseFunds(attempt, reason, session);
+    const status = attempt.gatewayVerifiedAt ? "refund_required" : "released";
+    if (attempt.status !== status) {
+      await HybridCheckout.updateOne({ _id: id }, { $set: { status, releaseReason: reason } }, { session });
+      if (attempt.authority) {
+        await TempPayment.updateOne({ authority: attempt.authority, hybridAttempt: id },
+          { $set: { status: status === "refund_required" ? "refund_required" : "failed" } }, { session });
+      }
+    }
+    return status;
+  });
+}
+
+export async function startHybridCheckout(userId: string, requestId: string, confirmation: string, payload: CheckoutPayload, useWallet = true) {
+  let attempt = await findAttempt(attemptId(userId, requestId));
+  if (!attempt) {
+    if (process.env.HYBRID_CHECKOUT_ENABLED !== "true") {
+      throw new HybridCheckoutError("HYBRID_DISABLED", 503, "پرداخت ترکیبی موقتاً در دسترس نیست.");
+    }
+    attempt = await reserve(userId, requestId, confirmation, payload, useWallet);
+  }
+  if (String(attempt.user) !== userId || attempt.confirmation !== confirmation) {
+    throw new HybridCheckoutError("REQUEST_CONFLICT", 409, "شناسه پرداخت قبلاً برای مبلغ دیگری استفاده شده است.");
+  }
+  if (attempt.status === "completed") {
+    await runHybridEffects(attempt._id).catch(reportEffectsFailure);
+    return { orderId: String(attempt._id) };
+  }
+  if (!activeStates.includes(attempt.status) || attempt.expiresAt <= new Date()) {
+    if (activeStates.includes(attempt.status)) await resolveUnfulfilled(attempt._id, "expired", true);
+    throw expired();
+  }
+  if (attempt.gatewayVerifiedAt) return { pending: true, authority: attempt.authority };
+  if (attempt.authority) return { url: walletStartPay(attempt.authority), authority: attempt.authority };
+  const merchant = walletMerchant();
+  const callback = walletCallbackUrl();
+  if (!merchant || merchant.fingerprint !== attempt.merchantFingerprint || !callback) {
+    throw new HybridCheckoutError("GATEWAY_CONFIG", 503, "درگاه پرداخت موقتاً در دسترس نیست.");
+  }
+  await TempPayment.init();
+  const leaseId = randomUUID();
+  const now = new Date();
+  const claimed = await HybridCheckout.updateOne({
+    _id: attempt._id, status: "reserved", expiresAt: { $gt: now }, authority: null,
+    $or: [{ leaseUntil: null }, { leaseUntil: { $lte: now } }],
+  }, { $set: { leaseId, leaseUntil: new Date(now.getTime() + leaseDurationMs) } });
+  if (!claimed.matchedCount) return { pending: true };
+  const leased = { _id: attempt._id, status: "reserved" as const, authority: null, leaseId };
+  const gateway = await callWalletGateway("request", {
+    merchant_id: merchant.id, amount: attempt.gatewayRial, currency: "IRR",
+    callback_url: callback, description: "پرداخت مانده سفارش کرمان آتاری",
+  }).catch(() => null);
+  const authority = gateway?.data?.authority;
+  if (!gateway?.ok || gateway.code !== 100 || gateway.data?.code !== 100
+    || typeof authority !== "string" || !WALLET_AUTHORITY.test(authority)) {
+    if (gateway && gateway.status < 500 && typeof gateway.code === "number" && gateway.code < 0) {
+      await runCatalogTransaction(async (session) => {
+        const held = await HybridCheckout.findOne(leased).session(session).lean();
+        if (!held) return;
+        await releaseFunds(held, "request_rejected", session);
+        await HybridCheckout.updateOne(leased, { $set: { status: "released", releaseReason: "request_rejected" } }, { session });
+      });
+      throw new HybridCheckoutError("GATEWAY_REJECTED", 502, "درگاه درخواست پرداخت را نپذیرفت.");
+    }
+    await HybridCheckout.updateOne(leased, { $unset: { leaseId: 1, leaseUntil: 1 } });
+    throw new HybridCheckoutError("GATEWAY_PENDING", 503, "پاسخ درگاه دریافت نشد. همین پرداخت را دوباره بررسی کنید.");
+  }
+  await runCatalogTransaction(async (session) => {
+    const bound = await HybridCheckout.updateOne({ ...leased, expiresAt: { $gt: new Date() } },
+      { $set: { authority, status: "awaiting_gateway" }, $unset: { leaseId: 1, leaseUntil: 1 } }, { session });
+    if (!bound.matchedCount) throw expired();
+    const { couponItems: _couponItems, ...snapshot } = attempt.snapshot;
+    await TempPayment.create([{
+      ...snapshot, authority, userId, purpose: "hybrid_checkout", hybridAttempt: attempt._id,
+      gatewayAmount: attempt.gatewayRial, status: "initiated", analyticsSession: attempt.analyticsSession,
+    }], { session });
+  });
+  return { url: walletStartPay(authority), authority };
+}
+
+async function settleVerified(id: Types.ObjectId) {
+  try {
+    const status = await runCatalogTransaction(async (session) => {
+      const attempt = await findAttempt(id, session);
+      if (!attempt?.gatewayVerifiedAt) throw new Error("HYBRID_GATEWAY_NOT_VERIFIED");
+      if (attempt.status === "completed" || attempt.status === "refunded" || attempt.status === "refund_required") {
+        return attempt.status;
+      }
+      if (!activeStates.includes(attempt.status) || attempt.expiresAt <= new Date()) throw expired();
+      await createPaidOrder(attempt, session);
+      return "completed";
+    });
+    if (status === "completed") await runHybridEffects(id).catch(reportEffectsFailure);
+    return status;
+  } catch (error) {
+    if (error instanceof InventoryAdjustmentUnavailableError || (error instanceof HybridCheckoutError && error.code === "RESERVATION_EXPIRED")) {
+      const reason = error instanceof InventoryAdjustmentUnavailableError ? "inventory_unavailable" : "expired_or_released";
+      const outcome = await resolveUnfulfilled(id, reason);
+      if (reason === "inventory_unavailable" && outcome === "refund_required") {
+        const attempt = await findAttempt(id);
+        await notifyInventoryFailure({ productId: String(attempt?.snapshot.items[0]?.product), eventId: String(id) }).catch(reportEffectsFailure);
+      }
+      return outcome;
+    }
+    throw error;
+  }
+}
+
+export async function verifyHybridCheckout(authority: string, status: string) {
+  const payment = await TempPayment.findOne({ authority, purpose: "hybrid_checkout" }).lean();
+  if (!payment) return null;
+  const id = payment.hybridAttempt as Types.ObjectId;
+  const attempt = id ? await findAttempt(id) : null;
+  if (!attempt || attempt.authority !== authority || String(attempt.user) !== String(payment.userId)
+    || payment.gatewayAmount !== attempt.gatewayRial || attempt.gatewayRial !== walletTomanToRial(attempt.gatewayAmount)) {
+    return { status: "pending", id: null };
+  }
+  if (attempt.status === "completed") {
+    await runHybridEffects(id).catch(reportEffectsFailure);
+    return { status: "completed", id };
+  }
+  if (attempt.status === "refund_required" || attempt.status === "refunded") return { status: attempt.status, id };
+  try {
+    if (!attempt.gatewayVerifiedAt) {
+      if (status !== "OK" && status !== "NOK") return { status: "pending", id };
+      const merchant = walletMerchant();
+      if (!merchant || merchant.fingerprint !== attempt.merchantFingerprint) return { status: "pending", id };
+      const gateway = await callWalletGateway("verify", {
+        merchant_id: merchant.id, amount: attempt.gatewayRial, authority,
+      }).catch(() => null);
+      if (gateway?.code === -51 && gateway.status < 500) return { status: await resolveUnfulfilled(id, status === "NOK" ? "cancelled" : "gateway_unpaid"), id };
+      if (!gateway?.ok || gateway.code !== gateway.data?.code || (gateway.code !== 100 && gateway.code !== 101)
+        || (gateway.data?.amount !== undefined && gateway.data.amount !== attempt.gatewayRial)) {
+        return { status: "pending", id };
+      }
+      const paymentRefId = Number(gateway.data?.ref_id);
+      await HybridCheckout.updateOne({ _id: id, authority, gatewayVerifiedAt: null }, { $set: {
+        gatewayVerifiedAt: new Date(),
+        ...(Number.isSafeInteger(paymentRefId) && paymentRefId > 0 ? { paymentRefId } : {}),
+      } });
+    }
+    return { status: await settleVerified(id), id };
+  } catch (error) {
+    console.error("[hybrid-checkout] callback will be retried", error instanceof Error ? error.name : "unknown");
+    return { status: "pending", id };
+  }
+}
+
+const reportEffectsFailure = (error: unknown) => console.error(
+  "[hybrid-checkout] follow-up failed", error instanceof Error ? error.name : "unknown",
+);
+
+async function runHybridEffects(id: Types.ObjectId) {
+  const attempt = await findAttempt(id);
+  if (attempt?.status !== "completed" || attempt.effectsCompletedAt) return;
+  const order = await Order.findOne({ _id: id, paymentStatus: "paid", status: { $ne: "cancelled" } }).lean();
+  if (!order) return;
+  await Promise.all([
+    onSuccessfulPurchase({ orderId: String(id) }),
+    notifyOrderPaid({
+      orderId: id, userId: attempt.user, amount: attempt.snapshot.finalPrice,
+      gateway: attempt.gatewayAmount ? "mixed" : "wallet", walletAmount: attempt.walletAmount,
+      gatewayAmount: attempt.gatewayAmount,
+    }),
+    notifyLowInventory(attempt.snapshot.items.map((item) => String(item.product)), String(id)),
+    smsProductOrderPaid(order),
+  ]);
+  const loyalty = await Order.exists({ _id: id, loyaltyProcessedAt: { $type: "date" } });
+  if (loyalty) {
+    await HybridCheckout.updateOne({ _id: id, effectsCompletedAt: null }, { $set: { effectsCompletedAt: new Date() }, $unset: { nextEffectsAt: 1 } });
+  }
+}
+
+export async function recoverHybridCheckouts() {
+  const now = new Date();
+  const expiredAttempts = await HybridCheckout.find({ status: { $in: activeStates }, expiresAt: { $lte: now } })
+    .sort({ expiresAt: 1 }).select("_id").limit(30).lean();
+  for (const attempt of expiredAttempts) await resolveUnfulfilled(attempt._id, "expired", true).catch(reportEffectsFailure);
+  const transitioning = await HybridCheckout.find({
+    status: { $in: [...activeStates, "released"] }, gatewayVerifiedAt: { $type: "date" },
+  }).sort({ gatewayVerifiedAt: 1 }).select("_id").limit(30).lean();
+  for (const attempt of transitioning) await settleVerified(attempt._id).catch(reportEffectsFailure);
+  const effects = await HybridCheckout.find({
+    status: "completed", nextEffectsAt: { $lte: now }, effectsCompletedAt: null,
+  }).sort({ nextEffectsAt: 1 }).select("_id").limit(30).lean();
+  for (const attempt of effects) {
+    await HybridCheckout.updateOne({ _id: attempt._id, effectsCompletedAt: null },
+      { $set: { nextEffectsAt: new Date(Date.now() + 60_000) } });
+    await runHybridEffects(attempt._id).catch(reportEffectsFailure);
+  }
+  return { expired: expiredAttempts.length, verified: transitioning.length, followUps: effects.length };
+}
+
+export async function refundCancelledHybridOrder(orderId: string, performedBy: string, set: Record<string, unknown>) {
+  return runCatalogTransaction(async (session) => {
+    const order = await Order.findOneAndUpdate({
+      _id: orderId, walletReservationId: { $type: "objectId" }, paymentStatus: "paid", status: { $ne: "cancelled" },
+    }, { $set: set }, { session, returnDocument: "after" });
+    if (!order) return null;
+    const attempt = await findAttempt(order.walletReservationId, session);
+    if (!attempt || attempt.status !== "completed" || String(attempt.user) !== String(order.user)) {
+      throw new Error("HYBRID_REFUND_ATTEMPT_MISSING");
+    }
+    const balance = attempt.walletAmount ? await restoreWallet(attempt, attempt.walletAmount, attempt.gatewayAmount, session) : null;
+    if (balance && balance.restored > 0) {
+      const [transaction] = await WalletTransaction.create([{
+        wallet: attempt.wallet, user: attempt.user, type: "refund", status: "completed",
+        amount: balance.restored, balanceAfter: balance.balanceAfter, idempotencyKey: "refund:" + orderId,
+        ref: { kind: "Order", item: orderId }, reservationId: attempt._id, performedBy,
+        description: "بازگشت وجه سفارش لغوشده",
+      }], { session });
+      await WalletLog.create([{
+        wallet: attempt.wallet, user: attempt.user, action: "credit_refund", success: true, amount: balance.restored,
+        balanceBefore: balance.balanceBefore, balanceAfter: balance.balanceAfter, performedBy,
+        transaction: transaction._id, context: { expiredAmount: balance.expiredAmount, reservationId: attempt._id },
+      }], { session });
+    }
+    order.walletRefundedAmount = balance?.restored ?? 0;
+    order.walletRefundedAt = new Date();
+    await order.save({ session });
+    await releaseCoupon(orderId, session);
+    await HybridCheckout.updateOne({ _id: attempt._id }, { $set: { effectsCompletedAt: new Date() }, $unset: { nextEffectsAt: 1 } }, { session });
+    return order;
+  });
+}

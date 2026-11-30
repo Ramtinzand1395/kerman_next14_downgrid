@@ -20,6 +20,7 @@ interface PaymentFailedPageProps {
   searchParams: {
     authority?: string;
     status?: string;
+    hybrid?: string;
   };
 }
 
@@ -43,8 +44,9 @@ export default async function PaymentFailedPage({
       <div className="rounded-2xl border border-rose-200 bg-rose-50 p-6 text-rose-900">
         <h1 className="text-2xl font-bold">پرداخت ناموفق بود ❌</h1>
         <p className="mt-3 text-sm leading-7">
-          پرداخت شما تایید نشد یا توسط کاربر لغو شد. اگر مبلغی کسر شده باشد، طبق
-          سیاست زرین‌پال به حساب شما بازمی‌گردد.
+          {params.hybrid === "released"
+            ? "پرداخت تأیید نشد و مانده قابل بازگشت رزرو کیف پول آزاد شد."
+            : "پرداخت تأیید نشد یا لغو شد. وضعیت هر مبلغ کسرشده از طریق درگاه قابل پیگیری است."}
         </p>
 
         <div className="mt-4 space-y-2 rounded-xl bg-white p-4 text-sm">
@@ -52,7 +54,7 @@ export default async function PaymentFailedPage({
             <>
               <p><span className="font-semibold">روش ارسال:</span> {shipping.title}</p>
               <p><span className="font-semibold">هزینه ارسال:</span> {shipping.label}</p>
-              <p><span className="font-semibold">مبلغ تلاش پرداخت آنلاین:</span> {Number(attempt.finalPrice).toLocaleString("fa-IR")} تومان</p>
+              <p><span className="font-semibold">مبلغ تلاش پرداخت آنلاین:</span> {Number(attempt.purpose === "hybrid_checkout" ? attempt.gatewayAmount / 10 : attempt.finalPrice).toLocaleString("fa-IR")} تومان</p>
               {shipping.subtext && <p className="text-xs leading-6 text-amber-700">{shipping.subtext}</p>}
             </>
           )}

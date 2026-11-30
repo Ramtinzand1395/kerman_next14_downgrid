@@ -173,6 +173,11 @@ async function commerceTotals(range: ReportRange) {
         $group: {
           _id: null,
           amount: { $sum: "$finalPrice" },
+          walletPaid: { $sum: "$walletPaidAmount" },
+          gatewayPaid: { $sum: "$gatewayPaidAmount" },
+          splitMissingAmount: { $sum: { $cond: [
+            { $and: [{ $isNumber: "$walletPaidAmount" }, { $isNumber: "$gatewayPaidAmount" }] }, 0, "$finalPrice",
+          ] } },
           count: { $sum: 1 },
           estimatedAmount: { $sum: { $cond: [{ $eq: [{ $ifNull: ["$paymentVerifiedAt", null] }, null] }, "$finalPrice", 0] } },
           estimatedCount: { $sum: { $cond: [{ $eq: [{ $ifNull: ["$paymentVerifiedAt", null] }, null] }, 1, 0] } },
@@ -196,6 +201,9 @@ async function commerceTotals(range: ReportRange) {
   const refundedAmount = Number(refunded[0]?.amount || 0);
   return {
     grossPaidAmount,
+    walletPaid: Number(paid[0]?.walletPaid || 0),
+    gatewayPaid: Number(paid[0]?.gatewayPaid || 0),
+    splitMissingAmount: Number(paid[0]?.splitMissingAmount || 0),
     refundedAmount,
     netPaidAmount: grossPaidAmount - refundedAmount,
     paidOrders: Number(paid[0]?.count || 0),

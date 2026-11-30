@@ -25,7 +25,7 @@ import {
   ensurePaidOrderIdentifiers,
 } from "@/lib/orderIdentifiers";
 import { NextRequest, NextResponse } from "next/server";
-import { debit, credit } from "@/lib/loyalty/wallet.service";
+import { debit, refundLegacyOrderWallet } from "@/lib/loyalty/wallet.service";
 import { validateCoupon, applyCoupon } from "@/lib/loyalty/coupon.service";
 import { onSuccessfulPurchase } from "@/lib/loyalty/purchase.hooks";
 import { notifyInventoryFailure, notifyLowInventory, notifyOrderPaid, notifyPaymentFailed } from "@/lib/notifications/events";
@@ -659,7 +659,7 @@ export async function POST(req: NextRequest) {
 
       let refundCompleted = finalPrice <= 0;
       if (finalPrice > 0) {
-        const refund = await credit({
+        const refund = await refundLegacyOrderWallet({
           userId,
           amount: finalPrice,
           type: "refund",

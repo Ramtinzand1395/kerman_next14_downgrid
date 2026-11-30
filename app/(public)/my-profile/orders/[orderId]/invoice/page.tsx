@@ -1,3 +1,4 @@
+import PaymentBreakdown from "@/app/components/PaymentBreakdown";
 import type { Metadata } from "next";
 import Image from "next/image";
 import Link from "@/app/components/navigation/NavigationFeedback";
@@ -34,6 +35,7 @@ const formatDate = (value: string | null) =>
 
 const paymentLabels: Record<string, string> = {
   zarinpal: "پرداخت اینترنتی",
+  mixed: "کیف پول و زرین‌پال",
   wallet: "کیف پول کرمان آتاری",
 };
 
@@ -202,7 +204,7 @@ export default async function InvoicePage({
               <div><dt className="inline font-bold">روش ارسال: </dt><dd className="inline">{order.shipping.title}</dd></div>
               <div><dt className="inline font-bold">هزینه حمل: </dt><dd className="inline">{order.shipping.label}</dd></div>
               {order.shipping.trackingCode && <div><dt className="inline font-bold">کد رهگیری مرسوله: </dt><dd dir="ltr" className="inline font-mono">{order.shipping.trackingCode}</dd></div>}
-              <div><dt className="inline font-bold">مبلغ پرداخت‌شده آنلاین: </dt><dd className="inline">{order.payment.amountPaidOnlineToman.toLocaleString("fa-IR")} تومان</dd></div>
+              {order.payment.breakdown ? <PaymentBreakdown split={order.payment.breakdown} /> : <div><dt className="inline font-bold">مبلغ پرداخت‌شده: </dt><dd className="inline">{order.payment.amountPaidOnlineToman.toLocaleString("fa-IR")} تومان</dd></div>}
               {order.shipping.note && <p className="text-xs text-amber-700">{order.shipping.note}</p>}
             </dl>
           </section>

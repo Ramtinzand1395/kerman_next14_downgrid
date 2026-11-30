@@ -1,3 +1,4 @@
+import PaymentBreakdown from "@/app/components/PaymentBreakdown";
 import type { Metadata } from "next";
 import Link from "@/app/components/navigation/NavigationFeedback";
 import { getServerSession } from "next-auth";
@@ -33,6 +34,7 @@ const dateTime = (value: string | null) =>
 
 const paymentLabels: Record<string, string> = {
   zarinpal: "پرداخت اینترنتی",
+  mixed: "کیف پول و زرین‌پال",
   wallet: "کیف پول کرمان آتاری",
 };
 
@@ -189,7 +191,7 @@ export default async function PaymentSuccessPage({ searchParams }: PaymentSucces
                   <div className="flex justify-between gap-4"><dt className="text-slate-500">شماره سفارش</dt><dd dir="ltr" className="font-bold text-slate-900">{order.orderNumber}</dd></div>
                   <div className="flex justify-between gap-4"><dt className="text-slate-500">زمان پرداخت</dt><dd className="text-left font-bold text-slate-900">{dateTime(order.payment.verifiedAt)}</dd></div>
                   <div className="flex justify-between gap-4"><dt className="text-slate-500">روش پرداخت</dt><dd className="font-bold text-slate-900">{paymentLabels[order.payment.gateway || ""] || "ثبت نشده"}</dd></div>
-                  <div className="flex justify-between gap-4"><dt className="text-slate-500">مبلغ پرداخت‌شده آنلاین</dt><dd className="font-bold text-slate-900">{order.payment.amountPaidOnlineToman.toLocaleString("fa-IR")} تومان</dd></div>
+                  {order.payment.breakdown ? <PaymentBreakdown split={order.payment.breakdown} /> : <div className="flex justify-between gap-4"><dt className="text-slate-500">مبلغ پرداخت‌شده</dt><dd className="font-bold text-slate-900">{order.payment.amountPaidOnlineToman.toLocaleString("fa-IR")} تومان</dd></div>}
                   {order.payment.referenceId && <div className="flex justify-between gap-4"><dt className="text-slate-500">شماره مرجع پرداخت</dt><dd dir="ltr" className="font-mono font-bold text-slate-900">{order.payment.referenceId}</dd></div>}
                 </dl>
               </section>

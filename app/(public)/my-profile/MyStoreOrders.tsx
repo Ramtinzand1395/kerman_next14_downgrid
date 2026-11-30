@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "@/app/components/navigation/NavigationFeedback";
 import { ChevronDown, FileText, Printer, RefreshCcw } from "lucide-react";
 import ProductImage from "@/app/components/ProductImage";
+import PaymentBreakdown from "@/app/components/PaymentBreakdown";
 import OrderMoneySummaryView from "../components/OrderMoneySummary";
 import type { OrderDto } from "@/lib/orderDto";
 
@@ -150,7 +151,7 @@ export default function MyStoreOrders() {
                   </div>
                   <div className="space-y-4">
                     <section className="rounded-xl border border-slate-200 p-4"><h3 className="mb-4 font-black text-slate-900">مبالغ سفارش</h3><OrderMoneySummaryView summary={order.summary} shippingLabel={order.shipping.label} shippingNote={order.shipping.note} compact /></section>
-                    <section className="rounded-xl bg-slate-50 p-4 text-sm"><h3 className="font-black text-slate-900">رسید پرداخت</h3><p className="mt-2 text-slate-600">وضعیت: {paymentLabels[order.payment.status] || order.payment.status}</p>{order.payment.referenceId && <p className="mt-1 text-slate-600">شماره مرجع: <span dir="ltr" className="font-mono font-bold text-slate-900">{order.payment.referenceId}</span></p>}</section>
+                    <section className="rounded-xl bg-slate-50 p-4 text-sm"><h3 className="font-black text-slate-900">رسید پرداخت</h3><p className="mt-2 text-slate-600">وضعیت: {paymentLabels[order.payment.status] || order.payment.status}</p>{order.payment.breakdown && <dl className="mt-2 space-y-1"><PaymentBreakdown split={order.payment.breakdown} /></dl>}{order.payment.referenceId && <p className="mt-1 text-slate-600">شماره مرجع: <span dir="ltr" className="font-mono font-bold text-slate-900">{order.payment.referenceId}</span></p>}</section>
                     {order.historicalFallback && <p className="rounded-xl bg-amber-50 p-3 text-xs leading-6 text-amber-800">بخشی از اطلاعات این سفارش قدیمی snapshot کامل زمان خرید را ندارد.</p>}
                   </div>
                 </div>

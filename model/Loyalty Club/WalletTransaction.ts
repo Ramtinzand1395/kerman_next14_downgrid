@@ -36,6 +36,7 @@ export interface IWalletTransaction extends Document {
     leaseUntil?: Date;
     merchantFingerprint?: string;
   };
+  reservationId?: mongoose.Types.ObjectId;
   /** تاریخ انقضای اعتبار (برای تراکنش‌های قابل انقضا مثل هدیه) */
   expiresAt?: Date;
   description?: string;
@@ -80,6 +81,7 @@ const WalletTransactionSchema = new Schema<IWalletTransaction>(
       leaseUntil: Date,
       merchantFingerprint: String,
     },
+    reservationId: { type: Schema.Types.ObjectId, ref: "HybridCheckout" },
     expiresAt: { type: Date, index: true },
     description: String,
     performedBy: { type: Schema.Types.ObjectId, ref: "User" },

@@ -5,6 +5,7 @@ import Order from "@/model/Order";
 import Product from "@/model/Product";
 import TempPayment from "@/model/TempPayment";
 import User from "@/model/User";
+import { verifyHybridCheckout } from "@/lib/hybrid-checkout";
 import { verifyWalletCharge } from "@/lib/loyalty/wallet-charge-callback";
 import { profileRoute } from "@/lib/profileRoutes";
 import { onSuccessfulPurchase } from "@/lib/loyalty/purchase.hooks";
@@ -82,6 +83,15 @@ export async function GET(req: NextRequest) {
 
   try {
     await dbConnect();
+    const hybrid = authority ? await verifyHybridCheckout(authority, status) : null;
+    if (hybrid) {
+      const path = hybrid.status === "completed" ? "/payment-success"
+        : hybrid.status === "released" ? "/payment-failed" : "/payment-pending";
+      return NextResponse.redirect(withPaymentQuery(baseUrl, path, {
+        authority, hybrid: hybrid.status || "pending",
+        orderId: path === "/payment-success" ? String(hybrid.id) : undefined,
+      }));
+    }
     const walletCharge = authority ? await verifyWalletCharge(authority, status) : null;
     if (walletCharge) {
       return NextResponse.redirect(new URL(profileRoute("wallet", {
@@ -92,7 +102,7 @@ export async function GET(req: NextRequest) {
     if (!authority || status !== "OK") {
       if (authority) {
         const failedPayment = await TempPayment.findOneAndUpdate(
-          { authority, status: "initiated", purpose: { $ne: "wallet_charge" } },
+          { authority, status: "initiated", purpose: { $nin: ["wallet_charge", "hybrid_checkout"] } },
           { $set: { status: "failed", failedAt: new Date() } },
           { returnDocument: "after" },
         ).lean();
@@ -132,7 +142,7 @@ export async function GET(req: NextRequest) {
       return NextResponse.redirect(successUrl);
     }
 
-    const temp = await TempPayment.findOne({ authority, purpose: { $ne: "wallet_charge" } }).lean();
+    const temp = await TempPayment.findOne({ authority, purpose: { $nin: ["wallet_charge", "hybrid_checkout"] } }).lean();
     if (!temp) return NextResponse.redirect(failedUrl);
 
     const verifyRes = await fetch(
@@ -154,7 +164,7 @@ export async function GET(req: NextRequest) {
 
     if (!verifyRes.ok || (code !== 100 && code !== 101)) {
       await TempPayment.findOneAndUpdate(
-        { authority, status: "initiated", purpose: { $ne: "wallet_charge" } },
+        { authority, status: "initiated", purpose: { $nin: ["wallet_charge", "hybrid_checkout"] } },
         { $set: { status: "failed", failedAt: new Date() } },
       );
       await notifyPaymentFailed({ userId: temp.userId, paymentId: authority }).catch(() => undefined);
@@ -191,7 +201,7 @@ export async function GET(req: NextRequest) {
     // can atomically change initiated -> paid_pending, so concurrent callbacks
     // cannot decrement inventory or create the order a second time.
     const claimedTemp = await TempPayment.findOneAndUpdate(
-      { authority, status: "initiated", purpose: { $ne: "wallet_charge" } },
+      { authority, status: "initiated", purpose: { $nin: ["wallet_charge", "hybrid_checkout"] } },
       {
         $set: {
           status: "paid_pending",

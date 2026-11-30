@@ -1,5 +1,7 @@
 "use client";
 
+import HybridRefundReview from "./HybridRefundReview";
+import PaymentBreakdown from "@/app/components/PaymentBreakdown";
 import { useEffect, useMemo, useState } from "react";
 import {
   BadgeCheck,
@@ -62,6 +64,7 @@ type OrdersResponse = {
       trackingCode?: string | null;
     } | null;
     finalPrice: number;
+    paymentBreakdown?: { wallet: number; gateway: number } | null;
     grossProfit: number | null;
     paymentStatus: "paid" | "unpaid";
     status: OrderStatus;
@@ -252,6 +255,7 @@ export default function Orders() {
   if (!data) {
     return (
       <div className="p-4 md:p-6">
+      <HybridRefundReview />
         <div className="h-72 rounded-3xl border border-dashed border-gray-300 animate-pulse bg-gray-50" />
       </div>
     );
@@ -453,7 +457,8 @@ export default function Orders() {
                   <p className="font-bold text-gray-900">
                     {order.finalPrice.toLocaleString("fa-IR")} تومان
                   </p>
-                  <GrossProfit order={order} />
+                  {order.paymentBreakdown && <dl className="mt-1 min-w-36 space-y-1 text-xs"><PaymentBreakdown split={order.paymentBreakdown} /></dl>}
+                    <GrossProfit order={order} />
                   <span
                     className={`mt-1 inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold ${
                       shippingDisplay.isCollect
@@ -598,9 +603,10 @@ export default function Orders() {
 
             <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2 text-xs">
               <span className="font-bold text-gray-900">
-                مبلغ پرداخت‌شده آنلاین: {order.finalPrice.toLocaleString("fa-IR")} تومان
+                مبلغ پرداخت‌شده: {order.finalPrice.toLocaleString("fa-IR")} تومان
               </span>
-              <GrossProfit order={order} />
+              {order.paymentBreakdown && <dl className="mt-1 min-w-36 space-y-1 text-xs"><PaymentBreakdown split={order.paymentBreakdown} /></dl>}
+                    <GrossProfit order={order} />
               <span
                 className={`inline-flex rounded-full px-2.5 py-0.5 font-semibold ${
                   shippingDisplay.isCollect

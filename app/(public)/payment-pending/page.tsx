@@ -16,6 +16,7 @@ interface PaymentPendingPageProps {
     orderId?: string;
     authority?: string;
     refId?: string;
+    hybrid?: string;
   };
 }
 
@@ -29,8 +30,11 @@ export default async function PaymentPendingPage({
       <div className="rounded-2xl border border-amber-200 bg-amber-50 p-6 text-amber-900">
         <h1 className="text-2xl font-bold">پرداخت ثبت شد، در حال بررسی ⏳</h1>
         <p className="mt-3 text-sm leading-7">
-          پرداخت شما در درگاه با موفقیت ثبت شده است، اما تکمیل سفارش نیاز به بررسی
-          دارد. تیم پشتیبانی وضعیت سفارش/بازپرداخت را پیگیری می‌کند.
+          {params.hybrid === "refund_required"
+            ? "پرداخت درگاه تأیید شد. سفارش ثبت نشد و مبلغ درگاه در صف بررسی بازپرداخت است."
+            : params.hybrid === "refunded" ? "بازپرداخت درگاه ثبت شده است."
+            : params.hybrid === "pending" ? "وضعیت پرداخت هنوز قطعی نیست. می‌توانید همین پرداخت را دوباره بررسی کنید."
+            : "پرداخت شما ثبت شده است. تیم پشتیبانی وضعیت سفارش یا بازپرداخت را بررسی می‌کند."}
         </p>
 
         <div className="mt-4 space-y-2 rounded-xl bg-white p-4 text-sm">
@@ -52,6 +56,12 @@ export default async function PaymentPendingPage({
         </div>
 
         <div className="mt-5 flex flex-wrap gap-3">
+          {params.hybrid === "pending" && params.authority && (
+            <Link className="rounded-lg border border-amber-300 px-4 py-2 text-sm font-semibold"
+              href={"/api/payment-zarinpal/verify?" + new URLSearchParams({ Authority: params.authority, Status: "OK" })}>
+              بررسی دوباره پرداخت
+            </Link>
+          )}
           <Link
             href="/my-profile"
             className="rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white"

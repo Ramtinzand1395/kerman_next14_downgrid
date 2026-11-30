@@ -12,6 +12,7 @@ import Wallet from "@/model/Loyalty Club/Wallet";
 import WalletTransaction, { IWalletTransaction } from "@/model/Loyalty Club/WalletTransaction";
 import WalletLog from "@/model/Loyalty Club/WalletLog";
 import { notifyUser } from "@/lib/notifications/service";
+import { allocateWalletFunds, walletBuckets, type WalletCreditBucket } from "./wallet-allocation";
 import { WalletTxType } from "@/types/loyalty";
 
 // ---------- انواع ورودی/خروجی ----------
@@ -36,6 +37,7 @@ export interface CreditInput {
   gateway?: IWalletTransaction["gateway"];
   /** تاریخ انقضای اعتبار (برای هدیه‌ها) */
   expiresAt?: Date;
+  restoredCredits?: WalletCreditBucket[];
   performedBy?: string;
   /** نشان/پیام اعلان — اگر null باشد اعلان ساخته نمی‌شود */
   notify?: { title: string; message: string } | null;
@@ -137,6 +139,9 @@ export async function getBalance(userId: string): Promise<number> {
 
 export async function credit(input: CreditInput): Promise<WalletTxResult> {
   const { userId, amount, type, idempotencyKey } = input;
+  const buckets = input.restoredCredits?.length
+    ? input.restoredCredits
+    : input.expiresAt ? [{ amount, expiresAt: input.expiresAt }] : [];
 
   if (!Number.isFinite(amount) || amount <= 0) {
     return { ok: false, error: "مبلغ نامعتبر است" };
@@ -205,10 +210,10 @@ export async function credit(input: CreditInput): Promise<WalletTxResult> {
         {
           $inc: { balance: amount, version: 1 },
           $addToSet: { appliedCreditKeys: idempotencyKey },
-          ...(input.expiresAt
+          ...(buckets.length
             ? {
                 $push: {
-                  expiringCredits: { amount, expiresAt: input.expiresAt },
+                  expiringCredits: { $each: buckets },
                 },
               }
             : {}),
@@ -323,9 +328,9 @@ export async function credit(input: CreditInput): Promise<WalletTxResult> {
       const update: mongoose.UpdateQuery<typeof wallet> = {
         $inc: { balance: amount, version: 1 },
       };
-      if (input.expiresAt) {
+      if (buckets.length) {
         update.$push = {
-          expiringCredits: { amount, expiresAt: input.expiresAt },
+          expiringCredits: { $each: buckets },
         };
       }
 
@@ -427,6 +432,26 @@ export async function credit(input: CreditInput): Promise<WalletTxResult> {
   }
 }
 
+/** Refunds a legacy order while retaining any recorded promotional credit sources. */
+export async function refundLegacyOrderWallet(input: CreditInput): Promise<WalletTxResult> {
+  if (input.type !== "refund" || input.ref?.kind !== "Order") return credit(input);
+  const debit = await WalletTransaction.findOne({
+    user: input.userId, "ref.kind": "Order", "ref.item": input.ref.item, type: "payment", status: "completed",
+  }).select("meta").lean();
+  const sources = debit?.meta?.creditSources as WalletCreditBucket[] | undefined;
+  if (!sources?.length) return credit(input);
+  const now = new Date();
+  const valid = sources.filter((bucket) => bucket.expiresAt > now);
+  const expired = sources.reduce((sum, bucket) => bucket.expiresAt <= now ? sum + bucket.amount : sum, 0);
+  const amount = input.amount - expired;
+  if (amount <= 0) return { ok: true };
+  const notify = input.notify ? {
+    title: input.notify.title,
+    message: "مبلغ " + amount.toLocaleString("fa-IR") + " تومان بابت سفارش به کیف پول شما برگشت.",
+  } : undefined;
+  return credit({ ...input, amount, restoredCredits: valid, notify });
+}
+
 // ---------- برداشت (Debit) ----------
 
 export async function debit(input: DebitInput): Promise<WalletTxResult> {
@@ -461,19 +486,16 @@ export async function debit(input: DebitInput): Promise<WalletTxResult> {
       const wallet = await getOrCreateWallet(userId, activeSession);
       const balanceBefore = wallet.balance;
 
-      // برداشت اتمیک با شرط موجودی کافی — قلب جلوگیری از double-spend.
-      // اگر دو درخواست هم‌زمان بیایند، فقط یکی فیلتر را پاس می‌کند.
-      const updated = await Wallet.findOneAndUpdate(
+      const allocation = allocateWalletFunds(wallet, amount, new Date());
+      const updated = allocation && await Wallet.findOneAndUpdate(
         {
           _id: wallet._id,
           isActive: true,
           balance: { $gte: amount },
+          version: wallet.version === 0 ? { $in: [0, null] } : wallet.version,
         },
-        { $inc: { balance: -amount, version: 1 } },
-        {
-          returnDocument: "after",
-          ...(activeSession ? { session: activeSession } : {}),
-        },
+        { $inc: { balance: -amount, version: 1 }, $set: { expiringCredits: allocation.buckets } },
+        { returnDocument: "after", session: activeSession },
       );
 
       if (!updated) {
@@ -504,6 +526,7 @@ export async function debit(input: DebitInput): Promise<WalletTxResult> {
             idempotencyKey,
             ref: input.ref,
             description: input.description,
+            ...(allocation.credits.length ? { meta: { creditSources: allocation.credits } } : {}),
             performedBy: input.performedBy,
           },
         ],
@@ -556,48 +579,49 @@ export async function debit(input: DebitInput): Promise<WalletTxResult> {
  */
 export async function expireCredits(now = new Date()): Promise<{ expiredCount: number; totalAmount: number }> {
   const wallets = await Wallet.find({
-    "expiringCredits.expiresAt": { $lte: now },
-    "expiringCredits.amount": { $gt: 0 },
-  });
-
+    expiringCredits: { $elemMatch: { expiresAt: { $lte: now }, amount: { $gt: 0 } } },
+  }).select("_id").lean();
   let expiredCount = 0;
   let totalAmount = 0;
-
-  for (const wallet of wallets) {
-    for (const creditItem of wallet.expiringCredits) {
-      if (creditItem.amount <= 0 || creditItem.expiresAt > now) continue;
-
-      const key = `expire:${wallet._id}:${creditItem.sourceTx ?? creditItem.expiresAt.getTime()}`;
-      const res = await debit({
-        userId: wallet.user.toString(),
-        amount: Math.min(creditItem.amount, wallet.balance),
-        type: "expire",
-        idempotencyKey: key,
-        description: "انقضای اعتبار کیف پول",
-      });
-
-      if (res.ok && !res.duplicate) {
-        // صفر کردن سهم منقضی‌شده
-        await Wallet.updateOne(
-          { _id: wallet._id, "expiringCredits.expiresAt": creditItem.expiresAt },
-          { $set: { "expiringCredits.$.amount": 0 } },
-        );
-        expiredCount++;
-        totalAmount += creditItem.amount;
-
-        await notifyUser({
-          userId: wallet.user,
-          title: "انقضای اعتبار",
-          message: `مبلغ ${creditItem.amount.toLocaleString("fa-IR")} تومان از اعتبار کیف پول شما منقضی شد.`,
-          type: "credit_expiry",
-          category: "wallet",
-          link: "/my-profile?step=8",
-          eventKey: `CREDIT_EXPIRY:${key}`,
-        }).catch(() => {});
+  for (const { _id } of wallets) {
+    const result = await mongoose.connection.transaction(async (session) => {
+      const wallet = await Wallet.findById(_id).session(session);
+      if (!wallet) return null;
+      const buckets = walletBuckets(wallet);
+      const expired = buckets.filter((bucket) => bucket.expiresAt <= now);
+      if (!expired.length) return null;
+      let amount = 0;
+      for (const bucket of expired) {
+        const legacyKey = "expire:" + wallet._id + ":" + (bucket.sourceTx ?? bucket.expiresAt.getTime());
+        if (!await WalletTransaction.exists({ idempotencyKey: legacyKey, status: "completed" }).session(session)) {
+          amount += bucket.amount;
+        }
       }
-    }
+      const balanceBefore = wallet.balance;
+      wallet.balance -= amount;
+      wallet.version += 1;
+      wallet.expiringCredits = buckets.filter((bucket) => bucket.expiresAt > now);
+      await wallet.save({ session });
+      if (!amount) return null;
+      const key = "expire:v2:" + wallet._id + ":" + wallet.version;
+      const [transaction] = await WalletTransaction.create([{
+        wallet: wallet._id, user: wallet.user, type: "expire", status: "completed",
+        amount, balanceAfter: wallet.balance, idempotencyKey: key, description: "انقضای اعتبار کیف پول",
+      }], { session });
+      await log({ wallet: wallet._id, user: String(wallet.user), action: "debit_expire", success: true,
+        amount, balanceBefore, balanceAfter: wallet.balance, transaction: transaction._id, session });
+      return { userId: wallet.user, amount, key, count: expired.length };
+    });
+    if (!result) continue;
+    expiredCount += result.count;
+    totalAmount += result.amount;
+    await notifyUser({
+      userId: result.userId, title: "انقضای اعتبار",
+      message: "مبلغ " + result.amount.toLocaleString("fa-IR") + " تومان از اعتبار کیف پول شما منقضی شد.",
+      type: "credit_expiry", category: "wallet", link: "/my-profile?step=8",
+      eventKey: "CREDIT_EXPIRY:" + result.key,
+    }).catch(() => undefined);
   }
-
   return { expiredCount, totalAmount };
 }
 

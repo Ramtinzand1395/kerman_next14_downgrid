@@ -25,6 +25,12 @@ export function walletCallbackUrl() {
   }
 }
 
+export function checkoutGatewayMinimum() {
+  const configured = Number(process.env.ZARINPAL_CHECKOUT_MIN_TOMAN || 100);
+  if (!Number.isSafeInteger(configured) || configured < 100) throw new Error("INVALID_GATEWAY_MINIMUM");
+  return configured;
+}
+
 export function walletTomanToRial(amount: number) {
   return amount * 10;
 }
@@ -34,7 +40,7 @@ export function walletStartPay(authority: string) {
 }
 
 type GatewayResult = {
-  data?: { code?: number; authority?: string; ref_id?: number | string };
+  data?: { code?: number; authority?: string; ref_id?: number | string; amount?: number };
   errors?: { code?: number };
 };
 
@@ -48,5 +54,5 @@ export async function callWalletGateway(action: "request" | "verify", body: Reco
     signal: AbortSignal.timeout(WALLET_GATEWAY_TIMEOUT_MS),
   });
   const result = await response.json() as GatewayResult | null;
-  return { ok: response.ok, data: result?.data, code: result?.errors?.code ?? result?.data?.code };
+  return { ok: response.ok, status: response.status, data: result?.data, code: result?.errors?.code ?? result?.data?.code };
 }
