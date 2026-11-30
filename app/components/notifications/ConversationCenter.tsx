@@ -55,8 +55,11 @@ export default function ConversationCenter({ admin = false }: { admin?: boolean 
   const [createError, setCreateError] = useState("");
   const request = useRef<{ values: string; id: string } | undefined>(undefined);
   const detailPanel = useRef<HTMLDivElement>(null);
+  const activeDetail = useRef(selectedId);
+  const detailRequest = useRef(0);
 
   const selectConversation = (id: string) => {
+    activeDetail.current = id;
     setSelectedId(id);
     if (!admin) detailPanel.current?.focus();
   };
@@ -81,25 +84,31 @@ export default function ConversationCenter({ admin = false }: { admin?: boolean 
   }, [admin, base, search, status]);
 
   const loadDetail = useCallback(async (id: string) => {
-    if (!id) return;
+    if (!id || activeDetail.current !== id) return;
+    const requestNumber = ++detailRequest.current;
+    const isCurrent = () => activeDetail.current === id && detailRequest.current === requestNumber;
     setDetailLoading(true);
     try {
       const response = await fetch(`${base}/${id}`, { cache: "no-store" });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.error || "گفتگو دریافت نشد.");
+      if (!isCurrent()) return;
       setDetail(result);
       setItems((current) => current.map((item) => item._id === id
         ? { ...item, unreadByAdmin: admin ? 0 : item.unreadByAdmin, unreadByCustomer: admin ? item.unreadByCustomer : 0 }
         : item));
     } catch (caught) {
-      toast.error(caught instanceof Error ? caught.message : "گفتگو دریافت نشد.");
+      if (isCurrent()) toast.error(caught instanceof Error ? caught.message : "گفتگو دریافت نشد.");
     } finally {
-      setDetailLoading(false);
+      if (isCurrent()) setDetailLoading(false);
     }
   }, [admin, base]);
 
   useEffect(() => { void loadList(); }, [loadList]);
-  useEffect(() => { if (selectedId) void loadDetail(selectedId); }, [loadDetail, selectedId]);
+  useEffect(() => {
+    activeDetail.current = selectedId;
+    if (selectedId) void loadDetail(selectedId);
+  }, [loadDetail, selectedId]);
   useEffect(() => {
     if (admin) return;
     fetch("/api/profile/orders", { cache: "no-store" })
