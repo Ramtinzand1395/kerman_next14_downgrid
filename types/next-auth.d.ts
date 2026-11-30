@@ -11,6 +11,7 @@ declare module "next-auth" {
   }
 
   interface User extends DefaultUser {
+    mobileAuthAt?: number;
     id: string;
     mobile: string;
     username: string;

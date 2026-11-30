@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   CalendarDays,
   CircleDashed,
@@ -14,13 +14,17 @@ import persian from "react-date-object/calendars/persian";
 import persian_fa from "react-date-object/locales/persian_fa";
 import Skeleton from "react-loading-skeleton";
 import { toast } from "react-toastify";
-import { ProfileFormPayload, UserProfileForm } from "@/types";
+import { ProfileFormPayload } from "@/types";
+import GoogleEmailLink from "./GoogleEmailLink";
 
 export default function Profile() {
   type FieldKey = keyof ProfileFormPayload;
 
   const [editField, setEditField] = useState<FieldKey | null>(null);
   const [loading, setLoading] = useState(true);
+  const [emailVerified, setEmailVerified] = useState(false);
+  const [needsOtp, setNeedsOtp] = useState(false);
+  const [saving, setSaving] = useState(false);
   const editorCardRef = useRef<HTMLDivElement | null>(null);
 
   const [formData, setFormData] = useState<ProfileFormPayload>({
@@ -29,7 +33,7 @@ export default function Profile() {
     birthday: "",
     email: "",
     mobile: "",
-    newsletter: true,
+    newsletter: false,
   });
 
   async function getUserByMobile() {
@@ -41,21 +45,24 @@ export default function Profile() {
     return res.json();
   }
 
-  useEffect(() => {
-    getUserByMobile()
+  const refreshProfile = useCallback(() => {
+    return getUserByMobile()
       .then((user) => {
+        setEmailVerified(Boolean(user.emailVerifiedAt));
         setFormData({
           username: user.username || "",
           gender: user.gender || "",
           birthday: user.birthday || "",
           email: user.email || "",
           mobile: user.mobile || "",
-          newsletter: user.newsletter ?? true,
+          newsletter: user.newsletter === true,
         });
       })
       .catch((err) => toast.error(err.message))
       .finally(() => setLoading(false));
   }, []);
+
+  useEffect(() => { void refreshProfile(); }, [refreshProfile]);
 
   const fields: ReadonlyArray<{
     key: FieldKey;
@@ -97,29 +104,29 @@ export default function Profile() {
     document.scrollingElement?.scrollTo({ top: 0, left: 0, behavior: "auto" });
   };
 
-  async function updateProfileInfo(data: UserProfileForm) {
-    const res = await fetch("/api/profile/account", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(data),
-    });
-    return res.json();
-  }
-
   const handleSave = async () => {
-    if (!editField) return;
-    const res = await updateProfileInfo(formData as unknown as UserProfileForm);
-
-    if (res.success) {
-      toast.success("تغییرات پروفایل شما ذخیره شد.");
-      window.scrollTo({
-        top: 0,
-        behavior: "smooth",
+    if (!editField || saving) return;
+    setSaving(true);
+    setNeedsOtp(false);
+    try {
+      const response = await fetch("/api/profile/account", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ [editField]: formData[editField] }),
       });
+      const result = await response.json();
+      if (!response.ok) {
+        setNeedsOtp(result.code === "RECENT_MOBILE_AUTH_REQUIRED");
+        throw new Error(result.error || "تغییرات پروفایل ذخیره نشد.");
+      }
+      await refreshProfile();
+      toast.success("تغییرات پروفایل شما ذخیره شد.");
       setEditField(null);
       scrollPageToTop();
-    } else {
-      toast.error(res.error || "تغییرات پروفایل ذخیره نشد؛ دوباره تلاش کنید.");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "تغییرات پروفایل ذخیره نشد.");
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -162,13 +169,14 @@ export default function Profile() {
                     ? "border-blue-300 bg-blue-50"
                     : "border-slate-200 hover:border-slate-300"
                 }`}
-                onClick={() => setEditField(field.key)}
+                disabled={loading || field.key === "mobile"}
+                onClick={() => { setNeedsOtp(false); setEditField(field.key); }}
               >
                 <div className="mb-2 flex items-center justify-between">
                   <span className="rounded-lg bg-slate-100 p-2 text-slate-600">
                     <Icon className="h-4 w-4" />
                   </span>
-                  <span className="text-xs text-slate-400">ویرایش</span>
+                  <span className="text-xs text-slate-400">{field.key === "mobile" ? "" : "ویرایش"}</span>
                 </div>
                 <p className="mb-1 text-xs text-slate-500">{field.label}</p>
                 <p className="truncate text-sm font-semibold text-slate-800">
@@ -186,6 +194,7 @@ export default function Profile() {
                     "ثبت نشده"
                   )}
                 </p>
+                {field.key === "email" && !loading && formData.email && <p className="mt-1 text-xs text-slate-500">{emailVerified ? "تأییدشده" : "تأیید نشده"}</p>}
               </button>
             );
           })}
@@ -258,6 +267,7 @@ export default function Profile() {
                 <div className="grid grid-cols-2 gap-2 text-sm">
                   <button
                     type="button"
+                    disabled={!emailVerified}
                     onClick={() => handleNewsletterChange(true)}
                     className={`rounded-lg border p-2 ${
                       formData.newsletter
@@ -265,7 +275,7 @@ export default function Profile() {
                         : "border-slate-200"
                     }`}
                   >
-                    فعال
+                    عضویت
                   </button>
                   <button
                     type="button"
@@ -276,7 +286,7 @@ export default function Profile() {
                         : "border-slate-200"
                     }`}
                   >
-                    غیرفعال
+                    لغو عضویت
                   </button>
                 </div>
               ) : (
@@ -292,20 +302,26 @@ export default function Profile() {
                 />
               )}
 
+              {editField === "newsletter" && !emailVerified && (
+                <p className="text-xs text-slate-600">برای عضویت در خبرنامه، ایمیل حساب را تأیید کنید.</p>
+              )}
+              {needsOtp && <a className="block text-sm font-semibold text-indigo-700" href="/auth/login?callbackUrl=%2Fmy-profile%3Fstep%3D1">تأیید دوباره شماره موبایل</a>}
               <div className="flex justify-end gap-2 pt-1">
                 <button
-                  onClick={() => setEditField(null)}
+                  onClick={() => { setEditField(null); void refreshProfile(); }}
                   className="rounded-lg bg-slate-100 px-3 py-2 text-sm text-slate-700"
                 >
                   لغو
                 </button>
                 <button
+                  disabled={saving}
                   onClick={handleSave}
                   className="rounded-lg bg-slate-900 px-3 py-2 text-sm text-white"
                 >
                   ذخیره تغییرات
                 </button>
               </div>
+              {editField === "email" && <GoogleEmailLink onLinked={() => { void refreshProfile(); setEditField(null); }} />}
             </div>
           )}
         </div>
