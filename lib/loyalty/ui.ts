@@ -78,26 +78,42 @@ export const SPIN_SEGMENT_COLORS = [
 ];
 
 /** شکل پاسخ استاندارد API پروژه */
-export type ApiResult<T> = { ok: boolean; data?: T; error?: string };
+export type ApiResult<T> = {
+  ok: boolean;
+  data?: T;
+  error?: string;
+  status?: number;
+  code?: string;
+  retryable?: boolean;
+  errorKind?: "network" | "server" | "request";
+};
 
 /** fetch با پاسخ استاندارد { ok, data, error } */
 export async function apiFetch<T>(
   path: string,
   init?: RequestInit,
 ): Promise<ApiResult<T>> {
+  const headers = new Headers(init?.headers);
+  if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  let res: Response;
   try {
-    const res = await fetch(path, {
-      headers: { "Content-Type": "application/json" },
-      ...init,
-    });
-    const json = (await res.json()) as ApiResult<T>;
-    if (!res.ok || !json.ok) {
-      return { ok: false, error: json.error ?? "خطا در برقراری ارتباط" };
-    }
-    return { ok: true, data: json.data };
+    res = await fetch(path, { ...init, headers });
   } catch {
-    return { ok: false, error: "خطای شبکه — اتصال اینترنت را بررسی کنید" };
+    return { ok: false, errorKind: "network", retryable: true, error: "خطای شبکه؛ اتصال اینترنت را بررسی کنید." };
   }
+
+  const json = await res.json().catch(() => null) as ApiResult<T> | null;
+  if (!res.ok || json?.ok !== true) {
+    return {
+      ok: false,
+      status: res.status,
+      code: json?.code,
+      retryable: json?.retryable,
+      errorKind: res.status >= 500 || res.ok ? "server" : "request",
+      error: json?.error ?? "پاسخ سرور نامعتبر است؛ دوباره تلاش کنید.",
+    };
+  }
+  return { ok: true, data: json.data };
 }
 
 export interface Paged<T> {

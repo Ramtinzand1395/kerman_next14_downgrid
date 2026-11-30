@@ -31,6 +31,11 @@ export interface IWalletTransaction extends Document {
     authority?: string;
     refId?: string;
   };
+  chargeInitiation?: {
+    leaseId?: string;
+    leaseUntil?: Date;
+    merchantFingerprint?: string;
+  };
   /** تاریخ انقضای اعتبار (برای تراکنش‌های قابل انقضا مثل هدیه) */
   expiresAt?: Date;
   description?: string;
@@ -68,6 +73,12 @@ const WalletTransactionSchema = new Schema<IWalletTransaction>(
       provider: { type: String, enum: ["zarinpal"] },
       authority: String,
       refId: String,
+    },
+    chargeInitiation: {
+      _id: false,
+      leaseId: String,
+      leaseUntil: Date,
+      merchantFingerprint: String,
     },
     expiresAt: { type: Date, index: true },
     description: String,

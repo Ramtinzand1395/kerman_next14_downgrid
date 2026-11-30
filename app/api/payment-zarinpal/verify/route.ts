@@ -5,14 +5,13 @@ import Order from "@/model/Order";
 import Product from "@/model/Product";
 import TempPayment from "@/model/TempPayment";
 import User from "@/model/User";
-import Wallet from "@/model/Loyalty Club/Wallet";
-import WalletTransaction from "@/model/Loyalty Club/WalletTransaction";
+import { verifyWalletCharge } from "@/lib/loyalty/wallet-charge-callback";
+import { profileRoute } from "@/lib/profileRoutes";
 import { onSuccessfulPurchase } from "@/lib/loyalty/purchase.hooks";
 import { applyCoupon } from "@/lib/loyalty/coupon.service";
 import { NextRequest, NextResponse } from "next/server";
 import { getSiteUrl } from "@/lib/baseUrl";
 import { notifyInventoryFailure, notifyLowInventory, notifyOrderPaid, notifyPaymentFailed } from "@/lib/notifications/events";
-import { notifyUser } from "@/lib/notifications/service";
 import { smsProductOrderPaid } from "@/lib/sms/order-patterns";
 import mongoose from "mongoose";
 import { adjustProductInventoriesWithCatalogChange } from "@/lib/pos/catalog-outbox";
@@ -63,8 +62,6 @@ function withPaymentQuery(
 }
 
 export async function GET(req: NextRequest) {
-  await dbConnect();
-
   const baseUrl = getSiteUrl();
   const { searchParams } = new URL(req.url);
 
@@ -84,10 +81,18 @@ export async function GET(req: NextRequest) {
   });
 
   try {
+    await dbConnect();
+    const walletCharge = authority ? await verifyWalletCharge(authority, status) : null;
+    if (walletCharge) {
+      return NextResponse.redirect(new URL(profileRoute("wallet", {
+        charge: walletCharge,
+        authority: walletCharge === "pending" ? authority : undefined,
+      }), baseUrl));
+    }
     if (!authority || status !== "OK") {
       if (authority) {
         const failedPayment = await TempPayment.findOneAndUpdate(
-          { authority, status: "initiated" },
+          { authority, status: "initiated", purpose: { $ne: "wallet_charge" } },
           { $set: { status: "failed", failedAt: new Date() } },
           { returnDocument: "after" },
         ).lean();
@@ -127,7 +132,7 @@ export async function GET(req: NextRequest) {
       return NextResponse.redirect(successUrl);
     }
 
-    const temp = await TempPayment.findOne({ authority }).lean();
+    const temp = await TempPayment.findOne({ authority, purpose: { $ne: "wallet_charge" } }).lean();
     if (!temp) return NextResponse.redirect(failedUrl);
 
     const verifyRes = await fetch(
@@ -149,7 +154,7 @@ export async function GET(req: NextRequest) {
 
     if (!verifyRes.ok || (code !== 100 && code !== 101)) {
       await TempPayment.findOneAndUpdate(
-        { authority, status: "initiated" },
+        { authority, status: "initiated", purpose: { $ne: "wallet_charge" } },
         { $set: { status: "failed", failedAt: new Date() } },
       );
       await notifyPaymentFailed({ userId: temp.userId, paymentId: authority }).catch(() => undefined);
@@ -186,7 +191,7 @@ export async function GET(req: NextRequest) {
     // can atomically change initiated -> paid_pending, so concurrent callbacks
     // cannot decrement inventory or create the order a second time.
     const claimedTemp = await TempPayment.findOneAndUpdate(
-      { authority, status: "initiated" },
+      { authority, status: "initiated", purpose: { $ne: "wallet_charge" } },
       {
         $set: {
           status: "paid_pending",
@@ -223,80 +228,6 @@ export async function GET(req: NextRequest) {
       }
 
       return NextResponse.redirect(pendingUrl);
-    }
-
-    // ── شارژ کیف پول ──
-    // بدون این شاخه، کال‌بک شارژ کیف پول یک Order نامعتبر می‌ساخت.
-    if (temp.purpose === "wallet_charge") {
-      let chargedTx: any = null;
-      await mongoose.connection
-        .transaction(
-          async (transactionSession) => {
-            if (!temp.walletTransaction) {
-              throw new Error("WALLET_CHARGE_TRANSACTION_MISSING");
-            }
-            const transaction = await WalletTransaction.findOneAndUpdate(
-              { _id: temp.walletTransaction, status: "pending" },
-              {
-                $set: {
-                  status: "completed",
-                  "gateway.refId": result?.data?.ref_id ?? null,
-                },
-              },
-              { returnDocument: "after", session: transactionSession },
-            );
-            if (!transaction) {
-              throw new Error("WALLET_CHARGE_STATE_CONFLICT");
-            }
-
-            const updatedWallet = await Wallet.findOneAndUpdate(
-              { user: temp.userId, isActive: { $ne: false } },
-              { $inc: { balance: transaction.amount, version: 1 } },
-              { returnDocument: "after", session: transactionSession },
-            );
-            if (!updatedWallet) {
-              throw new Error("WALLET_CHARGE_WALLET_UNAVAILABLE");
-            }
-
-            await WalletTransaction.updateOne(
-              { _id: transaction._id },
-              { $set: { balanceAfter: updatedWallet.balance } },
-              { session: transactionSession },
-            );
-            await TempPayment.deleteOne(
-              { authority, status: "paid_pending" },
-              { session: transactionSession },
-            );
-            chargedTx = transaction;
-          },
-          {
-            readConcern: { level: "snapshot" },
-            writeConcern: { w: "majority" },
-          },
-        )
-        .catch((error) =>
-          console.error("[payment-zarinpal] wallet charge transaction failed", error),
-        );
-
-      if (!chargedTx) return NextResponse.redirect(pendingUrl);
-
-      await notifyUser({
-        userId: temp.userId,
-        title: "شارژ کیف پول",
-        message: `کیف پول شما مبلغ ${Number(chargedTx.amount).toLocaleString("fa-IR")} تومان شارژ شد.`,
-        type: "WALLET_CHARGED",
-        category: "wallet",
-        entityType: "WalletTransaction",
-        entityId: chargedTx._id,
-        link: "/my-profile?step=8",
-        eventKey: `WALLET_CHARGED:${chargedTx._id}`,
-      }).catch(() => {});
-
-      const walletSuccessUrl = withPaymentQuery(baseUrl, "/my-profile", {
-        step: "8",
-        charge: "success",
-      });
-      return NextResponse.redirect(walletSuccessUrl);
     }
 
     const inventoryByIdentity = new Map<
