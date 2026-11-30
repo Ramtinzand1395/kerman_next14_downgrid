@@ -31,7 +31,7 @@ export async function onSuccessfulPurchase(input: PurchaseHookInput): Promise<vo
   }
 
   const sourceOrder = await Order.findById(orderId)
-    .select("user paymentStatus finalPrice items loyaltyProcessedAt")
+    .select("user status paymentStatus finalPrice items loyaltyProcessedAt")
     .lean();
   if (!sourceOrder || sourceOrder.paymentStatus !== "paid" || !sourceOrder.user) {
     throw new Error("سفارش پرداخت شده معتبر یافت نشد");
@@ -52,7 +52,7 @@ export async function onSuccessfulPurchase(input: PurchaseHookInput): Promise<vo
   ) {
     throw new Error("مبلغ درخواست با مبلغ قطعی سفارش تطابق ندارد");
   }
-  if (sourceOrder.loyaltyProcessedAt) return;
+  if (sourceOrder.status === "cancelled" || sourceOrder.loyaltyProcessedAt) return;
 
   const operationId = randomUUID();
   const now = new Date();
@@ -60,6 +60,7 @@ export async function onSuccessfulPurchase(input: PurchaseHookInput): Promise<vo
     {
       _id: orderId,
       paymentStatus: "paid",
+      status: { $ne: "cancelled" },
       $and: [
         {
           $or: [

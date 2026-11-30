@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import mongoose from "mongoose";
 import { MongoMemoryReplSet } from "mongodb-memory-server";
@@ -191,11 +192,11 @@ test("hybrid checkout commits and recovers on an isolated MongoDB replica set", 
     assert.equal((await hybrid.verifyHybridCheckout(payment.authority, "NOK")).status, "completed");
 
     const results = await Promise.all([
-      hybrid.refundCancelledHybridOrder(String(order._id), f.userId, { status: "cancelled" }),
-      hybrid.refundCancelledHybridOrder(String(order._id), f.userId, { status: "cancelled" }),
+      hybrid.refundCancelledOrder(String(order._id), f.userId, { status: "cancelled" }),
+      hybrid.refundCancelledOrder(String(order._id), f.userId, { status: "cancelled" }),
     ]);
     assert.equal(results.filter(Boolean).length, 1);
-    assert.ok(await balanceOf(f) >= q.summary.payable);
+    assert.equal(await balanceOf(f), q.summary.payable);
     assert.equal(await Ledger.countDocuments({ user: f.user._id, type: "refund" }), 1);
     assert.equal((await Coupon.findById(coupon._id)).usedCount, 0);
   });
@@ -274,8 +275,11 @@ test("hybrid checkout commits and recovers on an isolated MongoDB replica set", 
     }, { method: "PUT" }));
     assert.equal((await record()).status, 200);
     assert.equal((await record()).status, 200);
-    assert.equal(await Log.countDocuments({ user: f.user._id, action: "record_external_checkout_refund" }), 1);
-    assert.equal((await hybrid.verifyHybridCheckout(next.authority, "OK")).status, "refunded");
+    assert.equal((await Attempt.findById(attempt._id)).status, "refund_required");
+    assert.equal((await Temp.findOne({ authority: next.authority })).status, "refund_required");
+    assert.equal((await (await refunds.GET()).json()).items.find((row) => row._id === String(attempt._id)).refundReference, "REFUND-LOCAL");
+    assert.equal(await Log.countDocuments({ user: f.user._id, action: "report_external_checkout_refund" }), 1);
+    assert.equal((await hybrid.verifyHybridCheckout(next.authority, "OK")).status, "refund_required");
 
     const staleCredits = await fixture(500, { credits: [{ amount: 200, expiresAt: new Date(0) }] });
     assert.equal((await quote(staleCredits)).availableBalance, 300);
@@ -341,4 +345,134 @@ test("hybrid checkout commits and recovers on an isolated MongoDB replica set", 
       process.env.HYBRID_CHECKOUT_ENABLED = "true";
     }
   });
+
+  await t.test("feature-off wallet checkout is atomic and a replay never creates a second debit", async () => {
+    const f = await fixture(1000);
+    const { POST: fullWallet } = load("app/api/payment-wallet/route");
+    sessionUser = { user: { id: f.userId, role: "user" } };
+    const key = randomUUID();
+    const pay = (expectedTotalToman) => fullWallet(request("/api/payment-wallet", {
+      ...f.payload, expectedTotalToman,
+    }, { headers: { "Idempotency-Key": key } }));
+    process.env.HYBRID_CHECKOUT_ENABLED = "false";
+    try {
+      const createOrder = Order.create;
+      Order.create = async () => { throw new Error("injected full wallet persistence failure"); };
+      try { assert.equal((await pay(1000)).status, 503); }
+      finally { Order.create = createOrder; }
+      assert.equal(await balanceOf(f), 1000);
+      assert.equal(await Ledger.countDocuments({ user: f.user._id }), 0);
+      assert.equal((await Product.findById(f.product._id)).stock, 6);
+      const accepted = await pay(1000);
+      assert.equal(accepted.status, 200);
+      const { orderId } = await accepted.json();
+      assert.equal((await (await pay(1000)).json()).orderId, orderId);
+      assert.equal((await pay(999)).status, 409);
+      assert.equal(await Ledger.countDocuments({ user: f.user._id, type: "payment" }), 1);
+      const order = await Order.findById(orderId);
+      order.gatewayPaidAmount = 1;
+      await assert.rejects(order.validate(), /amounts must cover the order exactly/);
+    } finally {
+      process.env.HYBRID_CHECKOUT_ENABLED = "true";
+    }
+  });
+
+  await t.test("admin credit and debit requests are payload-bound, replayable, and preserve credit source", async () => {
+    const f = await fixture(1000);
+    sessionUser = { user: { id: f.userId, role: "superadmin" } };
+    const adminWallet = load("app/api/admin/loyalty/wallet/route");
+    const key = randomUUID();
+    const gift = (amount) => adminWallet.POST(request("/api/admin/loyalty/wallet",
+      { userId: f.userId, amount, expiresInDays: 1 }, { headers: { "Idempotency-Key": key } }));
+    const gifted = await Promise.all([gift(1000), gift(1000)]);
+    assert.deepEqual(gifted.map((response) => response.status), [200, 200]);
+    assert.equal((await gift(1100)).status, 409);
+    const source = await Ledger.findOne({ idempotencyKey: "admin-wallet:" + key });
+    const wallet = await Wallet.findById(f.wallet._id);
+    assert.equal(wallet.balance, 2000);
+    assert.equal(String(wallet.expiringCredits[0].sourceTx), String(source._id));
+    const adjustKey = randomUUID();
+    const adjust = () => adminWallet.PATCH(request("/api/admin/loyalty/wallet",
+      { userId: f.userId, amount: -500, description: "Fixture adjustment" },
+      { method: "PATCH", headers: { "Idempotency-Key": adjustKey } }));
+    assert.deepEqual((await Promise.all([adjust(), adjust()])).map((response) => response.status), [200, 200]);
+    assert.equal(await balanceOf(f), 1500);
+    assert.equal(await Ledger.countDocuments({ user: f.user._id, type: "admin_adjust" }), 1);
+  });
+
+  await t.test("a gateway-only callback retries atomic settlement after a database failure", async () => {
+    const f = await fixture(0);
+    sessionUser = { user: { id: f.userId, role: "user" } };
+    const key = randomUUID();
+    const open = () => gatewayOnly.POST(request("/api/payment-zarinpal/request", {
+      ...f.payload, expectedTotalToman: 1000,
+    }, { headers: { "Idempotency-Key": key } }));
+    const payment = await (await open()).json();
+    verifyMode = "timeout";
+    assert.match((await callback(callbackRequest(payment.authority, "NOK"))).headers.get("location"), /payment-pending/);
+    assert.equal((await Temp.findOne({ authority: payment.authority })).status, "initiated");
+    verifyMode = "success";
+    const createOrder = Order.create;
+    Order.create = async () => { throw new Error("injected gateway checkout persistence failure"); };
+    try {
+      assert.match((await callback(callbackRequest(payment.authority))).headers.get("location"), /payment-pending/);
+    } finally {
+      Order.create = createOrder;
+    }
+    assert.equal((await Product.findById(f.product._id)).stock, 6);
+    assert.match((await callback(callbackRequest(payment.authority))).headers.get("location"), /payment-success/);
+    const paid = await Order.findOne({ user: f.user._id });
+    assert.equal((await (await open()).json()).orderId, String(paid._id));
+    assert.equal(await Order.countDocuments({ user: f.user._id }), 1);
+    assert.equal(await Change.countDocuments({ productId: f.product._id }), 1);
+    await hybrid.refundCancelledOrder(String(paid._id), f.userId, { status: "cancelled" });
+    assert.equal(await balanceOf(f), 1000);
+    assert.equal((await Order.findById(paid._id)).walletRefundedAt instanceof Date, true);
+  });
+
+  await t.test("cashback and cancellation serialize without profitable repeat refunds", async () => {
+    const { credit } = load("lib/loyalty/wallet.service");
+    for (let i = 0; i < 3; i++) {
+      const f = await fixture(0);
+      const receipt = await Order.create({
+        user: f.user._id, totalPrice: 1000, finalPrice: 1000, paymentGateway: "zarinpal", paymentStatus: "paid",
+        items: [{ product: f.product._id, price: 1000, quantity: 1, total: 1000 }],
+      });
+      const cashback = () => credit({
+        userId: f.userId, amount: 20, type: "cashback", idempotencyKey: "cashback:" + receipt._id,
+        ref: { kind: "Order", item: receipt._id },
+      });
+      const refund = () => hybrid.refundCancelledOrder(String(receipt._id), f.userId, { status: "cancelled" });
+      if (i === 0) await cashback();
+      if (i === 1) await refund();
+      await Promise.all([cashback(), refund()]);
+      assert.equal(await balanceOf(f), 1000);
+      assert.equal(await Ledger.countDocuments({ user: f.user._id, type: "refund" }), 1);
+      assert.ok(await Ledger.countDocuments({ user: f.user._id, type: "cashback" }) <= 1);
+    }
+  });
+
+  await t.test("cleanup authorization, lease, and read-only audit preserve financial state", async () => {
+    const { POST: cleanup } = load("app/api/payments/cleanup-pending/route");
+    process.env.CRON_SECRET = "a".repeat(64);
+    assert.equal((await cleanup(request("/api/payments/cleanup-pending"))).status, 401);
+    const authorized = () => cleanup(request("/api/payments/cleanup-pending", undefined, {
+      headers: { Authorization: "Bearer " + process.env.CRON_SECRET },
+    }));
+    const leases = mongoose.connection.db.collection("jobleases");
+    await leases.insertOne({ _id: "payment-cleanup", owner: "fixture", expiresAt: new Date(Date.now() + 60_000) });
+    assert.equal((await authorized()).status, 409);
+    await leases.deleteOne({ _id: "payment-cleanup" });
+    assert.equal((await authorized()).status, 200);
+    assert.equal(await leases.countDocuments(), 0);
+    const before = await Ledger.countDocuments();
+    const result = JSON.parse(execFileSync(process.execPath, ["scripts/audit-payment-readiness.mjs"], {
+      env: { ...process.env, MONGODB_URI: uri }, encoding: "utf8",
+    }));
+    assert.equal(result.replicaSet, true);
+    assert.equal(result.review.invalidWalletBalances, 0);
+    assert.equal(result.review.invalidRecordedSplits, 0);
+    assert.equal(await Ledger.countDocuments(), before);
+  });
+
 });

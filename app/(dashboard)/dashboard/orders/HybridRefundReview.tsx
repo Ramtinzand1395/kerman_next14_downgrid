@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { toast } from "react-toastify";
 
-type PendingRefund = { _id: string; authority: string; paymentRefId?: number; gatewayAmount: number };
+type PendingRefund = { _id: string; authority: string; paymentRefId?: number; gatewayAmount: number; refundReference?: string };
 
 export default function HybridRefundReview() {
   const [items, setItems] = useState<PendingRefund[]>([]);
@@ -27,8 +27,8 @@ export default function HybridRefundReview() {
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "ثبت بازپرداخت انجام نشد.");
-      setItems((current) => current.filter((row) => row._id !== item._id));
-      toast.success("مرجع بازپرداخت ثبت شد.");
+      setItems((current) => current.map((row) => row._id === item._id ? { ...row, refundReference: String(reference).trim().toUpperCase() } : row));
+      toast.success("مرجع بازپرداخت ثبت شد و در انتظار تطبیق است.");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "ثبت بازپرداخت انجام نشد.");
     } finally {
@@ -48,10 +48,11 @@ export default function HybridRefundReview() {
             <p className="break-all font-mono" dir="ltr">{item.authority}</p>
             {item.paymentRefId && <p>مرجع پرداخت {item.paymentRefId}</p>}
           </div>
+          {item.refundReference ? <p className="text-amber-900">مرجع ثبت‌شده {item.refundReference} · در انتظار تطبیق</p> : <>
           <label className="min-w-0 flex-1">مرجع بازپرداخت
             <input dir="ltr" name="reference" required minLength={3} maxLength={100} className="mt-1 block w-full rounded border p-2" />
           </label>
-          <button type="submit" disabled={busy !== null} className="rounded bg-amber-700 px-3 py-2 text-white disabled:opacity-50">ثبت مرجع</button>
+          <button type="submit" disabled={busy !== null} className="rounded bg-amber-700 px-3 py-2 text-white disabled:opacity-50">ثبت مرجع</button></>}
         </form>
       ))}
     </section>

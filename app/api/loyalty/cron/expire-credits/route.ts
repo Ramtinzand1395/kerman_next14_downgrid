@@ -47,8 +47,6 @@ function isAuthorized(req: NextRequest): boolean {
 }
 
 async function handler(req: NextRequest) {
-  await dbConnect();
-
   if (!isAuthorized(req)) {
     return NextResponse.json(
       { success: false, error: "Unauthorized" },
@@ -56,6 +54,7 @@ async function handler(req: NextRequest) {
     );
   }
 
+  await dbConnect();
   const result = await expireCredits(new Date());
 
   console.info(

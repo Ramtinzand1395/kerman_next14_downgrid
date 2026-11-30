@@ -1,5 +1,6 @@
+import { accountMutationIsSameOrigin } from "@/lib/account-email";
 import { recordedPaymentSplit } from "@/lib/orderSummary";
-import { refundCancelledHybridOrder } from "@/lib/hybrid-checkout";
+import { refundCancelledOrder } from "@/lib/hybrid-checkout";
 
 import dbConnect from "@/lib/mongodb";
 import Order from "@/model/Order";
@@ -83,6 +84,7 @@ export async function PUT(req: NextRequest) {
   const session = await getServerSession(authOptions);
   if (!session || session.user.role !== "superadmin")
     return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
+  if (!accountMutationIsSameOrigin(req)) return NextResponse.json({ error: "درخواست نامعتبر است." }, { status: 403 });
 
   const { status, orderId, shippingTrackingCode } = await req.json();
 
@@ -112,18 +114,18 @@ export async function PUT(req: NextRequest) {
   }
 
   // فقط در صورتی به کیف پول برگردان که قبلاً لغو نشده باشد — اتمیک و idempotent
-  let hybridRefund = null;
+  let settledRefund = null;
   if (status === "cancelled") {
     try {
-      hybridRefund = await refundCancelledHybridOrder(orderId, session.user.id, set);
+      settledRefund = await refundCancelledOrder(orderId, session.user.id, set);
     } catch (error) {
       console.error("[hybrid-checkout] administrator cancellation failed", error instanceof Error ? error.name : "unknown");
       return NextResponse.json({ error: "لغو سفارش تکمیل نشد. وضعیت سفارش را بررسی کنید." }, { status: 503 });
     }
   }
-  const order = hybridRefund || await Order.findOneAndUpdate(
+  const order = settledRefund || await Order.findOneAndUpdate(
     { _id: orderId, ...(status !== undefined ? { status: { $ne: "cancelled" } } : {}),
-      ...(status === "cancelled" ? { walletReservationId: null } : {}) },
+      ...(status === "cancelled" ? { paymentStatus: { $ne: "paid" } } : {}) },
     { $set: set },
     { returnDocument: "after" },
   );
@@ -134,39 +136,13 @@ export async function PUT(req: NextRequest) {
     );
   }
 
-  // بازگشت مبلغ سفارش لغوشده به کیف پول کاربر (فقط سفارش‌های پرداخت‌شده)
-  // خطای این بخش تغییر وضعیت را برنمی‌گرداند ولی لاگ می‌شود.
-  if (!hybridRefund && status === "cancelled" && order.paymentStatus === "paid") {
-    try {
-      const { refundLegacyOrderWallet } = await import("@/lib/loyalty/wallet.service");
-      const { releaseCoupon } = await import("@/lib/loyalty/coupon.service");
-      await refundLegacyOrderWallet({
-        userId: order.user.toString(),
-        amount: order.finalPrice,
-        type: "refund",
-        idempotencyKey: `refund:${order._id.toString()}`,
-        ref: { kind: "Order", item: order._id },
-        description: `بازگشت وجه سفارش لغوشده`,
-        performedBy: session.user.id,
-        notify: {
-          title: "بازگشت وجه به کیف پول",
-          message: `مبلغ ${Number(order.finalPrice).toLocaleString("fa-IR")} تومان بابت لغو سفارش به کیف پول شما برگشت.`,
-        },
-      });
-      // آزادسازی کوپن استفاده‌شده (در صورت وجود)
-      await releaseCoupon(order._id.toString());
-    } catch (err) {
-      console.error("[loyalty] refund on cancel failed:", err);
-    }
-  }
-
   const statusInfo: Record<string, { title: string; message: string; type: string; priority?: "high" }> = {
     pending: { title: "سفارش در حال بررسی است", message: "سفارش شما در صف بررسی قرار دارد.", type: "ORDER_CREATED" },
     processing: { title: "سفارش در حال آماده‌سازی است", message: "آماده‌سازی سفارش شما آغاز شد.", type: "ORDER_PROCESSING" },
     shipped: { title: "سفارش ارسال شد", message: "سفارش شما تحویل واحد ارسال شد.", type: "ORDER_SHIPPED" },
     delivered: { title: "سفارش تکمیل شد", message: "سفارش شما با موفقیت تکمیل شد.", type: "ORDER_COMPLETED" },
-    cancelled: { title: "سفارش لغو شد", message: hybridRefund
-      ? "سفارش شما لغو شد. مبلغ بازگشتی به کیف پول: " + Number(hybridRefund.walletRefundedAmount).toLocaleString("fa-IR") + " تومان."
+    cancelled: { title: "سفارش لغو شد", message: settledRefund
+      ? "سفارش شما لغو شد. مبلغ بازگشتی به کیف پول: " + Number(settledRefund.walletRefundedAmount).toLocaleString("fa-IR") + " تومان."
       : "سفارش شما لغو شد. در صورت پرداخت، مبلغ به کیف پول بازمی‌گردد.", type: "ORDER_CANCELLED", priority: "high" },
   };
   const notification = status ? statusInfo[status] : undefined;

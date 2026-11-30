@@ -1,3 +1,4 @@
+import { callWalletGateway } from "@/lib/loyalty/wallet-zarinpal";
 
 import { snapshotOrderPurchasePrices } from "@/lib/order-purchase-prices";
 import dbConnect from "@/lib/mongodb";
@@ -99,19 +100,7 @@ export async function GET(req: NextRequest) {
         authority: walletCharge === "pending" ? authority : undefined,
       }), baseUrl));
     }
-    if (!authority || status !== "OK") {
-      if (authority) {
-        const failedPayment = await TempPayment.findOneAndUpdate(
-          { authority, status: "initiated", purpose: { $nin: ["wallet_charge", "hybrid_checkout"] } },
-          { $set: { status: "failed", failedAt: new Date() } },
-          { returnDocument: "after" },
-        ).lean();
-        if (failedPayment?.userId) {
-          await notifyPaymentFailed({ userId: failedPayment.userId, paymentId: authority }).catch(() => undefined);
-        }
-      }
-      return NextResponse.redirect(failedUrl);
-    }
+    if (!authority || (status !== "OK" && status !== "NOK")) return NextResponse.redirect(failedUrl);
 
     const merchant_id = process.env.ZARINPAL_MERCHANT_ID?.trim();
     if (!merchant_id) return NextResponse.redirect(failedUrl);
@@ -131,8 +120,6 @@ export async function GET(req: NextRequest) {
           ? "/payment-pending"
           : "/payment-success";
 
-      await TempPayment.deleteOne({ authority });
-
       const successUrl = withPaymentQuery(baseUrl, successPath, {
         orderId: alreadyPaidOrder._id?.toString(),
         authority,
@@ -145,30 +132,29 @@ export async function GET(req: NextRequest) {
     const temp = await TempPayment.findOne({ authority, purpose: { $nin: ["wallet_charge", "hybrid_checkout"] } }).lean();
     if (!temp) return NextResponse.redirect(failedUrl);
 
-    const verifyRes = await fetch(
-      "https://payment.zarinpal.com/pg/v4/payment/verify.json",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          merchant_id,
-          amount: temp.gatewayAmount,
-          authority,
-        }),
-        cache: "no-store",
-      },
-    );
-
-    const result = (await verifyRes.json()) as ZarinpalVerifyResponse;
-    const code = result?.data?.code;
-
-    if (!verifyRes.ok || (code !== 100 && code !== 101)) {
-      await TempPayment.findOneAndUpdate(
-        { authority, status: "initiated", purpose: { $nin: ["wallet_charge", "hybrid_checkout"] } },
-        { $set: { status: "failed", failedAt: new Date() } },
-      );
-      await notifyPaymentFailed({ userId: temp.userId, paymentId: authority }).catch(() => undefined);
-      return NextResponse.redirect(failedUrl);
+    if (!Number.isSafeInteger(temp.finalPrice) || temp.finalPrice <= 0
+      || !Number.isSafeInteger(temp.gatewayAmount) || temp.gatewayAmount !== temp.finalPrice * 10) {
+      return NextResponse.redirect(pendingUrl);
+    }
+    const gateway = await callWalletGateway("verify", {
+      merchant_id, amount: temp.gatewayAmount, authority,
+    }).catch(() => null);
+    const code = gateway?.data?.code;
+    if (!gateway?.ok || gateway.code !== code || (code !== 100 && code !== 101)
+      || (gateway.data?.amount !== undefined && gateway.data.amount !== temp.gatewayAmount)) {
+      if (gateway?.code === -51 && gateway.status < 500) {
+        await TempPayment.updateOne({ authority, status: "initiated", purpose: { $nin: ["wallet_charge", "hybrid_checkout"] } },
+          { $set: { status: "failed", failedAt: null } });
+        await notifyPaymentFailed({ userId: temp.userId, paymentId: authority }).catch(() => undefined);
+        return NextResponse.redirect(failedUrl);
+      }
+      return NextResponse.redirect(pendingUrl);
+    }
+    const result = gateway as ZarinpalVerifyResponse;
+    if (temp.status === "failed" || temp.status === "refund_required") {
+      await TempPayment.updateOne({ _id: temp._id, status: { $in: ["failed", "refund_required"] } },
+        { $set: { status: "refund_required", failedAt: null } });
+      return NextResponse.redirect(pendingUrl);
     }
 
     const duplicateOrder = await Order.findOne({
@@ -181,8 +167,6 @@ export async function GET(req: NextRequest) {
         await ensurePaidOrderIdentifiers(duplicateOrder._id);
         await retryLoyaltyForPaidOrder(duplicateOrder._id.toString());
       }
-      await TempPayment.deleteOne({ authority });
-
       const successPath =
         duplicateOrder.paymentStatus === "pending_refund"
           ? "/payment-pending"
@@ -201,7 +185,7 @@ export async function GET(req: NextRequest) {
     // can atomically change initiated -> paid_pending, so concurrent callbacks
     // cannot decrement inventory or create the order a second time.
     const claimedTemp = await TempPayment.findOneAndUpdate(
-      { authority, status: "initiated", purpose: { $nin: ["wallet_charge", "hybrid_checkout"] } },
+      { authority, status: { $in: ["initiated", "paid_pending"] }, purpose: { $nin: ["wallet_charge", "hybrid_checkout"] } },
       {
         $set: {
           status: "paid_pending",
@@ -275,6 +259,15 @@ export async function GET(req: NextRequest) {
       })),
       {
         afterAdjustments: async (transactionSession) => {
+          const existing = await Order.findOne({ paymentAuthority: authority, paymentStatus: "paid" })
+            .session(transactionSession);
+          if (existing) {
+            order = existing;
+            return;
+          }
+          const settled = await TempPayment.updateOne({ _id: temp._id, status: "paid_pending" },
+            { $set: { status: "completed" } }, { session: transactionSession });
+          if (!settled.matchedCount) throw new Error("CHECKOUT_SETTLEMENT_STATE_CHANGED");
           const [createdOrder] = await Order.create(
             [
               {
@@ -353,8 +346,6 @@ export async function GET(req: NextRequest) {
       paymentRefId: order.paymentRefId,
       buyerSnapshot: order.buyerSnapshot,
     }).catch((error) => console.error("[business-sms] paid product order SMS failed", error));
-
-    await TempPayment.deleteOne({ authority });
 
     // ── باشگاه مشتریان: اعمال قطعی کوپن + XP/کش‌بک/VIP/ماموریت/نشان/رفرال ──
     // خطای این بخش‌ها سفارش پرداخت‌شده را برنمی‌گرداند ولی لاگ می‌شود.

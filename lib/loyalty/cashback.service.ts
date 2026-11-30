@@ -256,7 +256,7 @@ export async function grantCashback(input: {
     },
   });
 
-  if (result.ok && !result.duplicate) {
+  if (result.ok && !result.skipped && !result.duplicate) {
     /**
      * افزایش تعداد استفاده قانون
      */
@@ -278,9 +278,9 @@ export async function grantCashback(input: {
 
   return {
     ok: result.ok,
-    granted: result.ok,
+    granted: result.ok && !result.skipped,
 
-    amount: result.ok ? cashback.amount : 0,
+    amount: result.ok && !result.skipped ? cashback.amount : 0,
     error: result.error,
   };
 }

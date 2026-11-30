@@ -12,7 +12,7 @@ export async function verifyWalletCharge(authority: string, status: string) {
   if (!payment) return null;
   const scope = { _id: payment.walletTransaction, user: payment.userId, type: "charge", "gateway.authority": authority };
   const ledger = await WalletTransaction.findOne(scope).lean();
-  if (!ledger || walletTomanToRial(ledger.amount) !== payment.gatewayAmount
+  if (!ledger || !Number.isSafeInteger(ledger.amount) || walletTomanToRial(ledger.amount) !== payment.gatewayAmount
     || ledger.amount !== payment.finalPrice || ledger.amount <= 0) return "pending";
   if (ledger.status === "completed") return "success";
   if (status !== "OK") {
@@ -53,7 +53,7 @@ export async function verifyWalletCharge(authority: string, status: string) {
     // A payment may be confirmed after the wallet was disabled. Keep the
     // received funds on that wallet, where normal spend rules still apply.
     const wallet = await Wallet.findOneAndUpdate(
-      { _id: transaction.wallet, user: payment.userId },
+      { _id: transaction.wallet, user: payment.userId, balance: { $gte: 0, $lte: Number.MAX_SAFE_INTEGER - transaction.amount } },
       { $inc: { balance: transaction.amount, version: 1 } },
       { session, returnDocument: "after" },
     );

@@ -359,6 +359,10 @@ export default function PaymentForm({
         return;
       }
 
+      if (paymentResponse.ok && paymentData.success && paymentData.orderId) {
+        router.push("/payment-success?orderId=" + paymentData.orderId);
+        return;
+      }
       if (paymentData.code === "QUOTE_CHANGED" && paymentData.summary) {
         setGatewaySummary(paymentData.summary);
         setUseWallet(false);
@@ -447,7 +451,7 @@ export default function PaymentForm({
           "Content-Type": "application/json",
           "Idempotency-Key": idempotencyKeyRef.current,
         },
-        body: JSON.stringify({ ...buildPayload, analytics: await readAnalyticsSession() }),
+        body: JSON.stringify({ ...buildPayload, expectedTotalToman: shownSummary.payable, analytics: await readAnalyticsSession() }),
       });
 
       const data = await res.json().catch(() => ({}));

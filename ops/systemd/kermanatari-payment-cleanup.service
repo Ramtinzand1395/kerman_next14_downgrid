@@ -1,0 +1,24 @@
+[Unit]
+Description=Reconcile Kerman Atari payment attempts
+After=network.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+RuntimeDirectory=kermanatari-payment-cleanup
+RuntimeDirectoryPreserve=yes
+RuntimeDirectoryMode=0700
+LoadCredential=cron-token:/etc/kermanatari/payment-cleanup.token
+ExecStart=/bin/bash /usr/local/libexec/kermanatari-payment-cleanup
+TimeoutStartSec=55
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost

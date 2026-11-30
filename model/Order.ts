@@ -182,6 +182,8 @@ const OrderSchema = new mongoose.Schema(
     gatewayPaidAmount: { type: Number, min: 0 },
     walletRefundedAmount: { type: Number, min: 0 },
     walletRefundedAt: Date,
+    cashbackAuthorizedAt: Date,
+    cashbackRecoveredAmount: { type: Number, min: 0 },
     walletReservationId: { type: mongoose.Schema.Types.ObjectId, ref: "HybridCheckout" },
     paymentAuthority: {
       type: String,
@@ -285,5 +287,16 @@ OrderSchema.index(
   { "purchaseAnalytics.nextAttemptAt": 1 },
   { partialFilterExpression: { "purchaseAnalytics.nextAttemptAt": { $type: "date" } } },
 );
+
+OrderSchema.pre("validate", function () {
+  const wallet = this.get("walletPaidAmount");
+  const gateway = this.get("gatewayPaidAmount");
+  if (wallet === undefined && gateway === undefined && this.get("paymentGateway") !== "mixed") return;
+  if (typeof wallet !== "number" || typeof gateway !== "number"
+    || !Number.isSafeInteger(wallet) || !Number.isSafeInteger(gateway)
+    || wallet < 0 || gateway < 0 || wallet + gateway !== this.get("finalPrice")) {
+    this.invalidate("walletPaidAmount", "Recorded wallet and gateway amounts must cover the order exactly");
+  }
+});
 
 export default mongoose.models.Order || mongoose.model("Order", OrderSchema);

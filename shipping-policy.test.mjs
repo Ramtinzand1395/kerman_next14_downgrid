@@ -185,7 +185,8 @@ test("payment endpoints derive shipping server-side and preserve the snapshot", 
     readFile("app/api/payment-zarinpal/verify/route.ts", "utf8"),
   ]);
   assert.match(requestSource, /priceCheckout\(/);
-  for (const source of [pricingSource, walletSource]) {
+  assert.match(walletSource, /startWalletOnlyCheckout/);
+  for (const source of [pricingSource]) {
     assert.match(source, /getStoreShippingSettings/);
     assert.match(source, /createOrderShippingSnapshot/);
     assert.doesNotMatch(source, /payload\.shippingCost/);

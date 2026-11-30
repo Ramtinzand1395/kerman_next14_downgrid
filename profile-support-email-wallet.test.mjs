@@ -101,6 +101,11 @@ test("customer support, verified email and wallet against an isolated MongoDB re
     const audit = (...args) => JSON.parse(execFileSync(process.execPath, ["scripts/audit-email-identities.mjs", ...args], {
       env: { ...process.env, MONGODB_URI: uri }, encoding: "utf8",
     }));
+    const clientId = process.env.GOOGLE_EMAIL_CLIENT_ID;
+    delete process.env.GOOGLE_EMAIL_CLIENT_ID;
+    assert.equal((await link({ action: "start" })).status, 503);
+    assert.equal((await getProfile()).status, 200);
+    process.env.GOOGLE_EMAIL_CLIENT_ID = clientId;
     assert.equal(audit().legacyEmailDuplicateGroups, 1);
     assert.equal((await link({ action: "start" })).status, 503);
     audit("--apply");

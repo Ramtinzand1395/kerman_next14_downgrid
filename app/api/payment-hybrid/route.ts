@@ -8,16 +8,7 @@ import { CheckoutPricingError } from "@/lib/checkout-pricing";
 import { HybridCheckoutError, quoteHybridCheckout, releaseExpiredHybridCheckouts, startHybridCheckout } from "@/lib/hybrid-checkout";
 import { InvalidShippingDestinationError, ShippingMethodUnavailableError } from "@/lib/shipping";
 
-const id = z.string().regex(/^[0-9a-f]{24}$/i);
-const payload = z.object({
-  addressId: id.optional(),
-  shippingMethod: z.enum(["kerman_local", "national_collect", "tipax", "post_pishtaz"]).nullish(),
-  couponCode: z.string().max(64).optional(),
-  items: z.array(z.object({
-    productId: id, variantId: id.optional(), quantity: z.number().int().min(1).max(999),
-  }).strict()).min(1).max(100),
-  analytics: z.unknown().optional(),
-}).strict();
+import { checkoutPayloadSchema as payload } from "@/validations/checkout-payment";
 
 const bodySchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("quote"), useWallet: z.boolean().default(true), payload }).strict(),

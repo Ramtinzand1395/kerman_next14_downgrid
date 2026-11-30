@@ -122,12 +122,25 @@ export default function WalletTab() {
             expiresInDays: expiresInDays ? Number(expiresInDays) : undefined,
           }
         : { userId: userId.trim(), amount: numericAmount, description };
+    const body = JSON.stringify(payload);
+    const method = modal === "gift" ? "POST" : "PATCH";
+    const signature = method + ":" + Array.from(new Uint8Array(await crypto.subtle.digest(
+      "SHA-256", new TextEncoder().encode(body),
+    )), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    const storageKey = "admin-wallet:" + signature;
+    let key = crypto.randomUUID();
+    try {
+      key = (sessionStorage.getItem(storageKey) as typeof key | null) ?? key;
+      sessionStorage.setItem(storageKey, key);
+    } catch {
+      // The operation remains idempotent as long as this request is retried with the same key.
+    }
     const res = await apiFetch<{ balance: number }>("/api/admin/loyalty/wallet", {
-      method: modal === "gift" ? "POST" : "PATCH",
-      body: JSON.stringify(payload),
+      method, headers: { "Idempotency-Key": key }, body,
     });
     setSaving(false);
     if (res.ok) {
+      try { sessionStorage.removeItem(storageKey); } catch {}
       toast.success(`موجودی کیف پول تغییر کرد؛ موجودی جدید: ${toman(res.data?.balance ?? 0)}`);
       setModal(null);
       setDescription("");

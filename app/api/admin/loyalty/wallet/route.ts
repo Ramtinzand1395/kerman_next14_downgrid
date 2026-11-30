@@ -6,7 +6,9 @@ import { fail, ok, parseBody, requireAdmin } from "@/lib/loyalty/api";
 import { credit, debit } from "@/lib/loyalty/wallet.service";
 import { adminAdjustSchema, adminGiftSchema } from "@/validations/loyalty.validation";
 import { getSettings } from "@/lib/loyalty/experience.service";
-import crypto from "crypto";
+import { createHash } from "node:crypto";
+import { accountMutationIsSameOrigin } from "@/lib/account-email";
+import User from "@/model/User";
 import { notifyUser } from "@/lib/notifications/service";
 
 export async function GET(req: NextRequest) {
@@ -28,13 +30,26 @@ export async function GET(req: NextRequest) {
   return ok({ items, total, page, pages: Math.ceil(total / limit) });
 }
 
+function mutationRequest(req: Request, actor: string, payload: object) {
+  const request = req.headers.get("Idempotency-Key")?.trim();
+  if (!request || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(request)) return null;
+  return {
+    idempotencyKey: "admin-wallet:" + request.toLowerCase(),
+    requestFingerprint: createHash("sha256").update(JSON.stringify([req.method, actor, payload])).digest("hex"),
+  };
+}
+
 // هدیه اعتبار
 export async function POST(req: Request) {
   const auth = await requireAdmin();
   if ("error" in auth) return auth.error;
 
+  if (!accountMutationIsSameOrigin(req)) return fail("درخواست نامعتبر است.", 403);
   const { data, error } = await parseBody(req, adminGiftSchema);
   if (error) return error;
+  const request = mutationRequest(req, auth.userId, data!);
+  if (!request) return fail("شناسه عملیات کیف پول الزامی است.", 400);
+  if (!await User.exists({ _id: data!.userId })) return fail("کاربر یافت نشد.", 404);
 
   const settings = await getSettings();
   const expiresAt =
@@ -48,7 +63,7 @@ export async function POST(req: Request) {
     userId: data!.userId,
     amount: data!.amount,
     type: "gift",
-    idempotencyKey: `gift:${crypto.randomUUID()}`,
+    ...request,
     description: data!.description ?? "هدیه مدیریت",
     expiresAt,
     performedBy: auth.userId,
@@ -58,7 +73,7 @@ export async function POST(req: Request) {
     },
   });
 
-  if (!result.ok) return fail(result.error ?? "خطا در اعطای هدیه", 400);
+  if (!result.ok) return fail(result.error ?? "خطا در اعطای هدیه", result.conflict ? 409 : 400);
   return ok({ balance: result.balance });
 }
 
@@ -67,17 +82,20 @@ export async function PATCH(req: Request) {
   const auth = await requireAdmin();
   if ("error" in auth) return auth.error;
 
+  if (!accountMutationIsSameOrigin(req)) return fail("درخواست نامعتبر است.", 403);
   const { data, error } = await parseBody(req, adminAdjustSchema);
   if (error) return error;
+  const request = mutationRequest(req, auth.userId, data!);
+  if (!request) return fail("شناسه عملیات کیف پول الزامی است.", 400);
+  if (!await User.exists({ _id: data!.userId })) return fail("کاربر یافت نشد.", 404);
 
-  const key = `admin-adjust:${crypto.randomUUID()}`;
   const result =
     data!.amount > 0
       ? await credit({
           userId: data!.userId,
           amount: data!.amount,
           type: "admin_adjust",
-          idempotencyKey: key,
+          ...request,
           description: data!.description,
           performedBy: auth.userId,
           notify: null,
@@ -86,14 +104,14 @@ export async function PATCH(req: Request) {
           userId: data!.userId,
           amount: Math.abs(data!.amount),
           type: "admin_adjust",
-          idempotencyKey: key,
+          ...request,
           description: data!.description,
           performedBy: auth.userId,
         });
 
         
 
-  if (!result.ok) return fail(result.error ?? "خطا در تعدیل", 400);
+  if (!result.ok) return fail(result.error ?? "خطا در تعدیل", result.conflict ? 409 : 400);
   await notifyUser({
     userId: data!.userId,
     title: "موجودی کیف پول اصلاح شد",
@@ -104,7 +122,7 @@ export async function PATCH(req: Request) {
     priority: "high",
     senderType: "admin",
     senderId: auth.userId,
-    eventKey: `WALLET_ADJUSTED:${key}`,
+    eventKey: "WALLET_ADJUSTED:" + request.idempotencyKey,
   }).catch(() => undefined);
   return ok({ balance: result.balance });
 }

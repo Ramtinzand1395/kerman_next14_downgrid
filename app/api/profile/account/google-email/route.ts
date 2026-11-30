@@ -70,9 +70,13 @@ export async function POST(req: Request) {
 
     await dbConnect();
     const indexes = await User.collection.indexes();
-    if (!["unique_verified_email_key", "unique_google_subject"].every(
-      (name) => indexes.some((index: { name?: string; unique?: boolean }) => index.name === name && index.unique),
-    )) return fail(503, "EMAIL_INDEXES_MISSING", "اتصال ایمیل موقتاً در دسترس نیست.");
+    const identityIndexes = [
+      ["unique_verified_email_key", "verifiedEmailKey"], ["unique_google_subject", "googleSubject"],
+    ];
+    if (!identityIndexes.every(([name, field]) => indexes.some((index) =>
+      index.name === name && index.unique && Object.keys(index.key).length === 1 && index.key[field] === 1
+      && index.partialFilterExpression?.[field]?.$type === "string",
+    ))) return fail(503, "EMAIL_INDEXES_MISSING", "اتصال ایمیل موقتاً در دسترس نیست.");
 
     const challengeScope = { userId, sessionId };
     if (body.data.action === "start") {

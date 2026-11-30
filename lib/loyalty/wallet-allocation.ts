@@ -17,7 +17,7 @@ export function walletBuckets(wallet: SpendableWallet) {
 }
 
 export function walletAvailable(wallet: SpendableWallet | null, now = new Date()) {
-  if (!wallet || wallet.isActive === false) return 0;
+  if (!wallet || wallet.isActive === false || !Number.isSafeInteger(wallet.balance) || wallet.balance < 0) return 0;
   const expired = walletBuckets(wallet).reduce((sum, bucket) => bucket.expiresAt <= now ? sum + bucket.amount : sum, 0);
   return Math.max(0, Math.floor(wallet.balance) - expired);
 }

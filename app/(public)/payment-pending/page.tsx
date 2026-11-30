@@ -32,7 +32,6 @@ export default async function PaymentPendingPage({
         <p className="mt-3 text-sm leading-7">
           {params.hybrid === "refund_required"
             ? "پرداخت درگاه تأیید شد. سفارش ثبت نشد و مبلغ درگاه در صف بررسی بازپرداخت است."
-            : params.hybrid === "refunded" ? "بازپرداخت درگاه ثبت شده است."
             : params.hybrid === "pending" ? "وضعیت پرداخت هنوز قطعی نیست. می‌توانید همین پرداخت را دوباره بررسی کنید."
             : "پرداخت شما ثبت شده است. تیم پشتیبانی وضعیت سفارش یا بازپرداخت را بررسی می‌کند."}
         </p>

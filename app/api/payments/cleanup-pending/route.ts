@@ -1,80 +1,60 @@
+import { randomUUID, timingSafeEqual } from "node:crypto";
+import { NextResponse } from "next/server";
 import { recoverHybridCheckouts } from "@/lib/hybrid-checkout";
 import dbConnect from "@/lib/mongodb";
 import TempPayment from "@/model/TempPayment";
-import { NextRequest, NextResponse } from "next/server";
 
-function isAuthorized(req: NextRequest): boolean {
+export const dynamic = "force-dynamic";
+const leaseDurationMs = 10 * 60_000;
+
+function isAuthorized(req: Request) {
   const secret = process.env.CRON_SECRET;
-  if (!secret) return false;
-  // Vercel Cron با GET + Authorization: Bearer صدا می‌زند
-  const bearer = req.headers.get("authorization");
-  if (bearer === `Bearer ${secret}`) return true;
-  return req.headers.get("x-cron-token") === secret;
+  const authorization = req.headers.get("authorization");
+  const token = authorization?.startsWith("Bearer ") ? authorization.slice(7) : req.headers.get("x-cron-token");
+  if (!secret || !token) return false;
+  const supplied = Buffer.from(token);
+  const expected = Buffer.from(secret);
+  return supplied.length === expected.length && timingSafeEqual(supplied, expected);
 }
 
-async function handler(req: NextRequest) {
-  if (!isAuthorized(req)) {
-    return NextResponse.json(
-      { success: false, error: "Unauthorized" },
-      { status: 401 },
-    );
+async function handler(req: Request) {
+  if (!isAuthorized(req)) return NextResponse.json({ success: false }, { status: 401 });
+  const owner = randomUUID();
+  try {
+    const mongoose = await dbConnect();
+    const leases = mongoose.connection.db!.collection<{ _id: string; owner: string; expiresAt: Date }>("jobleases");
+    const now = new Date();
+    const id = "payment-cleanup";
+    try {
+      await leases.updateOne({ _id: id, expiresAt: { $lte: now } },
+        { $set: { owner, expiresAt: new Date(now.getTime() + leaseDurationMs) } }, { upsert: true, writeConcern: { w: "majority" } });
+    } catch (error) {
+      if ((error as { code?: number })?.code === 11000) return NextResponse.json({ success: false, busy: true }, { status: 409 });
+      throw error;
+    }
+
+    try {
+      const legacyOrders = { $nin: ["wallet_charge", "hybrid_checkout"] };
+      // Keep exposed authorities available for late verification. The failed
+      // TTL only applies when failedAt is a date.
+      const failed = await TempPayment.updateMany({
+        status: "initiated", expiresAt: { $lte: now }, purpose: legacyOrders,
+      }, { $set: { status: "failed", failedAt: null } });
+      const review = await TempPayment.updateMany({
+        status: "paid_pending", expiresAt: { $lte: now }, purpose: legacyOrders,
+      }, { $set: { status: "refund_required" } });
+      const hybrid = await recoverHybridCheckouts();
+      const result = { failedMatched: failed.matchedCount, refundMatched: review.matchedCount, hybrid };
+      console.info(JSON.stringify({ event: "payment.cleanup", ...result }));
+      return NextResponse.json({ success: hybrid.failures === 0, ...result }, { status: hybrid.failures ? 503 : 200 });
+    } finally {
+      await leases.deleteOne({ _id: id, owner }, { writeConcern: { w: "majority" } });
+    }
+  } catch (error) {
+    console.error("[payment-cleanup] reconciliation failed", error instanceof Error ? error.name : "unknown");
+    return NextResponse.json({ success: false }, { status: 503 });
   }
-
-  await dbConnect();
-  const now = new Date();
-  const failedResult = await TempPayment.updateMany(
-    {
-      status: "initiated",
-      expiresAt: { $lte: now },
-      purpose: { $ne: "hybrid_checkout" },
-    },
-    {
-      $set: {
-        status: "failed",
-        failedAt: now,
-      },
-    },
-  );
-
-  const refundResult = await TempPayment.updateMany(
-    {
-      status: "paid_pending",
-      expiresAt: { $lte: now },
-      purpose: { $ne: "hybrid_checkout" },
-    },
-    {
-      $set: {
-        status: "refund_required",
-      },
-    },
-  );
-
-  const hybrid = await recoverHybridCheckouts();
-
-  console.info(
-    JSON.stringify({
-      event: "payment.cleanup.expired",
-      failedMatched: failedResult.matchedCount,
-      failedModified: failedResult.modifiedCount,
-      refundMatched: refundResult.matchedCount,
-      refundModified: refundResult.modifiedCount,
-    }),
-  );
-
-  return NextResponse.json({
-    success: true,
-    hybrid,
-    failedMatched: failedResult.matchedCount,
-    failedModified: failedResult.modifiedCount,
-    refundMatched: refundResult.matchedCount,
-    refundModified: refundResult.modifiedCount,
-  });
 }
 
-export async function GET(req: NextRequest) {
-  return handler(req);
-}
-
-export async function POST(req: NextRequest) {
-  return handler(req);
-}
+export const GET = handler;
+export const POST = handler;

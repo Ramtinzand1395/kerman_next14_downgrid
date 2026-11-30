@@ -1,7 +1,9 @@
+import { accountMutationIsSameOrigin } from "@/lib/account-email";
 import dbConnect from "@/lib/mongodb";
 import { parseAnalyticsSession } from "@/lib/analytics/ecommerce";
 import { summarizeOrderMoney } from "@/lib/orderSummary";
-import { checkoutGatewayMinimum } from "@/lib/loyalty/wallet-zarinpal";
+import { callWalletGateway, checkoutGatewayMinimum, WALLET_AUTHORITY } from "@/lib/loyalty/wallet-zarinpal";
+import Order from "@/model/Order";
 import TempPayment from "@/model/TempPayment";
 import { authOptions } from "@/app/api/auth/[...nextauth]/options";
 import { getServerSession } from "next-auth";
@@ -10,17 +12,6 @@ import { getSiteUrl } from "@/lib/baseUrl";
 import { CheckoutPricingError, priceCheckout, type CheckoutPayload } from "@/lib/checkout-pricing";
 import { InvalidShippingDestinationError, ShippingMethodUnavailableError } from "@/lib/shipping";
 
-type ZarinpalResponse = {
-  data?: {
-    code?: number;
-    authority?: string;
-    message?: string;
-  };
-  errors?: {
-    code?: number;
-    message?: string;
-  };
-};
 const PENDING_PAYMENT_TTL_MS = 15 * 60 * 1000;
 export async function POST(req: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -38,11 +29,31 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  if (!accountMutationIsSameOrigin(req)) {
+    return NextResponse.json({ success: false, error: "درخواست نامعتبر است." }, { status: 403 });
+  }
   try {
     await dbConnect();
 
     const payload: CheckoutPayload & { expectedTotalToman?: number } = await req.json();
     const idempotencyKey = req.headers.get("Idempotency-Key")?.trim() || null;
+    if (idempotencyKey) {
+      await TempPayment.init();
+      const stored = await TempPayment.findOne({ userId: session.user.id, idempotencyKey,
+        purpose: { $nin: ["hybrid_checkout", "wallet_charge"] } }).lean();
+      if (stored) {
+        if (payload.expectedTotalToman !== undefined && payload.expectedTotalToman !== stored.finalPrice) {
+          return NextResponse.json({ success: false, error: "مبلغ درخواست با پرداخت موجود مطابقت ندارد." }, { status: 409 });
+        }
+        if (stored.status === "initiated" && stored.expiresAt > new Date()) {
+          return NextResponse.json({ success: true, authority: stored.authority,
+            url: "https://payment.zarinpal.com/pg/StartPay/" + stored.authority, reused: true });
+        }
+        const paid = await Order.findOne({ paymentAuthority: stored.authority, user: session.user.id, paymentStatus: "paid" }).select("_id").lean();
+        if (paid) return NextResponse.json({ success: true, orderId: String(paid._id), reused: true });
+        return NextResponse.json({ success: false, error: "وضعیت پرداخت قبلی را بررسی کنید." }, { status: 409 });
+      }
+    }
     const { couponItems: _couponItems, ...snapshot } = await priceCheckout(session.user.id, payload);
     const { finalPrice } = snapshot;
     if (payload.expectedTotalToman !== undefined && payload.expectedTotalToman !== finalPrice) {
@@ -57,28 +68,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (idempotencyKey) {
-      const existingPayment = await TempPayment.findOne({
-        userId: session.user.id,
-        idempotencyKey,
-        purpose: { $nin: ["hybrid_checkout", "wallet_charge"] },
-      }).lean();
-
-      if (
-        existingPayment &&
-        existingPayment.authority &&
-        existingPayment.status === "initiated" &&
-        existingPayment.finalPrice === finalPrice
-      ) {
-        return NextResponse.json({
-          success: true,
-          authority: existingPayment.authority,
-          url: `https://payment.zarinpal.com/pg/StartPay/${existingPayment.authority}`,
-          reused: true,
-        });
-      }
-    }
-
     const callback_url = `${getSiteUrl()}/api/payment-zarinpal/verify`;
     const amount = finalPrice * 10;
 
@@ -88,64 +77,31 @@ export async function POST(req: NextRequest) {
         { status: 400 },
       );
     }
-    const zarinResponse = await fetch(
-      "https://payment.zarinpal.com/pg/v4/payment/request.json",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          merchant_id,
-          amount,
-          description: "پرداخت سفارش",
-          callback_url,
-        }),
-        cache: "no-store",
-      },
-    );
-
-    const result = (await zarinResponse.json()) as ZarinpalResponse;
-    if (!zarinResponse.ok) {
-      return NextResponse.json(
-        {
-          success: false,
-          error:
-            result?.errors?.message ||
-            "اتصال به زرین‌پال برقرار نشد؛ دوباره تلاش کنید.",
-        },
-        { status: 502 },
-      );
+    const result = await callWalletGateway("request", {
+      merchant_id, amount, currency: "IRR", callback_url, description: "پرداخت سفارش",
+    }).catch(() => null);
+    const authority = result?.data?.authority;
+    if (!result?.ok || result.code !== 100 || result.data?.code !== 100 || !authority || !WALLET_AUTHORITY.test(authority)) {
+      return NextResponse.json({ success: false, error: "پاسخ درگاه پرداخت معتبر نیست. دوباره تلاش کنید." }, { status: 502 });
     }
 
-    if (result.data?.code !== 100 || !result.data.authority) {
-      return NextResponse.json(
-        {
-          success: false,
-          error:
-            result?.errors?.message ||
-            result?.data?.message ||
-            "درخواست پرداخت ساخته نشد؛ دوباره تلاش کنید.",
-        },
-        { status: 500 },
-      );
-    }
-
-    const authority = result.data.authority;
-
-    await TempPayment.findOneAndUpdate(
-      { authority, purpose: { $nin: ["hybrid_checkout", "wallet_charge"] } },
-      {
-        authority,
-        idempotencyKey,
-        status: "initiated",
-        failedAt: null,
+    try {
+      await TempPayment.create({
+        authority, idempotencyKey, status: "initiated", failedAt: null,
         expiresAt: new Date(Date.now() + PENDING_PAYMENT_TTL_MS),
-        userId: session.user.id,
-        ...snapshot,
-        gatewayAmount: amount,
+        userId: session.user.id, ...snapshot, gatewayAmount: amount,
         analyticsSession: parseAnalyticsSession(payload.analytics),
-      },
-      { upsert: true, setDefaultsOnInsert: true },
-    );
+      });
+    } catch (error) {
+      if (idempotencyKey && (error as { code?: number })?.code === 11000) {
+        const winner = await TempPayment.findOne({ userId: session.user.id, idempotencyKey, status: "initiated",
+          finalPrice, purpose: { $nin: ["hybrid_checkout", "wallet_charge"] } }).lean();
+        if (winner?.authority) return NextResponse.json({
+          success: true, authority: winner.authority, url: "https://payment.zarinpal.com/pg/StartPay/" + winner.authority, reused: true,
+        });
+      }
+      throw error;
+    }
 
     console.info(
       JSON.stringify({

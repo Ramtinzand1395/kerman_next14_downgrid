@@ -20,6 +20,7 @@ export interface IWalletTransaction extends Document {
   balanceAfter?: number;
   /** کلید یکتا برای Idempotency — جلوگیری از دوباره‌خرج/دوباره‌شارژ */
   idempotencyKey: string;
+  requestFingerprint?: string;
   /** ارجاع به موجودیت مرتبط (سفارش، پرداخت و...) */
   ref?: {
     kind: "Order" | "TempPayment" | "Mission" | "SpinHistory" | "Referral" | "Campaign" | "Coupon";
@@ -61,6 +62,7 @@ const WalletTransactionSchema = new Schema<IWalletTransaction>(
     amount: { type: Number, required: true, min: 0 },
     balanceAfter: { type: Number },
     idempotencyKey: { type: String, required: true, unique: true },
+    requestFingerprint: String,
     ref: {
       _id: false,
       kind: {
