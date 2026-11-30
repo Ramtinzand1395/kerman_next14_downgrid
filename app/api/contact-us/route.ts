@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { Types } from "mongoose";
 import dbConnect from "@/lib/mongodb";
 import ContactMessage from "@/model/ContactMessage";
 import { notifyAdmins } from "@/lib/notifications/service";
@@ -5,7 +7,7 @@ import { contactMessageSchema } from "@/validations/contactValidation";
 import { authOptions } from "@/app/api/auth/[...nextauth]/options";
 import User from "@/model/User";
 import Order from "@/model/Order";
-import SupportConversation from "@/model/SupportConversation";
+
 import { getServerSession } from "next-auth";
 import { NextResponse } from "next/server";
 import { upsertLegacyConversation } from "@/lib/notifications/conversations";
@@ -58,12 +60,12 @@ export async function POST(req: Request) {
       );
     }
 
-    const { name, email, phone, subject, message, orderId } = validationResult.data;
+    const { subject, message, orderId, requestId } = validationResult.data;
 
     await dbConnect();
 
     const registeredUser = await User.findById(session.user.id)
-      .select("_id mobile")
+      .select("_id mobile username email")
       .lean();
 
     if (!registeredUser) {
@@ -77,37 +79,48 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "سفارش انتخاب‌شده متعلق به حساب شما نیست." }, { status: 403 });
     }
 
-    const contactMessage = await ContactMessage.create({
+    const name = String(registeredUser.username || "").replace(/[<>]/g, "").trim().slice(0, 100);
+    const email = String(registeredUser.email || "").trim();
+    // Derive the primary key from account and request so retries need no extra index.
+    const contactId = new Types.ObjectId(createHash("sha256")
+      .update(JSON.stringify([String(registeredUser._id), requestId]))
+      .digest("hex").slice(0, 24));
+    const snapshot = {
+      _id: contactId,
       user: registeredUser._id,
-      name,
-      email,
-      phone,
+      name: name.length >= 2 ? name : "مشتری",
+      email: email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : undefined,
+      phone: registeredUser.mobile,
+      orderId,
       subject,
       message,
-    });
-
-    const conversation = await upsertLegacyConversation(contactMessage._id);
-    if (conversation && orderId) {
-      await SupportConversation.updateOne(
-        { _id: conversation._id, customerId: registeredUser._id },
-        { $set: { orderId } },
-      );
+    };
+    try {
+      await ContactMessage.create(snapshot);
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === 11000)) throw error;
+      const previous = await ContactMessage.findOne({ _id: contactId, user: registeredUser._id }).lean();
+      if (!previous || previous.subject !== subject || previous.message !== message
+        || String(previous.orderId || "") !== String(orderId || "")) {
+        return NextResponse.json({ error: "شناسه درخواست قبلاً استفاده شده است." }, { status: 409 });
+      }
     }
+
+    const conversation = await upsertLegacyConversation(contactId);
+    if (!conversation) throw new Error("CONTACT_CONVERSATION_MISSING");
     await notifyAdmins({
       title: `پیام جدید تماس: ${subject}`,
       message: `گفتگوی پشتیبانی جدیدی از طرف ${name} ثبت شده است.`,
       type: "SUPPORT_MESSAGE",
       category: "support",
       entityType: "SupportConversation",
-      entityId: conversation?._id || contactMessage._id,
-      link: conversation
-        ? `/dashboard/notifications?tab=conversations&conversation=${conversation._id}`
-        : "/dashboard/notifications?tab=conversations",
+      entityId: conversation._id,
+      link: `/dashboard/notifications?tab=conversations&conversation=${conversation._id}`,
       priority: "high",
-      eventKey: `SUPPORT_MESSAGE:${contactMessage._id}`,
+      eventKey: `SUPPORT_MESSAGE:${contactId}`,
     }).catch((error) => console.error("[notifications] support event failed:", error));
 
-    return NextResponse.json({ success: true, message: "پیام شما ثبت شد." }, { status: 201 });
+    return NextResponse.json({ success: true, conversationId: String(conversation._id), message: "پیام شما ثبت شد." }, { status: 201 });
   } catch (error) {
     console.error("Contact message submit error:", error);
     return NextResponse.json(
