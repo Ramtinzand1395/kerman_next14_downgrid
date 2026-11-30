@@ -3,66 +3,46 @@ import User from "@/model/User";
 import { getServerSession } from "next-auth";
 import { authOptions } from "../auth/[...nextauth]/options";
 import { NextResponse } from "next/server";
+import { accountMutationIsSameOrigin, verifiedEmailFilter } from "@/lib/account-email";
 
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-export async function POST(req: Request) {
+async function updateConsent(req: Request, subscribe: boolean) {
+  if (!accountMutationIsSameOrigin(req)) {
+    return NextResponse.json({ error: "درخواست نامعتبر است." }, { status: 403 });
+  }
   try {
     const session = await getServerSession(authOptions);
-
-    if (!session?.user?.mobile) {
-      return NextResponse.json(
-        { error: "برای عضویت در خبرنامه باید ابتدا وارد حساب خود شوید." },
-        { status: 401 }
-      );
+    if (!session?.user?.id) {
+      return NextResponse.json({ error: "ابتدا وارد حساب خود شوید." }, { status: 401 });
     }
-
-    const body = await req.json().catch(() => ({}));
-    const email = body?.email?.toString().trim().toLowerCase();
-
+    if (subscribe && (await req.json().catch(() => null))?.subscribe !== true) {
+      return NextResponse.json({ error: "رضایت صریح برای عضویت لازم است." }, { status: 400 });
+    }
     await dbConnect();
-
-    const user = await User.findOne({ mobile: session.user.mobile });
-
-    if (!user) {
-      return NextResponse.json({ error: "کاربر یافت نشد." }, { status: 404 });
-    }
-
-    if (!user.email) {
-      if (!email) {
-        return NextResponse.json(
-          { error: "برای تکمیل عضویت، ایمیل خود را وارد کنید." },
-          { status: 400 }
-        );
-      }
-
-      if (!EMAIL_REGEX.test(email)) {
-        return NextResponse.json({ error: "ایمیل معتبر نیست." }, { status: 400 });
-      }
-
-      user.email = email;
-    }
-
-    if (user.newsletter) {
-      await user.save();
+    const filter = { _id: session.user.id, ...(subscribe ? verifiedEmailFilter : {}) };
+    const update = subscribe ? [{ $set: {
+      newsletter: true,
+      newsletterSubscribedAt: { $cond: [
+        { $and: [{ $eq: ["$newsletter", true] }, { $eq: [{ $type: "$newsletterSubscribedAt" }, "date"] }] },
+        "$newsletterSubscribedAt", new Date(),
+      ] },
+    } }] : { $set: { newsletter: false }, $unset: { newsletterSubscribedAt: 1 } };
+    const result = await User.updateOne(filter, update, { updatePipeline: subscribe });
+    if (!result.matchedCount) {
       return NextResponse.json(
-        { success: true, message: "این حساب قبلاً عضو خبرنامه شده است." },
-        { status: 200 }
+        { code: subscribe ? "EMAIL_UNVERIFIED" : "USER_MISSING", error: subscribe ? "ابتدا ایمیل خود را تأیید کنید." : "کاربر یافت نشد." },
+        { status: subscribe ? 409 : 404 },
       );
     }
-
-    user.newsletter = true;
-    await user.save();
-
-    return NextResponse.json(
-      { success: true, message: "عضویت شما در خبرنامه ثبت شد." },
-      { status: 200 }
-    );
-  } catch (error) {
-    console.error("Newsletter subscribe error:", error);
-    return NextResponse.json(
-      { error: "عضویت در خبرنامه ثبت نشد؛ دوباره تلاش کنید." },
-      { status: 500 },
-    );
+    return NextResponse.json({ success: true, newsletter: subscribe });
+  } catch {
+    return NextResponse.json({ error: "تنظیمات خبرنامه ذخیره نشد؛ دوباره تلاش کنید." }, { status: 500 });
   }
+}
+
+export function POST(req: Request) {
+  return updateConsent(req, true);
+}
+
+export function DELETE(req: Request) {
+  return updateConsent(req, false);
 }

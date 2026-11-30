@@ -2,7 +2,7 @@ import dbConnect from "@/lib/mongodb";
 import Otp from "@/model/Otp";
 import User from "@/model/User";
 import { NextAuthOptions } from "next-auth";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import CredentialsProvider from "next-auth/providers/credentials";
 export const authOptions: NextAuthOptions = {
@@ -59,6 +59,7 @@ export const authOptions: NextAuthOptions = {
           mobile: user.mobile,
           username: user.username, // اگر دارید
           role: user.role,
+          mobileAuthAt: ticket.verifiedAt.getTime(),
         };
       },
     }),
@@ -81,6 +82,8 @@ export const authOptions: NextAuthOptions = {
         token.mobile = user.mobile;
         token.username = user.username;
         token.role = user.role;
+        token.mobileAuthAt = user.mobileAuthAt;
+        token.mobileAuthId = randomUUID();
       }
       return token;
     },

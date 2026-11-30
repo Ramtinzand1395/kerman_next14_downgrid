@@ -11,6 +11,11 @@ interface IUser extends Document {
   barcodes?: string[];
   storeProfile?: StoreProfile;
   email?: string;
+  verifiedEmailKey?: string;
+  emailVerifiedAt?: Date;
+  emailVerificationProvider?: "google" | "email";
+  googleSubject?: string;
+  newsletterSubscribedAt?: Date;
   mobile: string;
   role: string;
   newsletter: boolean;
@@ -71,6 +76,11 @@ const UserSchema = new Schema<IUser>(
     barcodes: { type: [String], default: undefined, select: false },
     storeProfile: { type: StoreProfileSchema, select: false },
     email: { type: String, sparse: true },
+    verifiedEmailKey: { type: String, select: false },
+    emailVerifiedAt: Date,
+    emailVerificationProvider: { type: String, enum: ["google", "email"] },
+    googleSubject: { type: String, select: false },
+    newsletterSubscribedAt: Date,
     mobile: { type: String, unique: true, required: true },
     role: {
       type: String,
@@ -117,6 +127,7 @@ UserSchema.index({ barcodes: 1 }, { unique: true, partialFilterExpression: { "ba
 // Reload an older development model so new accounts keep both name fields.
 if (mongoose.models.User && process.env.NODE_ENV === "development" &&
     (!mongoose.models.User.schema.path("firstName") ||
+     !mongoose.models.User.schema.path("verifiedEmailKey") ||
      !mongoose.models.User.schema.path("storeProfile"))) {
   mongoose.deleteModel("User");
 }
