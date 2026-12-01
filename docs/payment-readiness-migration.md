@@ -9,8 +9,8 @@ The migration has separate `indexes` and `charges` operations. Both default to d
 | Collection | Index name | Required options |
 | --- | --- | --- |
 | `temppayments` | `userId_1_idempotencyKey_1` | Ascending compound, unique, partial on string `idempotencyKey` |
-| `orders` | `paymentAuthority_1` | Ascending, unique, sparse |
-| `couponusages` | `order_1` | Ascending, unique |
+| `orders` | `unique_payment_authority` | Ascending on `paymentAuthority`, unique, sparse |
+| `couponusages` | `unique_coupon_usage_order` | Ascending on `order`, unique, non-sparse |
 | `hybridcheckouts` | `refundReference_1` | Ascending, unique, partial on string `refundReference` |
 | `hybridcheckouts` | `status_1_expiresAt_1` | Ascending compound |
 | `hybridcheckouts` | `status_1_nextEffectsAt_1` | Ascending compound |
@@ -20,9 +20,22 @@ The migration has separate `indexes` and `charges` operations. Both default to d
 
 The first six and the TTL definitions match the Mongoose models. The identity indexes match the User string paths, the existing email index migration, and the exact names checked by the Google linking route. The migration checks key order, options, and name collisions, and checks qualifying rows for duplicates before any DDL. A blocked item prevents all mutations for that run. Non-simple target collection collations and unexpected multikey values require review. The TTL applies only to the email verification challenge collection.
 
-The follow-up production preflight identified seven indexes to create and two exact non-unique indexes to convert in place. `orders.paymentAuthority_1` is ascending and sparse, and `couponusages.order_1` is ascending and non-sparse. The owner reported 5 order rows and 0 coupon usage rows with no duplicate, missing, null, or array keys. Recheck against current data before applying. The CLI dry run uses read-only catalog and data queries. It reports both indexes as `convert`, including `prepared: true` if a previous attempt reached that stage. It never sends `collMod` in CLI dry-run mode.
+The production preflight identified seven missing indexes and two legacy non-unique indexes. `orders.paymentAuthority_1` is ascending and sparse. `couponusages.order_1` is ascending and non-sparse. The owner reported 5 order rows and 0 coupon usage rows with no duplicate, missing, null, or array keys. Recheck against current data before applying.
 
-For in-place conversion the script requires a writable replica-set primary running MongoDB 6.0 or later (wire version 17 or newer) and a stable `featureCompatibilityVersion` of 6.0 or later. The approved apply sets `prepareUnique: true`, then issues MongoDB's `collMod` uniqueness check with `dryRun: true`, then finalizes `unique: true`. It prepares and validates both indexes before finalizing either and handles previously prepared or finalized indexes on a later run. This preserves sparse behavior on `orders`, both index names, existing documents, and unrelated indexes. Only after conversions succeed does the script build the missing indexes. DDL statements are separate operations. After any interruption, capture a fresh read-only plan and check the change record before resuming. [MongoDB in-place conversion](https://www.mongodb.com/docs/manual/core/index-unique/convert-to-unique/)
+### Select a strategy
+
+- **Atlas Free / M0** uses `--strategy atlas-m0`. The owner confirmed MongoDB 8.0, wire version 25, and a three-node replica set. FCV inspection returned Atlas code `8000`. This strategy uses ordinary replicated `createIndexes` on a writable replica-set primary with MongoDB 5.0 or later. It does not request FCV or issue `collMod`. It creates the exact named unique indexes in the table alongside the exact legacy indexes, and leaves both legacy definitions unchanged. A prepared legacy index or an already-converted legacy unique index requires review before switching strategies. [Same-key basic and unique indexes](https://www.mongodb.com/docs/manual/core/index-unique/#basic-and-unique-indexes-with-duplicate-key-patterns) · [Atlas command restrictions](https://www.mongodb.com/docs/atlas/unsupported-commands/) · [`createIndexes`](https://www.mongodb.com/docs/manual/reference/command/createindexes/)
+- **In-place** remains the default. It requires MongoDB 6.0 or later and a readable, stable FCV of 6.0 or later. Its dry run reports `convert` and whether the index is prepared. Approved apply sets `prepareUnique`, runs the server uniqueness dry run, and finalizes uniqueness under the original names. An unavailable FCV blocks this strategy. No automatic fallback occurs. [MongoDB in-place conversion](https://www.mongodb.com/docs/manual/core/index-unique/convert-to-unique/)
+
+Both CLI dry runs use only catalog and data reads. Apply rechecks duplicates immediately before each unique build. MongoDB checks again during the build. Index changes are separate, sequential operations. After an interruption or ambiguous reply, capture a fresh dry run, verify the recorded progress, and resume under explicit approval. Matching completed indexes are skipped.
+
+Application queries and callbacks use field names. The checkout and coupon paths have no name-based hints or dependencies on either legacy index name. Mongoose declares the named unique definitions and disables automatic index builds on `Order` and `CouponUsage` in production. Review the existing Order and CouponUsage indexes against both schemas before release, including order identifiers, reporting indexes, and the active coupon slot index. The nine-target migration does not provision any unrelated missing index. The general financial audit reports the canonical name and whether it is present, and can also recognize an exact legacy index finalized by the in-place strategy.
+
+### Atlas limits and validation
+
+MongoDB permits 64 indexes per collection, including `_id`. The M0 plan counts the current indexes and projects the total, including an implicit `_id` for a new collection. It blocks builds that would exceed the limit. Atlas Free also limits a cluster to 100 databases, 500 collections, and 0.5 GB including index storage. Check current cluster-wide headroom in Atlas before production apply, particularly if the plan creates collections. The CLI checks per-collection index capacity and builds one index at a time with majority acknowledgment and the server's default commit quorum. Rolling index builds are unavailable on M0. [MongoDB 8.0 index limits](https://www.mongodb.com/docs/v8.0/reference/limits/#indexes) · [Atlas Free limits](https://www.mongodb.com/docs/atlas/reference/free-shared-limitations/) · [Atlas storage reporting](https://www.mongodb.com/docs/atlas/free-tier-commands/)
+
+The test suite exercises the strategy on a local MongoDB 8.0 replica set. Before the first production apply, rehearse on an isolated Atlas M0 environment with synthetic data and separate restricted credentials. Verify the provider accepts the same-key builds, index listing and duplicate scans, scoped creation permissions, majority acknowledgment, the challenge TTL, and repeat execution after interruption. Check the cluster's reported storage before and after the rehearsal. Use the same CLI flags with the isolated database name and an isolated env file. An Atlas-specific error blocks the change pending review. Keep production credentials and data out of the rehearsal.
 
 ## VPS preparation and dry run
 
@@ -49,24 +62,24 @@ fi
 baseline=$(mktemp "$private/payment-indexes-before.XXXXXX")
 printf 'Preflight report: %s\n' "$baseline"
 env -u MONGODB_URI -u NODE_OPTIONS node --env-file="$private/mongo-audit.env" \
-  scripts/migrate-payment-readiness.mjs indexes --database test \
+  scripts/migrate-payment-readiness.mjs indexes --strategy atlas-m0 --database test \
   > "$baseline"
 cat "$baseline"
 ```
 
-Review the preflight with the database owner. Before the first apply, expect seven `create`, two `convert`, zero `blocked`, and `conversionSupport.supported: true`. Any different state needs review or an explanation from the recorded progress.
+Review the preflight with the database owner. Before the first Atlas apply, expect nine `create` entries, two with `alongside`, zero `blocked`, and `additiveSupport.supported: true`. Any different state needs review or an explanation from recorded progress.
 
 | Credential | Minimum access for this procedure |
 | --- | --- |
-| `mongo-audit.env` | `listCollections` on `test`, `listIndexes` and `find` on the target collections, and cluster `getParameter` for the FCV query on `admin`. Use a read-only account. |
-| `mongo-index.env` | The same inspection access plus `collMod` on `test.orders` and `test.couponusages`, and `createIndex` on the collections with missing indexes. Allow collection creation within that scope if a target does not exist. Document update, delete, and index-drop privileges are unnecessary. |
+| `mongo-audit.env` | `listCollections` on `test`, and `listIndexes` and `find` on target collections. Use a read-only account. |
+| `mongo-index.env` | The same inspection access plus `createIndex` on target collections. Allow collection creation within that scope if a target does not exist. Document updates, document deletion, index removal, and `collMod` are unnecessary for Atlas. |
 | `mongo-charge-maintenance.env` | Reads on `wallets`, `temppayments` and `wallettransactions`, plus `update` on `wallettransactions`. Used only for the separately approved charge procedure. |
 
-If the provider restricts FCV inspection or `collMod`, stop and request a provider-supported procedure with its own approval. The migration treats an unreadable FCV as unverified and refuses to proceed. [MongoDB privilege actions](https://www.mongodb.com/docs/manual/reference/privilege-actions/) · [Read the FCV](https://www.mongodb.com/docs/manual/reference/command/setfeaturecompatibilityversion/#get-featurecompatibilityversion)
+The separate in-place strategy also requires cluster `getParameter` for the FCV query and scoped `collMod` privileges on `orders` and `couponusages`. Atlas M0 uses the permissions in the table. [MongoDB privilege actions](https://www.mongodb.com/docs/manual/reference/privilege-actions/)
 
 ### Index apply after explicit approval
 
-Verify a current restorable backup and review the existing challenge TTL exposure. Reserve a quiet maintenance window because `collMod` can lock the target collection. Serialize this operation with other DDL, including automated index changes and any server or FCV upgrade. Capture the dry-run baseline before applying. Run this block only with the owner's approved index change ID covering both conversions and the seven creates.
+Verify a current restorable backup, the isolated M0 rehearsal, storage headroom, and existing challenge TTL exposure. Schedule a quiet window and serialize with other DDL, including application startup that could build indexes. Capture the dry-run baseline before applying. Run this block only with the owner's approved change ID covering the nine additive builds.
 
 ```bash
 cd "$HOME/projects/kermanatari-payment-audit"
@@ -77,15 +90,13 @@ private="$HOME/.config/kermanatari"
 printf 'Approved index change ID: '
 read -r index_change
 env -u MONGODB_URI -u NODE_OPTIONS node --env-file="$private/mongo-index.env" \
-  scripts/migrate-payment-readiness.mjs indexes --database test --apply --approval "$index_change" \
+  scripts/migrate-payment-readiness.mjs indexes --strategy atlas-m0 --database test --apply --approval "$index_change" \
   >> "$private/payment-index-apply.log" 2>&1
 env -u MONGODB_URI -u NODE_OPTIONS node --env-file="$private/mongo-audit.env" \
-  scripts/migrate-payment-readiness.mjs indexes --database test
+  scripts/migrate-payment-readiness.mjs indexes --strategy atlas-m0 --database test
 ```
 
-The apply checks that all nine indexes are `present`. Confirm the same in the final read-only run before accepting the change. Preserve the original baseline and the change log to distinguish newly built indexes from pre-existing ones. If the command fails after a conversion starts, retry only after a new dry run and explicit approval to resume. An index that remains prepared rejects new duplicates even before finalization. The log reports failure phase and numeric server code without including any conflicting document IDs.
-
-If in-place conversion is unsupported, stop. Under a separate change approval, the DBA can plan a supported replica-set upgrade and rehearse this migration on a restored copy. If an upgrade is unavailable, rehearse a targeted unique replacement on a restored copy, preserving the order index's sparse option. Confirm whether the server allows the old and new indexes side by side, and document the exact index definitions, writer pause, application compatibility, recovery, and any retirement of the old index. Execute such a replacement only through the separately approved DBA procedure. This script never drops or replaces an index.
+The apply checks all nine indexes are `present`. Confirm the same in the final read-only run, including both exact canonical names, and compare the two unchanged legacy definitions with the baseline. Preserve the baseline and the change log. Review partial completion or any provider error before requesting approval to resume.
 
 ## The four owner test charges
 
@@ -130,9 +141,9 @@ The operation marks the four ledger rows `failed` in one transaction and records
 
 ## Rollback
 
+- For an Atlas application rollback, leave the additive indexes and their legacy counterparts in place. Before applying the migration, validate the rollback build against both index pairs in the isolated rehearsal. Older binaries can attempt to create a unique index under the occupied legacy name. In particular, checkout awaits `CouponUsage.init()`, which can fail on that conflict. Use a rollback build that retains the production auto-index guard on both models and verify coupon checkout and payment callback startup before accepting it. If only a pre-guard binary is available, prepare and validate a rollback build separately before applying. If migration stopped partway, keep the completed indexes and rerun the read-only plan. Any change to remove or relax a uniqueness guarantee requires its own approved recovery plan. The TTL can expire existing verification challenges. An application rollback does not restore expired challenges.
 - If an index is only prepared, the preferred recovery is to leave the duplicate guard in place, investigate the failure, and resume after approval. If the DBA must revert the guard, first verify the exact name, key and sparse option with `listIndexes`, confirm that `prepareUnique: true` is present and `unique: true` is absent, and obtain a separate rollback approval. On the verified `test` database, run **only** the applicable command below with the scoped `collMod` identity. Then re-run the read-only plan.
 - Once finalized, MongoDB does not support reverting `unique` to `false` with `collMod`. Keep the converted index during an application rollback. A downgrade that actually requires removal of the uniqueness constraint needs a separately approved replacement and restore rehearsal. [MongoDB `collMod` limitations](https://www.mongodb.com/docs/manual/reference/command/collmod/)
-- Leave compatible additive indexes in place during normal application rollback. If a particular index must be removed, obtain separate approval. Compare the saved preflight and the execution log and confirm that the exact name and definition were created by this change and are unused by the running version. Remove only that named index with the DBA's scoped credential and `db.getCollection("<reviewed collection>").dropIndex("<reviewed exact name>")` in the verified database. A pre-existing or concurrently created index requires its own review. Then run the read-only dry run again. Removing the TTL index does not restore already expired challenges.
 - An aborted charge apply leaves the batch unchanged. If evidence changes after a successful apply, preserve the historical markers and confirm the merchant outcome independently. Route any captured payment to an approved reconciliation. Reopening failed ledger rows or restoring a whole backup in place can create duplicate payment or overwrite unrelated activity and requires a separately reviewed recovery procedure.
 
 ```javascript

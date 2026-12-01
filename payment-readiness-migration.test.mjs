@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MongoClient, ObjectId } from "mongodb";
 import { MongoMemoryReplSet } from "mongodb-memory-server";
-import { inspectConversionSupport, readinessIndexes } from "./scripts/payment-readiness-indexes.mjs";
+import {
+  createReadinessIndex, inspectAtlasAdditiveSupport, inspectConversionSupport, planIndexes, readinessIndexes,
+} from "./scripts/payment-readiness-indexes.mjs";
 import { loadApplication } from "./scripts/test-load-application.mjs";
 
 test("migration index definitions match schemas and named identity indexes", () => {
@@ -50,6 +52,28 @@ test("conversion requires a MongoDB 6.0+ primary and readable stable FCV", async
     supported: false, maxWireVersion: 17, reason: "conversion_fcv_unavailable", code: 13,
   });
   assert.equal((await inspectConversionSupport(admin({ version: "6.0" }), primary)).supported, true);
+  assert.equal((await inspectConversionSupport({ command: async () => {
+    throw Object.assign(new Error("Atlas command restricted"), { code: 8000 });
+  } }, primary)).supported, false);
+});
+
+test("Atlas strategy checks the replica primary and wire version without FCV", () => {
+  const primary = { setName: "local", isWritablePrimary: true, maxWireVersion: 25 };
+  assert.deepEqual(inspectAtlasAdditiveSupport(primary), { supported: true, maxWireVersion: 25 });
+  assert.equal(inspectAtlasAdditiveSupport({ ...primary, maxWireVersion: 12 }).supported, false);
+  assert.equal(inspectAtlasAdditiveSupport({ ...primary, isWritablePrimary: false }).supported, false);
+});
+
+test("production Order and CouponUsage leave index provisioning to the migration", () => {
+  const probe = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import assert from "node:assert/strict";
+    import { loadApplication } from "./scripts/test-load-application.mjs";
+    const load = loadApplication({});
+    for (const path of ["model/Order", "model/Loyalty Club/CouponUsage"]) {
+      assert.equal(load(path).default.schema.options.autoIndex, false);
+    }
+  `], { encoding: "utf8", env: { ...process.env, NODE_ENV: "production" } });
+  assert.equal(probe.status, 0, probe.stderr);
 });
 
 test("approved migration on an isolated replica set", {
@@ -107,10 +131,10 @@ test("approved migration on an isolated replica set", {
     assert.equal(report.status, 1);
     assert.doesNotMatch(report.stdout + report.stderr, /private-value/);
     const plan = JSON.parse(report.stdout).indexes;
-    assert.equal(plan.find((i) => i.name === "paymentAuthority_1").reason, "incompatible_existing_index");
+    assert.equal(plan.find((i) => i.name === "unique_payment_authority").reason, "incompatible_existing_index");
     assert.equal(plan.find((i) => i.name === "expiresAt_1").reason, "incompatible_existing_index");
     assert.equal(plan.find((i) => i.name === "unique_verified_email_key").reason, "incompatible_existing_index");
-    assert.equal(plan.find((i) => i.name === "order_1").duplicateGroups, 1);
+    assert.equal(plan.find((i) => i.name === "unique_coupon_usage_order").duplicateGroups, 1);
     assert.equal(plan.find((i) => i.name === "unique_google_subject").duplicateGroups, 1);
     assert.equal(await db.listCollections({ name: "hybridcheckouts" }).hasNext(), false);
   });
@@ -209,6 +233,109 @@ test("approved migration on an isolated replica set", {
       assert.equal(JSON.parse(rejected.stdout).indexes.filter((entry) => entry.reason === "incompatible_existing_index").length, 2);
       assert.equal(await db.listCollections({ name: "hybridcheckouts" }).hasNext(), false);
     }
+  });
+
+  const additive = ["indexes", "--strategy", "atlas-m0"];
+
+  await t.test("Atlas additive dry run and apply keep both legacy indexes and enforce canonical uniqueness", async () => {
+    const db = client.db("atlas_additive");
+    await installLegacyIndexes(db);
+    const orders = db.collection("orders");
+    const coupons = db.collection("couponusages");
+    await orders.createIndex({ other: 1 });
+    await orders.insertMany([{ paymentAuthority: "first" }, { other: 1 }, { other: 2 }]);
+    const order = new ObjectId();
+    await coupons.insertOne({ order });
+    const before = [await orders.indexes(), await coupons.indexes()];
+    const dry = invoke(db, additive);
+    assert.equal(dry.status, 0, dry.stderr);
+    const plan = JSON.parse(dry.stdout);
+    assert.equal(plan.additiveSupport.supported, true);
+    assert.equal(plan.conversionSupport, undefined);
+    assert.equal(plan.indexes.filter((index) => index.action === "create").length, 9);
+    assert.deepEqual(plan.indexes.filter((index) => index.alongside).map((index) => [index.name, index.alongside]), [
+      ["unique_payment_authority", "paymentAuthority_1"], ["unique_coupon_usage_order", "order_1"],
+    ]);
+    assert.deepEqual([await orders.indexes(), await coupons.indexes()], before);
+    assert.equal(invoke(db, [...additive, "--apply"]).status, 1);
+    assert.deepEqual([await orders.indexes(), await coupons.indexes()], before);
+
+    // Simulate interruption after one target was built in an earlier run.
+    const first = plan.indexes.find((index) => index.name === "unique_payment_authority");
+    await createReadinessIndex(db, first, "atlas-m0");
+    const result = invoke(db, [...additive, ...approval]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal([...result.stdout.matchAll(/"result":"ensured"/g)].length, 8);
+    assert.doesNotMatch(result.stdout, /"conversion":/);
+    for (const [collection, indexes] of [["orders", before[0]], ["couponusages", before[1]]]) {
+      for (const index of indexes) assert.deepEqual(await byName(db, collection, index.name), index);
+    }
+    const canonicalOrder = await byName(db, "orders", "unique_payment_authority");
+    assert.equal(canonicalOrder.unique, true);
+    assert.equal(canonicalOrder.sparse, true);
+    assert.equal((await byName(db, "couponusages", "unique_coupon_usage_order")).unique, true);
+    assert.equal(await orders.countDocuments(), 3);
+    assert.equal(await coupons.countDocuments(), 1);
+    await assert.rejects(coupons.createIndex({ order: 1 }, { name: "order_1", unique: true }),
+      (error) => [85, 86].includes(error.code));
+    await assert.rejects(orders.insertOne({ paymentAuthority: "first" }), { code: 11000 });
+    await assert.rejects(coupons.insertOne({ order }), { code: 11000 });
+    await orders.insertOne({});
+    const replay = invoke(db, [...additive, ...approval]);
+    assert.equal(replay.status, 0, replay.stderr);
+    const installed = JSON.parse(replay.stdout).indexes;
+    assert.equal(installed.filter((index) => index.action === "present").length, 9);
+    assert.equal(installed.filter((index) => index.alongside).length, 2);
+
+    const audit = spawnSync(process.execPath, ["scripts/audit-payment-readiness.mjs"], {
+      encoding: "utf8", env: { ...process.env, MONGODB_URI: mongo.getUri(db.databaseName) }, timeout: 30_000,
+    });
+    assert.equal(audit.status, 0, audit.stderr);
+    assert.deepEqual(JSON.parse(audit.stdout).indexes.filter((index) => index.canonicalPresent).map((index) => index.actualName), [
+      "unique_payment_authority", "unique_coupon_usage_order",
+    ]);
+  });
+
+  await t.test("Atlas strategy rejects conflicting names and checks duplicates again immediately before build", async () => {
+    const db = client.db("atlas_duplicate");
+    await installLegacyIndexes(db);
+    const target = (await planIndexes(db, "atlas-m0")).find((index) => index.alongside === "paymentAuthority_1");
+    const orders = db.collection("orders");
+    await orders.insertMany([{ paymentAuthority: "private-value" }, { paymentAuthority: "private-value" }]);
+    await assert.rejects(createReadinessIndex(db, target, "atlas-m0"), /unique_data_conflict_before_build/);
+    const failed = invoke(db, [...additive, ...approval]);
+    assert.equal(failed.status, 1);
+    assert.doesNotMatch(failed.stdout + failed.stderr, /private-value/);
+    assert.equal((await byName(db, "orders", "paymentAuthority_1")).unique, undefined);
+    assert.equal(await db.listCollections({ name: "hybridcheckouts" }).hasNext(), false);
+
+    const conflict = client.db("atlas_named_conflict");
+    await installLegacyIndexes(conflict);
+    await conflict.collection("orders").createIndex({ unrelated: 1 }, { name: "unique_payment_authority" });
+    const named = invoke(conflict, [...additive, ...approval]);
+    assert.equal(named.status, 1);
+    assert.match(named.stdout, /incompatible_existing_index/);
+
+    const prepared = client.db("atlas_prepared_conflict");
+    await installLegacyIndexes(prepared);
+    await prepared.command({ collMod: "orders", index: { name: "paymentAuthority_1", prepareUnique: true } });
+    const pending = invoke(prepared, [...additive, ...approval]);
+    assert.equal(pending.status, 1);
+    assert.match(pending.stdout, /legacy_index_prepared_for_conversion/);
+    assert.equal((await byName(prepared, "orders", "paymentAuthority_1")).prepareUnique, true);
+  });
+
+  await t.test("Atlas strategy checks index capacity before any builds", async () => {
+    const db = client.db("atlas_index_limit");
+    await installLegacyIndexes(db);
+    await db.collection("orders").createIndexes(Array.from({ length: 62 }, (_, i) => ({ key: { [`extra${i}`]: 1 } })));
+    const result = invoke(db, [...additive, ...approval]);
+    assert.equal(result.status, 1);
+    const target = JSON.parse(result.stdout).indexes.find((entry) => entry.name === "unique_payment_authority");
+    assert.equal(target.existingIndexes, 64);
+    assert.equal(target.projectedIndexes, 65);
+    assert.equal(target.reason, "collection_index_limit");
+    assert.equal(await db.listCollections({ name: "hybridcheckouts" }).hasNext(), false);
   });
 
   await t.test("four pinned charges only, with evidence, atomic rejection and safe replay", async () => {

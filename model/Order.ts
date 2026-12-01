@@ -187,8 +187,6 @@ const OrderSchema = new mongoose.Schema(
     walletReservationId: { type: mongoose.Schema.Types.ObjectId, ref: "HybridCheckout" },
     paymentAuthority: {
       type: String,
-      unique: true,
-      sparse: true,
       set: normalizeOptionalUniqueString,
     },
     paymentRefId: {
@@ -272,6 +270,7 @@ const OrderSchema = new mongoose.Schema(
   },
   {
     timestamps: true,
+    autoIndex: process.env.NODE_ENV === "production" ? false : undefined,
     toJSON: {
       transform(_doc, value) {
         delete value.salePurchasePrices;
@@ -281,6 +280,7 @@ const OrderSchema = new mongoose.Schema(
   },
 );
 
+OrderSchema.index({ paymentAuthority: 1 }, { name: "unique_payment_authority", unique: true, sparse: true });
 OrderSchema.index({ paymentStatus: 1, paymentVerifiedAt: 1, createdAt: 1 });
 OrderSchema.index({ createdAt: 1, status: 1, paymentStatus: 1 });
 OrderSchema.index(

@@ -22,14 +22,17 @@ const CouponUsageSchema = new Schema<ICouponUsage>(
     usageSlot: { type: Number, required: true, min: 1 },
     releasedAt: { type: Date, default: null },
   },
-  { timestamps: { createdAt: true, updatedAt: false } },
+  {
+    timestamps: { createdAt: true, updatedAt: false },
+    autoIndex: process.env.NODE_ENV === "production" ? false : undefined,
+  },
 );
 
 CouponUsageSchema.index(
   { coupon: 1, user: 1, usageSlot: 1 },
   { unique: true, partialFilterExpression: { releasedAt: null, usageSlot: { $type: "number" } } },
 );
-CouponUsageSchema.index({ order: 1 }, { unique: true });
+CouponUsageSchema.index({ order: 1 }, { name: "unique_coupon_usage_order", unique: true });
 
 const CouponUsage =
   mongoose.models.CouponUsage ||

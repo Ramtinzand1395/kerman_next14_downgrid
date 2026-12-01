@@ -1,4 +1,5 @@
 import { MongoClient } from "mongodb";
+import { inspectIndexTarget, readinessIndexes } from "./payment-readiness-indexes.mjs";
 
 if (process.argv.length !== 2) throw new Error("This audit only supports read-only execution");
 if (!process.env.MONGODB_URI) throw new Error("MONGODB_URI is required");
@@ -20,11 +21,11 @@ try {
     ["wallettransactions", { idempotencyKey: 1 }, true],
     ["temppayments", { authority: 1 }, true],
     ["temppayments", { userId: 1, idempotencyKey: 1 }, true, { idempotencyKey: { $type: "string" } }],
-    ["orders", { paymentAuthority: 1 }, true, undefined, true],
+    ["orders", { paymentAuthority: 1 }, true, undefined, true, "unique_payment_authority"],
     ["orders", { clientRequestKey: 1 }, true, undefined, true],
     ["orders", { trackingCode: 1 }, true, undefined, true],
     ["orders", { invoiceNumber: 1 }, true, undefined, true],
-    ["couponusages", { order: 1 }, true],
+    ["couponusages", { order: 1 }, true, undefined, false, "unique_coupon_usage_order"],
     ["couponusages", { coupon: 1, user: 1, usageSlot: 1 }, true, { releasedAt: null, usageSlot: { $type: "number" } }],
     ["hybridcheckouts", { refundReference: 1 }, true, { refundReference: { $type: "string" } }],
     ["hybridcheckouts", { status: 1, expiresAt: 1 }, false],
@@ -37,8 +38,17 @@ try {
     ["users", { googleSubject: 1 }, true, { googleSubject: { $type: "string" } }],
   ];
   const indexResults = [];
-  for (const [name, key, unique, partial, sparse] of indexSpecs) {
+  for (const [name, key, unique, partial, sparse, requiredName] of indexSpecs) {
     const indexes = collections.has(name) ? await db.collection(name).indexes() : [];
+    if (requiredName) {
+      const [, , options] = readinessIndexes.find(([, , target]) => target.name === requiredName);
+      const target = inspectIndexTarget(indexes, key, options);
+      indexResults.push({ collection: name, fields: Object.keys(key), present: target.action === "present",
+        requiredName, canonicalPresent: target.action === "present" && target.name === requiredName,
+        ...(target.action === "present" ? { actualName: target.name } : {}),
+      });
+      continue;
+    }
     const found = indexes.some((index) => JSON.stringify(index.key) === JSON.stringify(key)
       && Boolean(index.unique) === unique && (!sparse || index.sparse === true)
       && (!partial || JSON.stringify(index.partialFilterExpression) === JSON.stringify(partial)));

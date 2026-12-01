@@ -4,8 +4,8 @@ const stringOnly = (field) => ({ unique: true, partialFilterExpression: { [field
 // part of the runtime linking gate, which checks indexes by name.
 export const readinessIndexes = [
   ["temppayments", { userId: 1, idempotencyKey: 1 }, stringOnly("idempotencyKey")],
-  ["orders", { paymentAuthority: 1 }, { unique: true, sparse: true }],
-  ["couponusages", { order: 1 }, { unique: true }],
+  ["orders", { paymentAuthority: 1 }, { name: "unique_payment_authority", unique: true, sparse: true }],
+  ["couponusages", { order: 1 }, { name: "unique_coupon_usage_order", unique: true }],
   ["hybridcheckouts", { refundReference: 1 }, stringOnly("refundReference")],
   ["hybridcheckouts", { status: 1, expiresAt: 1 }, {}],
   ["hybridcheckouts", { status: 1, nextEffectsAt: 1 }, {}],
@@ -15,8 +15,9 @@ export const readinessIndexes = [
 ];
 
 const indexName = (key, options) => options.name ?? Object.entries(key).flat().join("_");
-const legacyConversions = new Set(["orders.paymentAuthority_1", "couponusages.order_1"]);
+const legacyNames = new Map([["unique_payment_authority", "paymentAuthority_1"], ["unique_coupon_usage_order", "order_1"]]);
 const legacyMetadata = new Set(["v", "key", "name", "unique", "sparse", "prepareUnique", "hidden", "collation"]);
+const maxIndexes = 64;
 const canonical = (value) => {
   if (Array.isArray(value)) return value.map(canonical);
   if (value && typeof value === "object") {
@@ -42,6 +43,34 @@ function isLegacyConversion(index, name, key, options) {
     && compatible(current, { ...options, unique: false });
 }
 
+export function inspectIndexTarget(indexes, key, options, strategy = "in-place") {
+  const name = indexName(key, options);
+  const legacyName = legacyNames.get(name);
+  const sameKey = (index) => JSON.stringify(index.key) === JSON.stringify(key);
+  const matches = indexes.filter((index) => index.name === name || index.name === legacyName || sameKey(index));
+  const legacy = legacyName && matches.find((index) => index.name === legacyName);
+  const required = matches.filter((index) => index !== legacy);
+  if (required.some((index) => !sameKey(index) || !compatible(index, options))) {
+    return { name, action: "blocked", reason: "incompatible_existing_index" };
+  }
+  const legacyOptions = { ...options, name: legacyName };
+  if (legacy && (!sameKey(legacy) || !isLegacyConversion(legacy, legacyName, key, legacyOptions))) {
+    if (sameKey(legacy) && compatible(legacy, legacyOptions) && !required.length) {
+      return strategy === "in-place" ? { name: legacyName, action: "present" }
+        : { name, action: "blocked", reason: "equivalent_legacy_unique_index" };
+    }
+    return { name, action: "blocked", reason: "incompatible_existing_index" };
+  }
+  if (legacy?.prepareUnique && (strategy === "atlas-m0" || required.length)) {
+    return { name, action: "blocked", reason: "legacy_index_prepared_for_conversion" };
+  }
+  if (required.length) return { name: required[0].name, action: "present", ...(legacy ? { alongside: legacyName } : {}) };
+  if (legacy && strategy === "in-place") {
+    return { name: legacyName, action: "convert", prepared: legacy.prepareUnique === true };
+  }
+  return { name, action: "create", ...(legacy ? { alongside: legacyName } : {}) };
+}
+
 async function uniquePreflight(collection, key, options) {
   const fields = Object.keys(key);
   const filter = options.partialFilterExpression ?? (options.sparse ? { [fields[0]]: { $exists: true } } : {});
@@ -56,11 +85,11 @@ async function uniquePreflight(collection, key, options) {
     { $group: { _id: fields.map((field) => ({ $ifNull: [`$${field}`, null] })), rows: { $sum: 1 } } },
     { $match: { rows: { $gt: 1 } } },
     { $count: "groups" },
-  ], aggregateOptions).toArray();
+  ], { ...aggregateOptions, allowDiskUse: false }).toArray();
   return { nonScalar, duplicateGroups: duplicates?.groups ?? 0 };
 }
 
-export async function planIndexes(db) {
+export async function planIndexes(db, strategy = "in-place") {
   const collections = new Map((await db.listCollections().toArray()).map((entry) => [entry.name, entry]));
   const listed = new Map();
   const plan = [];
@@ -74,23 +103,52 @@ export async function planIndexes(db) {
       continue;
     }
     if (!listed.has(collectionName)) listed.set(collectionName, info ? await collection.indexes() : []);
-    const matches = listed.get(collectionName).filter((index) => index.name === name ||
-      JSON.stringify(index.key) === JSON.stringify(key));
-    const legacy = matches.length === 1 && legacyConversions.has(`${collectionName}.${name}`)
-      && isLegacyConversion(matches[0], name, key, options);
-    const conflict = !legacy && matches.some((index) => JSON.stringify(index.key) !== JSON.stringify(key) || !compatible(index, options));
-    if (conflict) {
-      plan.push({ ...entry, action: "blocked", reason: "incompatible_existing_index" });
-    } else if (matches.length && !legacy) {
-      plan.push({ ...entry, name: matches[0].name, action: "present" });
-    } else {
-      const checked = options.unique && info ? await uniquePreflight(collection, key, options) : {};
-      const blocked = checked.nonScalar || checked.duplicateGroups;
-      const conversion = legacy ? { action: "convert", prepared: matches[0].prepareUnique === true } : {};
-      plan.push({ ...entry, ...checked, ...conversion, ...(blocked ? { action: "blocked", reason: "unique_data_conflict" } : {}) });
+    const target = inspectIndexTarget(listed.get(collectionName), key, options, strategy);
+    const needsScan = target.action === "create" || target.action === "convert";
+    const checked = needsScan && options.unique && info ? await uniquePreflight(collection, key, options) : {};
+    const blocked = checked.nonScalar || checked.duplicateGroups;
+    plan.push({ ...entry, ...target, ...checked, ...(blocked ? { action: "blocked", reason: "unique_data_conflict" } : {}) });
+  }
+  if (strategy === "atlas-m0") {
+    for (const [collection, indexes] of listed) {
+      const creates = plan.filter((entry) => entry.collection === collection && entry.action === "create");
+      const existingIndexes = indexes.length;
+      // Creating a missing collection also creates its _id index.
+      const projectedIndexes = Math.max(1, existingIndexes) + creates.length;
+      for (const entry of creates) {
+        Object.assign(entry, { existingIndexes, projectedIndexes, maxIndexes });
+        if (projectedIndexes > maxIndexes) Object.assign(entry, { action: "blocked", reason: "collection_index_limit" });
+      }
     }
   }
   return plan;
+}
+
+export function inspectAtlasAdditiveSupport(hello) {
+  // Wire version 13 was introduced by MongoDB 5.0. This strategy only uses
+  // createIndexes and never performs a catalog conversion or requests FCV.
+  const maxWireVersion = hello.maxWireVersion ?? null;
+  const supported = Boolean(hello.setName && hello.isWritablePrimary && hello.msg !== "isdbgrid" && maxWireVersion >= 13);
+  return { supported, maxWireVersion, ...(supported ? {} : { reason: "additive_requires_mongodb_5_primary" }) };
+}
+
+export async function createReadinessIndex(db, entry, strategy) {
+  const { collection, key, options, name } = entry;
+  const targetCollection = db.collection(collection);
+  const indexes = await targetCollection.indexes().catch((error) => {
+    if (error?.code === 26) return [];
+    throw error;
+  });
+  const target = inspectIndexTarget(indexes, key, options, strategy);
+  if (target.action === "present") return "present";
+  if (target.action !== "create") throw new Error("index_changed_before_build");
+  if (strategy === "atlas-m0" && indexes.length >= maxIndexes) throw new Error("collection_index_limit");
+  if (options.unique) {
+    const { nonScalar, duplicateGroups } = await uniquePreflight(targetCollection, key, options);
+    if (nonScalar || duplicateGroups) throw new Error("unique_data_conflict_before_build");
+  }
+  await targetCollection.createIndex(key, { ...options, name, writeConcern: { w: "majority" } });
+  return "ensured";
 }
 
 export async function inspectConversionSupport(admin, hello) {
@@ -121,7 +179,7 @@ export async function convertLegacyIndexes(db, conversions, approval) {
     for (const { collection, key, name, options } of conversions) {
       const matches = (await db.collection(collection).indexes()).filter((index) =>
         index.name === name || JSON.stringify(index.key) === JSON.stringify(key));
-      if (matches.length !== 1 || !isLegacyConversion(matches[0], name, key, options)) {
+      if (matches.length !== 1 || !isLegacyConversion(matches[0], name, key, { ...options, name })) {
         throw new Error("legacy_index_changed_during_conversion");
       }
       const prepared = matches[0].prepareUnique === true;
