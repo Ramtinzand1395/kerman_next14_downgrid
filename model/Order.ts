@@ -265,6 +265,7 @@ const OrderSchema = new mongoose.Schema(
   },
   {
     timestamps: true,
+    autoIndex: process.env.NODE_ENV === "production" ? false : undefined,
     toJSON: {
       transform(_doc, value) {
         delete value.salePurchasePrices;
