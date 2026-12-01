@@ -19,7 +19,7 @@ A separate local MongoDB 8.0.30 probe reproduced `CannotCreateIndex` (code 67) f
 | Remaining gate | Evidence required before approval |
 | --- | --- |
 | Rollback artifact | Isolated Atlas application smoke passed. Recheck the running SHA and the `current` symlink at the release window. The release script automatically falls back to the prior path. Verify that path points to the validated compatible build before activation. |
-| Full ledger reconciliation | Match opening balances, wallet logs, charge and order ledgers, active holds, and refunds from a consistent read-only snapshot. Keep the four 100,000 toman test charges pending until the merchant rules out successful or still-settleable payments and the owner separately approves reconciliation. |
+| Full ledger reconciliation | The read-only snapshot audit and VPS commands are ready. Capture production aggregate results and review mismatches, missing opening checkpoints, and historical evidence gaps. Keep the four 100,000 toman test charges pending until the merchant rules out successful or still-settleable payments and the owner separately approves reconciliation. [Financial audit and rollback provisioning](production-financial-reconciliation.md) |
 | Loyalty reversal | Approve the scope of cashback and XP reversal, directly dependent referral or mission rewards, and handling of spent rewards and unknown credit sources. |
 | Backup restore | Restore a current archive into an isolated database and compare wallet, order, reservation, and coupon totals. |
 | Cleanup | Verify authenticated loopback scheduling, non-overlap, and safe logs on Ubuntu for payment cleanup and credit expiration. |
