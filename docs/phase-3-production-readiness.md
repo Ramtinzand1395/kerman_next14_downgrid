@@ -4,6 +4,27 @@
 
 **NO-GO for production activation pending approval, an infrastructure and MongoDB readiness check, and supervised merchant acceptance.** Audit base is origin/main at 7a4c7ca. The repository documents Ubuntu, a single PM2 web process under ramtin, Nginx in front of port 3000, and outbound polling of the validated vps-release ref. The live VPS, its Nginx rules, and its MongoDB contents require an approved inspection. The feature branch remains isolated from main and vps-release.
 
+## Atlas rehearsal and rollback readiness
+
+The VPS owner verified the running PM2 application checkout at `7a4c7cad89aff25b3a818cdb0fdc3b416e89ab20` on 2026-12-01. The rollback compatibility commit `abd93c22f3ec5ddab6c7683e6cdc9fd07243dd54` has that exact parent. Its application changes disable automatic production index builds on `Order` and `CouponUsage`. It retains the production payment, wallet, email, and support behavior.
+
+The owner completed the `atlas-m0` migration rehearsal from `ae5f816` on isolated Atlas Free with MongoDB 8.0 and synthetic data. All nine indexes were created and verified, both legacy non-unique indexes were preserved, and a repeated apply completed without new builds. Duplicate payment authorities, coupon usage, verified email keys, and Google subjects were rejected. Email challenge expiration passed. `additiveSupport.supported` was `true` and `maxWireVersion` was `25`. Production was unchanged.
+
+The rollback build passed TypeScript, ESLint, a production Next.js build, and 34 targeted tests. ESLint reported the pre-existing `PaymentForm.tsx` exhaustive-deps warning. Local MongoDB 8.0.30 replica-set tests exercised production model initialization, real coupon checkout, payment verification, replay, and cancellation against both a legacy unique layout and the additive layout. The built app also started on loopback and served login, coupon checkout, and callback replay over HTTP with a synthetic session and a mocked gateway. The owner still needs to run the rollback **application** smoke in the isolated Atlas environment. The completed Atlas migration rehearsal does not need to be repeated.
+
+| Remaining gate | Evidence required before approval |
+| --- | --- |
+| Rollback artifact | Recheck the running SHA and the `current` symlink at the release window. Verify startup logs, coupon checkout, and callbacks for the rollback build on isolated M0. The release script automatically falls back to the prior path, so that path must already be a validated compatible build before activation. |
+| Full ledger reconciliation | Match opening balances, wallet logs, charge and order ledgers, active holds, and refunds from a consistent read-only snapshot. Keep the four 100,000 toman test charges pending until the merchant rules out successful or still-settleable payments and the owner separately approves reconciliation. |
+| Loyalty reversal | Approve the scope of cashback and XP reversal, directly dependent referral or mission rewards, and handling of spent rewards and unknown credit sources. |
+| Backup restore | Restore a current archive into an isolated database and compare wallet, order, reservation, and coupon totals. |
+| Cleanup | Verify authenticated loopback scheduling, non-overlap, and safe logs on Ubuntu for payment cleanup and credit expiration. |
+| Google linking | Verify the authorized origin, verified-email indexes, nonce handling, and optional SMTP sender on staging with mocked delivery. |
+| Credentials and approval | Verify restricted read-only and index-build identities scoped to the intended collections and check Atlas storage headroom. Keep separate approvals for index apply, charge reconciliation, deployment, and acceptance payments. |
+| Merchant acceptance | Complete supervised acceptance through the approved gateway account after separate authorization. Keep hybrid checkout disabled until its own acceptance gate passes. |
+
+[Atlas migration, rollback smoke, and VPS cleanup runbook](payment-readiness-migration.md)
+
 ## Findings
 
 | Severity | Finding and disposition |

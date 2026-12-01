@@ -35,7 +35,7 @@ Application queries and callbacks use field names. The checkout and coupon paths
 
 MongoDB permits 64 indexes per collection, including `_id`. The M0 plan counts the current indexes and projects the total, including an implicit `_id` for a new collection. It blocks builds that would exceed the limit. Atlas Free also limits a cluster to 100 databases, 500 collections, and 0.5 GB including index storage. Check current cluster-wide headroom in Atlas before production apply, particularly if the plan creates collections. The CLI checks per-collection index capacity and builds one index at a time with majority acknowledgment and the server's default commit quorum. Rolling index builds are unavailable on M0. [MongoDB 8.0 index limits](https://www.mongodb.com/docs/v8.0/reference/limits/#indexes) · [Atlas Free limits](https://www.mongodb.com/docs/atlas/reference/free-shared-limitations/) · [Atlas storage reporting](https://www.mongodb.com/docs/atlas/free-tier-commands/)
 
-The test suite exercises the strategy on a local MongoDB 8.0 replica set. Before the first production apply, rehearse on an isolated Atlas M0 environment with synthetic data and separate restricted credentials. Verify the provider accepts the same-key builds, index listing and duplicate scans, scoped creation permissions, majority acknowledgment, the challenge TTL, and repeat execution after interruption. Check the cluster's reported storage before and after the rehearsal. Use the same CLI flags with the isolated database name and an isolated env file. An Atlas-specific error blocks the change pending review. Keep production credentials and data out of the rehearsal.
+The owner completed the isolated M0 migration rehearsal from `ae5f816` using synthetic data. Atlas reported wire version 25 and `additiveSupport.supported: true`. All nine indexes were created and verified, both basic indexes remained, duplicate enforcement passed for payment authority, coupon order, verified email, and Google subject, the challenge TTL expired its fixture, and replay built zero indexes. Preserve this evidence. Production storage headroom and the rollback application smoke remain separate gates. [Production readiness report](phase-3-production-readiness.md)
 
 ## VPS preparation and dry run
 
@@ -154,6 +154,59 @@ db.getSiblingDB("test").runCommand({ collMod: "couponusages",
   index: { name: "order_1", prepareUnique: false }, writeConcern: { w: "majority" } });
 ```
 
+### Isolated Atlas application smoke
+
+Build the rollback commit `abd93c22f3ec5ddab6c7683e6cdc9fd07243dd54` in the rollback worktree. Run the application smoke against synthetic fixtures in the already rehearsed, isolated M0 cluster. Reuse its existing index pairs. Keep the staging URI and a freshly generated staging-only NextAuth secret in a mode-0600 env file. Use a fake merchant ID and remove all real SMS, SMTP, GA4, and notification-provider configuration. Do not start workers. Allow app egress only to the isolated Atlas hosts and required DNS. Bind the app to loopback. Use a dedicated test runtime and do not load production env files.
+
+```bash
+test "$(git rev-parse HEAD)" = abd93c22f3ec5ddab6c7683e6cdc9fd07243dd54
+npm ci --ignore-scripts
+npx tsc --noEmit
+npm run lint
+ROLLBACK_INDEX_LOCAL_TESTS=true MONGOMS_VERSION=8.0.30 node --test \
+  payment-index-rollback-compat.test.mjs checkout-order-flow.test.mjs \
+  coupon-management.test.mjs shipping-policy.test.mjs
+
+private="$HOME/.config/kermanatari"
+env -u MONGODB_URI -u NODE_OPTIONS \
+  node --env-file="$private/rollback-smoke.env" \
+  --require "$private/rollback-mock-providers.cjs" \
+  ./node_modules/next/dist/bin/next build
+env -u MONGODB_URI -u NODE_OPTIONS \
+  node --env-file="$private/rollback-smoke.env" \
+  --require "$private/rollback-mock-providers.cjs" \
+  ./node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3100
+```
+
+In the private env file set `SITE_URL` and `NEXTAUTH_URL` to `http://127.0.0.1:3100`. Use a private test preload that intercepts both Zarinpal endpoints and fails closed on other external requests. Example for the documented synthetic purchase amount:
+
+```javascript
+const originalFetch = globalThis.fetch;
+const loopback = "http://127.0.0.1:3100";
+const gateway = "https://payment.zarinpal.com";
+const authorities = ["A" + "1".repeat(35), "A" + "2".repeat(35)];
+let nextAuthority = 0;
+globalThis.fetch = async (input, init) => {
+  const url = new URL(input instanceof Request ? input.url : input);
+  if (url.origin === loopback) return originalFetch(input, init);
+  if (url.origin !== gateway || init?.method !== "POST") throw new Error("External fetch blocked");
+  const payload = JSON.parse(init.body);
+  if (payload.amount !== 1_800_000) throw new Error("Unexpected synthetic checkout amount");
+  if (url.pathname === "/pg/v4/payment/request.json" && nextAuthority < authorities.length) {
+    return Response.json({ data: { code: 100, authority: authorities[nextAuthority++] } });
+  }
+  if (url.pathname === "/pg/v4/payment/verify.json" && payload.authority === authorities[0]) {
+    return Response.json({ data: { code: 100, ref_id: 55555 } });
+  }
+  throw new Error("Unexpected gateway request");
+};
+```
+
+1. Seed a synthetic buyer, a published digital product priced at 200,000 toman with stock 5, and a public fixed coupon for 20,000 toman with capacity for two uses. Use fresh fixtures without those synthetic authorities from prior smoke runs. Sign a short-lived NextAuth session using only the staging secret and the synthetic buyer's `id`, `mobile`, `username`, and `role`. Use the session cookie privately. This avoids sending an OTP.
+2. Verify startup and `GET /auth/login` returns 200. With the synthetic session, post the product and coupon to `/api/payment-zarinpal/request`. Call `/api/payment-zarinpal/verify?Authority=<synthetic-authority>&Status=OK` locally and repeat it. Both calls should redirect to the same payment success URL, with one paid order, one coupon usage, and one stock decrement. Use a second checkout to exercise the `NOK` callback. It should leave those totals unchanged. Never follow the gateway StartPay URL.
+3. Use a read-only account to compare both legacy and named unique indexes before and after. Confirm one coupon increment and no unexpected outbound calls. Check logs for automatic index errors. The verified base has an existing `TempPayment` schema index combining `sparse` with a partial filter. MongoDB rejects that declaration when its model initialization is explicitly awaited. The tested checkout and callbacks do not await it and passed with the correct partial index provisioned in the additive layout. Keep this baseline issue separate from the two-model patch. Treat any staging startup or checkout failure as a release blocker.
+4. Stop the loopback app and retain only sanitized test evidence and the rollback commit SHA. Recheck the deployed PM2 SHA at the production release window. Do not activate a candidate whose automatic fallback would start the pre-guard build against the additive indexes.
+
 ## Post-deployment maintenance checklist
 
 - [ ] Archive approved audit evidence in the private change record. Revoke the temporary DB identities, remove the private credential and manifest files through the owner's secrets process, and remove the detached audit worktree with `git worktree remove "$HOME/projects/kermanatari-payment-audit"` from the repository after confirming it contains no unarchived work.
@@ -161,4 +214,5 @@ db.getSiblingDB("test").runCommand({ collMod: "couponusages",
 - [ ] Review old release directories and associated predeploy backups. Retain the active version and all required rollback versions, including any release needed to handle outstanding payment callbacks.
 - [ ] Review npm cache usage and oversized application, PM2, and scheduler logs. Apply the existing cache and log-retention policy after checking for ongoing investigations.
 - [ ] Review Ubuntu security updates in a separate maintenance window, including reboot requirements.
+- [ ] After retaining acceptance evidence, retire the isolated Atlas staging cluster through the approved staging cleanup process and revoke its temporary database users and allow-list entries.
 - [ ] Re-enable automatic deployment only after production acceptance, with an approved rollback version and policy for outstanding callbacks.
