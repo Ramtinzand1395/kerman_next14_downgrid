@@ -35,7 +35,7 @@ Application queries and callbacks use field names. The checkout and coupon paths
 
 MongoDB permits 64 indexes per collection, including `_id`. The M0 plan counts the current indexes and projects the total, including an implicit `_id` for a new collection. It blocks builds that would exceed the limit. Atlas Free also limits a cluster to 100 databases, 500 collections, and 0.5 GB including index storage. Check current cluster-wide headroom in Atlas before production apply, particularly if the plan creates collections. The CLI checks per-collection index capacity and builds one index at a time with majority acknowledgment and the server's default commit quorum. Rolling index builds are unavailable on M0. [MongoDB 8.0 index limits](https://www.mongodb.com/docs/v8.0/reference/limits/#indexes) · [Atlas Free limits](https://www.mongodb.com/docs/atlas/reference/free-shared-limitations/) · [Atlas storage reporting](https://www.mongodb.com/docs/atlas/free-tier-commands/)
 
-The owner completed the isolated M0 migration rehearsal from `ae5f816` using synthetic data. Atlas reported wire version 25 and `additiveSupport.supported: true`. All nine indexes were created and verified, both basic indexes remained, duplicate enforcement passed for payment authority, coupon order, verified email, and Google subject, the challenge TTL expired its fixture, and replay built zero indexes. Preserve this evidence. Production storage headroom and the rollback application smoke remain separate gates. [Production readiness report](phase-3-production-readiness.md)
+The owner completed the isolated M0 migration rehearsal from `ae5f816` using synthetic data. Atlas reported wire version 25 and `additiveSupport.supported: true`. All nine indexes were created and verified, both basic indexes remained, duplicate enforcement passed for payment authority, coupon order, verified email, and Google subject, the challenge TTL expired its fixture, and replay built zero indexes. The rollback application smoke later passed against the already rehearsed cluster. Preserve both sets of evidence. Production storage headroom and verification of the deployed fallback path remain separate gates. [Production readiness report](phase-3-production-readiness.md)
 
 ## VPS preparation and dry run
 
@@ -156,7 +156,34 @@ db.getSiblingDB("test").runCommand({ collMod: "couponusages",
 
 ### Isolated Atlas application smoke
 
+The 2026-12-01 loopback smoke passed at rollback SHA `abd93c22f3ec5ddab6c7683e6cdc9fd07243dd54`. Login returned HTTP 200, checkout and callback replay settled one synthetic order, cancellation left settlement counts unchanged, and the index definitions matched before and after. The test intercepted the known invalid `TempPayment` index attempt and preserved the provisioned partial unique index.
+
 Build the rollback commit `abd93c22f3ec5ddab6c7683e6cdc9fd07243dd54` in the rollback worktree. Run the application smoke against synthetic fixtures in the already rehearsed, isolated M0 cluster. Reuse its existing index pairs. Keep the staging URI and a freshly generated staging-only NextAuth secret in a mode-0600 env file. Use a fake merchant ID and remove all real SMS, SMTP, GA4, and notification-provider configuration. Do not start workers. Allow app egress only to the isolated Atlas hosts and required DNS. Bind the app to loopback. Use a dedicated test runtime and do not load production env files.
+
+Use the isolated `KermanAtari-Staging` project, `KermanAtari-Test` cluster, and `staging` database. Verify the owner-supplied SRV URI locally before opening a database connection. The check below prints only the verification result. It rejects alternate hosts, database paths, and options that can change routing or TLS validation. If the protected file is absent, obtain it through the owner's secure credential channel. Keep the completed migration rehearsal as evidence.
+
+```bash
+private="$HOME/.config/kermanatari"
+test -r "$private/rollback-smoke.env"
+env -u MONGODB_URI -u NODE_OPTIONS \
+  node --env-file="$private/rollback-smoke.env" --input-type=module - <<'NODE'
+try {
+  const uri = new URL(process.env.MONGODB_URI);
+  const validOptions = [...uri.searchParams].every(([key, value]) =>
+    (key === "appName" && value.length <= 100) ||
+    (key === "authSource" && value === "admin") ||
+    (key === "retryWrites" && ["true", "false"].includes(value)) ||
+    (key === "w" && value === "majority"));
+  if (uri.protocol !== "mongodb+srv:" || uri.hostname !== "kermanatari-test.e8erozf.mongodb.net" ||
+      uri.pathname !== "/staging" || uri.port || uri.hash ||
+      !uri.username || !uri.password || !validOptions) throw new Error();
+  console.log("Isolated Atlas hostname and database verified");
+} catch {
+  console.error("Missing credentials or staging URI failed verification");
+  process.exitCode = 1;
+}
+NODE
+```
 
 ```bash
 test "$(git rev-parse HEAD)" = abd93c22f3ec5ddab6c7683e6cdc9fd07243dd54
