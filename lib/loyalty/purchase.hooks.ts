@@ -13,6 +13,7 @@ import { grantCashback } from "./cashback.service";
 import { trackEvent } from "./mission.service";
 import { checkAchievements } from "./achievement.service";
 import { rewardReferralOnFirstPurchase } from "./referral.service";
+import { authorizeOrderAward } from "./order-award-fence";
 
 export interface PurchaseHookInput {
   userId?: string;
@@ -39,7 +40,7 @@ export async function onSuccessfulPurchase(input: PurchaseHookInput): Promise<vo
 
   const userId = sourceOrder.user.toString();
   const orderAmount = Number(sourceOrder.finalPrice);
-  if (!Number.isFinite(orderAmount) || orderAmount < 0) {
+  if (!Number.isSafeInteger(orderAmount) || orderAmount < 0) {
     throw new Error("مبلغ قطعی سفارش نامعتبر است");
   }
   if (input.userId && input.userId !== userId) {
@@ -107,7 +108,9 @@ export async function onSuccessfulPurchase(input: PurchaseHookInput): Promise<vo
 
     // شمارنده و شناسه اولین سفارش در یک write اتمیک ثبت می شوند. وجود
     // loyaltyProcessedOrders باعث می شود retry و اجرای هم زمان دوباره inc نکنند.
-    const updatedUser = await User.findOneAndUpdate(
+    const qualifying = await mongoose.connection.transaction(async (session) => {
+      if (!await authorizeOrderAward(orderId, session, userId)) return null;
+      const updatedUser = await User.findOneAndUpdate(
       { _id: userId, loyaltyProcessedOrders: { $ne: orderObjectId } },
       [
         {
@@ -134,13 +137,15 @@ export async function onSuccessfulPurchase(input: PurchaseHookInput): Promise<vo
           },
         },
       ],
-      { returnDocument: "after", updatePipeline: true },
-    ).lean();
-    const user =
-      updatedUser ??
-      (await User.findById(userId)
+      { returnDocument: "after", updatePipeline: true, session },
+      ).lean();
+      if (updatedUser) await Order.updateOne({ _id: orderId }, { $set: { loyaltyQualifyingAmount: orderAmount } }, { session });
+      return { user: updatedUser ?? await User.findById(userId)
         .select("firstSuccessfulOrder successfulOrders totalPurchase")
-        .lean());
+        .session(session).lean() };
+    });
+    if (!qualifying) return;
+    const { user } = qualifying;
     if (!user) throw new Error("کاربر سفارش یافت نشد");
 
     const isFirstPurchase =
@@ -218,6 +223,7 @@ export async function onSuccessfulPurchase(input: PurchaseHookInput): Promise<vo
         value: 1,
         orderAmount,
         idempotencyKey: `order:${orderId}:purchase_count`,
+        qualifyingOrderId: orderId,
       });
       await trackEvent({
         userId,
@@ -225,6 +231,7 @@ export async function onSuccessfulPurchase(input: PurchaseHookInput): Promise<vo
         value: orderAmount,
         orderAmount,
         idempotencyKey: `order:${orderId}:purchase_amount`,
+        qualifyingOrderId: orderId,
       });
     });
 

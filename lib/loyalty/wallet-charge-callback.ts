@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import TempPayment from "@/model/TempPayment";
 import Wallet from "@/model/Loyalty Club/Wallet";
+import WalletLog from "@/model/Loyalty Club/WalletLog";
 import WalletTransaction from "@/model/Loyalty Club/WalletTransaction";
 import { notifyUser } from "@/lib/notifications/service";
 import { profileRoute } from "@/lib/profileRoutes";
@@ -61,6 +62,11 @@ export async function verifyWalletCharge(authority: string, status: string) {
     await WalletTransaction.updateOne(
       { _id: transaction._id }, { $set: { balanceAfter: wallet.balance } }, { session },
     );
+    await WalletLog.create([{
+      wallet: wallet._id, user: payment.userId, action: "credit_charge", success: true,
+      amount: transaction.amount, balanceBefore: wallet.balance - transaction.amount,
+      balanceAfter: wallet.balance, walletVersion: wallet.version, transaction: transaction._id,
+    }], { session });
     await TempPayment.updateOne({ ...reference, _id: payment._id }, {
       $set: { status: "completed", failedAt: null, expiresAt: null },
     }, { session });

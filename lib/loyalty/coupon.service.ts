@@ -224,7 +224,19 @@ export async function reserveCheckoutCoupon(
 }
 
 /** آزادسازی کوپن هنگام لغو سفارش */
-export async function releaseCoupon(orderId: string, session?: mongoose.ClientSession): Promise<void> {
+export async function releaseCoupon(orderId: string, session?: mongoose.ClientSession, validAt?: Date): Promise<void> {
+  if (validAt) {
+    const active = await CouponUsage.findOne({ order: orderId, releasedAt: null }).session(session ?? null);
+    if (!active) return;
+    const coupon = await Coupon.findOne({
+      _id: active.coupon, isActive: true,
+      $and: [
+        { $or: [{ startsAt: null }, { startsAt: { $lte: validAt } }] },
+        { $or: [{ expiresAt: null }, { expiresAt: { $gte: validAt } }] },
+      ],
+    }).session(session ?? null);
+    if (!coupon) return;
+  }
   const usage = await CouponUsage.findOneAndUpdate(
     { order: orderId, releasedAt: null },
     { $set: { releasedAt: new Date() } },

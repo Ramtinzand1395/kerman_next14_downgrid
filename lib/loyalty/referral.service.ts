@@ -11,6 +11,7 @@ import { notifyUser } from "@/lib/notifications/service";
 import { credit } from "./wallet.service";
 import { grantXp, getSettings } from "./experience.service";
 import { randomUUID } from "node:crypto";
+import { authorizeOrderAward } from "./order-award-fence";
 import {
   isRewardOrderEligible,
   normalizeReferralCode,
@@ -145,19 +146,24 @@ export async function rewardReferralOnFirstPurchase(
   orderAmount: number,
 ): Promise<{ rewarded: boolean; retryable?: boolean }> {
   let referral = await Referral.findOne({ referee: refereeId });
-  if (!referral) return { rewarded: false };
+  if (!referral || referral.reversedAt) return { rewarded: false };
   if (referral.status === "rewarded") return { rewarded: true };
 
   if (!referral.firstOrder) {
-    const claimedFirstOrder = await Referral.findOneAndUpdate(
+    const referralId = referral._id;
+    const claimedFirstOrder = await mongoose.connection.transaction(async (session) => {
+      if (!await authorizeOrderAward(orderId, session, refereeId)) return null;
+      return Referral.findOneAndUpdate(
       {
-        _id: referral._id,
+        _id: referralId,
         firstOrder: { $exists: false },
         status: { $in: ["registered", "first_purchase"] },
+        reversedAt: null,
       },
       { $set: { firstOrder: orderId, status: "first_purchase" } },
-      { returnDocument: "after" },
-    );
+      { returnDocument: "after", session },
+      );
+    });
     referral = claimedFirstOrder ?? (await Referral.findById(referral._id));
     if (!referral) return { rewarded: false };
   }
@@ -181,6 +187,7 @@ export async function rewardReferralOnFirstPurchase(
       _id: referral._id,
       firstOrder: orderId,
       status: { $ne: "rewarded" },
+      reversedAt: null,
       $or: [
         { processingExpiresAt: { $exists: false } },
         { processingExpiresAt: null },
@@ -211,12 +218,14 @@ export async function rewardReferralOnFirstPurchase(
           type: "referral_reward",
           idempotencyKey: rewardKeys.referrer,
           ref: { kind: "Referral", item: locked._id },
+          qualifyingOrderId: orderId,
           description: "پاداش معرفی دوستان",
           notify: {
             title: "پاداش معرفی دوستان",
             message: `مبلغ ${locked.referrerReward.toLocaleString("fa-IR")} تومان بابت خرید اول دوست دعوت‌شده‌تان به کیف پول‌تان اضافه شد.`,
           },
         });
+        if (result.skipped) return { rewarded: false };
         if (!result.ok) throw new Error(`REFERRER_CREDIT_FAILED:${result.error ?? "unknown"}`);
       }
       await Referral.updateOne(
@@ -233,12 +242,14 @@ export async function rewardReferralOnFirstPurchase(
           type: "gift",
           idempotencyKey: rewardKeys.referee,
           ref: { kind: "Referral", item: locked._id },
+          qualifyingOrderId: orderId,
           description: "هدیه ثبت‌نام با کد دعوت",
           notify: {
             title: "هدیه خوش‌آمد",
             message: `مبلغ ${locked.refereeReward.toLocaleString("fa-IR")} تومان هدیه کد دعوت به کیف پول شما اضافه شد.`,
           },
         });
+        if (result.skipped) return { rewarded: false };
         if (!result.ok) throw new Error(`REFEREE_CREDIT_FAILED:${result.error ?? "unknown"}`);
       }
       await Referral.updateOne(
@@ -255,8 +266,10 @@ export async function rewardReferralOnFirstPurchase(
           reason: "referral",
           idempotencyKey: rewardKeys.xp,
           ref: { kind: "Referral", item: locked._id.toString() },
+          qualifyingOrderId: orderId,
           description: "دعوت موفق دوستان",
         });
+        if (result.skipped) return { rewarded: false };
         if (!result.ok) throw new Error(`REFERRAL_XP_FAILED:${result.error ?? "unknown"}`);
       }
       await Referral.updateOne(
@@ -321,6 +334,7 @@ export async function getReferralStats(userId: string) {
   const code = await ensureReferralCode(userId);
   const completedReward = {
     status: "rewarded",
+    reversedAt: null,
     referrerRewardedAt: { $type: "date" },
     refereeRewardedAt: { $type: "date" },
     xpRewardedAt: { $type: "date" },

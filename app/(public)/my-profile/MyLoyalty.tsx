@@ -70,6 +70,8 @@ interface MissionItem {
   progress: number;
   completed: boolean;
   rewardClaimed: boolean;
+  rewardReversed: boolean;
+  rewardUnderReview: boolean;
 }
 
 interface AchievementItem {
@@ -399,7 +401,11 @@ export default function MyLoyalty() {
                     </span>
                   </div>
 
-                  {m.completed && (
+                  {m.rewardUnderReview && <p className="mt-3 text-xs text-amber-800">پاداش ماموریت در حال بررسی است.</p>}
+                  {!m.rewardUnderReview && m.rewardReversed && (
+                    <p className="mt-3 text-xs text-slate-600">پاداش ماموریت پس از لغو سفارش برگشت داده شد.</p>
+                  )}
+                  {!m.rewardUnderReview && !m.rewardReversed && m.completed && (
                     <button
                       type="button"
                       disabled={m.rewardClaimed || claiming === m._id}

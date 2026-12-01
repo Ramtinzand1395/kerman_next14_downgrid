@@ -18,6 +18,7 @@ export const WALLET_TX_TYPES = [
   "mission_reward", // پاداش ماموریت
   "expire", // انقضای اعتبار
   "admin_adjust", // تعدیل دستی توسط مدیر
+  "reward_reversal",
 ] as const;
 export type WalletTxType = (typeof WALLET_TX_TYPES)[number];
 
@@ -45,6 +46,7 @@ export const XP_REASONS = [
   "mission", // تکمیل ماموریت
   "spin", // گردونه شانس
   "admin_grant", // اعطای دستی مدیر
+  "reward_reversal",
 ] as const;
 export type XpReason = (typeof XP_REASONS)[number];
 

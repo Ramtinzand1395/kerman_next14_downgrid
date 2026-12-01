@@ -1,6 +1,8 @@
 "use client";
 
 import HybridRefundReview from "./HybridRefundReview";
+import LoyaltyReversalReview from "./LoyaltyReversalReview";
+import { toast } from "react-toastify";
 import PaymentBreakdown from "@/app/components/PaymentBreakdown";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -156,6 +158,7 @@ export default function Orders() {
   const [page, setPage] = useState(1);
   const [statusFilter, setStatusFilter] = useState<"all" | OrderStatus>("all");
   const [search, setSearch] = useState("");
+  const [loyaltyRefresh, setLoyaltyRefresh] = useState(0);
 
   useEffect(() => {
     fetch(`/api/admin/order?page=${page}`)
@@ -164,11 +167,16 @@ export default function Orders() {
   }, [page]);
 
   const updateStatus = async (orderId: string, status: OrderStatus) => {
-    await fetch("/api/admin/order", {
+    const response = await fetch("/api/admin/order", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ orderId, status }),
     });
+    if (!response.ok) {
+      toast.error("تغییر وضعیت سفارش انجام نشد.");
+      return;
+    }
+    if (status === "cancelled") setLoyaltyRefresh((value) => value + 1);
 
     setData((prev) => {
       if (!prev) return prev;
@@ -263,6 +271,7 @@ export default function Orders() {
 
   return (
     <section className="p-4 md:p-6 space-y-5 bg-gradient-to-b from-white to-slate-50 min-h-screen">
+      <LoyaltyReversalReview refresh={loyaltyRefresh} />
       <div className="rounded-3xl border bg-white/80 backdrop-blur-sm p-4 md:p-6 shadow-sm">
         <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
           <div>

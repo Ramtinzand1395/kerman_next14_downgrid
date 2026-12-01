@@ -142,7 +142,9 @@ export async function PUT(req: NextRequest) {
     shipped: { title: "سفارش ارسال شد", message: "سفارش شما تحویل واحد ارسال شد.", type: "ORDER_SHIPPED" },
     delivered: { title: "سفارش تکمیل شد", message: "سفارش شما با موفقیت تکمیل شد.", type: "ORDER_COMPLETED" },
     cancelled: { title: "سفارش لغو شد", message: settledRefund
-      ? "سفارش شما لغو شد. مبلغ بازگشتی به کیف پول: " + Number(settledRefund.walletRefundedAmount).toLocaleString("fa-IR") + " تومان."
+      ? settledRefund.loyaltyReversal?.items?.some((item: { kind: string }) => item.kind === "refund_source")
+        ? "سفارش شما لغو شد. منبع پرداخت برای بازگشت وجه در حال بررسی است."
+        : "سفارش شما لغو شد. مبلغ بازگشتی به کیف پول: " + Number(settledRefund.walletRefundedAmount).toLocaleString("fa-IR") + " تومان."
       : "سفارش شما لغو شد. در صورت پرداخت، مبلغ به کیف پول بازمی‌گردد.", type: "ORDER_CANCELLED", priority: "high" },
   };
   const notification = status ? statusInfo[status] : undefined;

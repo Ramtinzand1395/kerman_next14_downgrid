@@ -184,6 +184,23 @@ const OrderSchema = new mongoose.Schema(
     walletRefundedAt: Date,
     cashbackAuthorizedAt: Date,
     cashbackRecoveredAmount: { type: Number, min: 0 },
+    loyaltyAwardVersion: Number,
+    loyaltyQualifyingAmount: Number,
+    loyaltyReversal: { type: new mongoose.Schema({
+      reversedAt: Date,
+      reviewPending: Boolean,
+      reviewedAt: Date,
+      reviewedBy: mongoose.Schema.Types.ObjectId,
+      items: [{
+        _id: false,
+        kind: String,
+        reason: String,
+        unit: String,
+        awarded: Number,
+        recovered: Number,
+        source: mongoose.Schema.Types.ObjectId,
+      }],
+    }, { _id: false }), select: false },
     walletReservationId: { type: mongoose.Schema.Types.ObjectId, ref: "HybridCheckout" },
     paymentAuthority: {
       type: String,

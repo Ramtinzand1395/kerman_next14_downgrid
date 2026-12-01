@@ -6,6 +6,8 @@ import { XP_REASONS, XpReason } from "@/types/loyalty";
 interface IExperienceHistory extends Document {
   user: mongoose.Types.ObjectId;
   amount: number; // مثبت = اعطا، منفی = کسر (توسط مدیر)
+  multiplier?: number;
+  reversalOf?: mongoose.Types.ObjectId;
   reason: XpReason;
   idempotencyKey: string;
   ref?: {
@@ -21,6 +23,8 @@ const ExperienceHistorySchema = new Schema<IExperienceHistory>(
   {
     user: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
     amount: { type: Number, required: true },
+    multiplier: Number,
+    reversalOf: mongoose.Schema.Types.ObjectId,
     reason: { type: String, enum: XP_REASONS, required: true, index: true },
     idempotencyKey: { type: String, required: true, unique: true },
     ref: {

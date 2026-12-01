@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import { MongoClient } from "mongodb";
 
 const credits = new Set(["charge", "refund", "cashback", "gift", "referral_reward", "spin_reward", "mission_reward"]);
-const debits = new Set(["payment", "expire"]);
+const debits = new Set(["payment", "expire", "reward_reversal"]);
 const live = new Set(["reserved", "awaiting_gateway"]);
 const money = (value) => Number.isSafeInteger(value) && value >= 0;
 const date = (value) => value instanceof Date && Number.isFinite(value.getTime());
@@ -284,7 +284,8 @@ function auditOrders(orders, transactions, attempts, payments) {
     if (order.status !== "cancelled") continue;
     add(report.cancelledPaid, order.finalPrice);
     const refunds = links.filter((row) => row.type === "refund");
-    if (!money(order.walletRefundedAmount) || !date(order.walletRefundedAt)) {
+    if (!money(order.walletRefundedAmount) || !date(order.walletRefundedAt)
+      || (Array.isArray(order.loyaltyReversal?.items) && order.loyaltyReversal.items.some((item) => item?.kind === "refund_source"))) {
       add(report.cancelledRefundUnverified, order.finalPrice);
       continue;
     }
@@ -307,8 +308,10 @@ function auditOrders(orders, transactions, attempts, payments) {
     const expired = sum((buckets ?? []).filter((bucket) => bucket.expiresAt <= order.walletRefundedAt), "amount");
     const recoverable = BigInt(order.finalPrice) - expired;
     const award = BigInt(awards[0]?.amount ?? 0);
-    const offset = recoverable < award ? recoverable : award;
-    if (recoverable < 0n || offset !== BigInt(order.cashbackRecoveredAmount)
+    const maxOffset = recoverable < award ? recoverable : award;
+    const offset = BigInt(order.cashbackRecoveredAmount);
+    if (recoverable < 0n || offset > maxOffset
+      || (!date(order.loyaltyReversal?.reversedAt) && offset !== maxOffset)
       || recoverable - offset !== BigInt(order.walletRefundedAmount)) {
       add(report.refundAllocationMismatch, order.walletRefundedAmount);
     }
@@ -475,7 +478,8 @@ const projections = {
   walletlogs: { wallet: 1, user: 1, action: 1, success: 1, amount: 1, balanceBefore: 1, balanceAfter: 1, transaction: 1, createdAt: 1 },
   orders: { user: 1, status: 1, paymentStatus: 1, paymentGateway: 1, totalPrice: 1, couponDiscount: 1, shippingCost: 1,
     finalPrice: 1, walletPaidAmount: 1, gatewayPaidAmount: 1,
-    walletReservationId: 1, paymentAuthority: 1, clientRequestKey: 1, walletRefundedAmount: 1, walletRefundedAt: 1, cashbackRecoveredAmount: 1 },
+    walletReservationId: 1, paymentAuthority: 1, clientRequestKey: 1, walletRefundedAmount: 1, walletRefundedAt: 1, cashbackRecoveredAmount: 1,
+    "loyaltyReversal.reversedAt": 1, "loyaltyReversal.items.kind": 1 },
   hybridcheckouts: { user: 1, wallet: 1, status: 1, walletAmount: 1, gatewayAmount: 1, credits: 1,
     expiresAt: 1, gatewayVerifiedAt: 1, authority: 1, refundReference: 1 },
   temppayments: { userId: 1, status: 1, purpose: 1, idempotencyKey: 1, authority: 1, walletTransaction: 1,

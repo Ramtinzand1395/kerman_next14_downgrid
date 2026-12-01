@@ -24,6 +24,7 @@ interface IReferral extends Document {
   processingStartedAt?: Date;
   processingExpiresAt?: Date;
   rewardedAt?: Date;
+  reversedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -55,6 +56,7 @@ const ReferralSchema = new Schema<IReferral>(
     processingStartedAt: Date,
     processingExpiresAt: Date,
     rewardedAt: Date,
+    reversedAt: Date,
   },
   { timestamps: true },
 );

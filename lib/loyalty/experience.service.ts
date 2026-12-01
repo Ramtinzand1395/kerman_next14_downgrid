@@ -13,6 +13,7 @@ import { notifyUser } from "@/lib/notifications/service";
 import User from "@/model/User";
 import { LevelCode, LEVEL_FA, VipTier, VIP_TIER_FA, XpReason } from "@/types/loyalty";
 import LoyaltySettings from "@/model/Loyalty Club/LoyaltySettings";
+import { authorizeOrderAward, type DeferredLoyaltyEffects } from "./order-award-fence";
 
 // ---------- تنظیمات ----------
 
@@ -64,7 +65,7 @@ export function invalidateLevelsCache() {
 }
 
 /** سطح متناظر با یک مقدار XP */
-function levelForXp(
+export function levelForXp(
   xp: number,
   levels: { code: LevelCode; minXp: number }[],
 ): LevelCode {
@@ -74,7 +75,7 @@ function levelForXp(
 }
 
 /** VIP متناظر با مجموع خرید — null یعنی هنوز VIP نیست */
-function vipForPurchase(
+export function vipForPurchase(
   totalPurchase: number,
   tiers: { code: VipTier; minTotalPurchase: number }[],
 ): VipTier | null {
@@ -94,6 +95,9 @@ export interface GrantXpInput {
   description?: string;
   /** ضریب VIP روی مبلغ اعمال شود؟ (پیش‌فرش true برای اعطای مثبت) */
   applyVipMultiplier?: boolean;
+  qualifyingOrderId?: string;
+  session?: mongoose.ClientSession;
+  afterCommit?: DeferredLoyaltyEffects;
 }
 
 export async function grantXp(input: GrantXpInput): Promise<{
@@ -103,24 +107,28 @@ export async function grantXp(input: GrantXpInput): Promise<{
   level?: LevelCode;
   levelChanged?: boolean;
   error?: string;
+  skipped?: boolean;
 }> {
   const { userId, amount, reason, idempotencyKey } = input;
+  const orderId = input.qualifyingOrderId ?? (input.ref?.kind === "Order" ? input.ref.item : undefined);
   if (!Number.isFinite(amount) || amount === 0) return { ok: false, error: "مقدار نامعتبر" };
 
   // Idempotency
-  const existing = await ExperienceHistory.findOne({ idempotencyKey }).lean();
+  const existing = await ExperienceHistory.findOne({ idempotencyKey }).session(input.session ?? null).lean();
   if (existing) return { ok: true, duplicate: true };
 
   let finalAmount = Math.round(amount);
+  let multiplier = 1;
 
   // ضریب VIP فقط برای اعطای مثبت
   if (finalAmount > 0 && input.applyVipMultiplier !== false) {
-    const user = await User.findById(userId).select("vipTier").lean();
+    const user = await User.findById(userId).select("vipTier").session(input.session ?? null).lean();
     if (user?.vipTier) {
       const { vip } = await getLevels();
       const tier = vip.find((v) => v.code === user.vipTier);
       const mult = (tier?.benefits?.xpMultiplier as number) ?? 1;
       finalAmount = Math.round(finalAmount * mult);
+      multiplier = mult;
     }
   }
 
@@ -131,8 +139,18 @@ export async function grantXp(input: GrantXpInput): Promise<{
   let newLevel: LevelCode = "rookie";
   let totalXp = 0;
   let oldLevel: LevelCode = "rookie";
+  let skipped = false;
+  let attributionMissing = false;
 
   const applyXp = async (session?: mongoose.ClientSession) => {
+      if (orderId && (!session || !await authorizeOrderAward(orderId, session, input.ref?.kind === "Order" ? userId : undefined))) {
+        skipped = true;
+        return;
+      }
+      if (orderId && await Experience.exists({ user: userId, appliedXpKeys: idempotencyKey }).session(session ?? null)) {
+        attributionMissing = true;
+        return;
+      }
       const exp = await Experience.findOneAndUpdate(
         session
           ? { user: userId }
@@ -182,6 +200,7 @@ export async function grantXp(input: GrantXpInput): Promise<{
           {
             user: userId,
             amount: finalAmount,
+            multiplier,
             reason,
             idempotencyKey,
             ref: input.ref
@@ -197,7 +216,9 @@ export async function grantXp(input: GrantXpInput): Promise<{
   };
 
   try {
-    if (topologyType === "Single") {
+    if (input.session) {
+      await applyXp(input.session);
+    } else if (topologyType === "Single") {
       // MongoDB standalone transaction ندارد؛ عملیات را بدون session اجرا می‌کنیم.
       await applyXp();
     } else {
@@ -209,12 +230,13 @@ export async function grantXp(input: GrantXpInput): Promise<{
       }
     }
   } catch (err) {
+    if (input.session) throw err;
     if ((err as { code?: number })?.code === 11000) {
       const applied = await Experience.findOne({
         user: userId,
         appliedXpKeys: idempotencyKey,
       }).lean();
-      if (applied) {
+      if (applied && !orderId) {
         const history = await ExperienceHistory.findOne({ idempotencyKey })
           .select("_id")
           .lean();
@@ -223,6 +245,7 @@ export async function grantXp(input: GrantXpInput): Promise<{
             await ExperienceHistory.create({
               user: userId,
               amount: finalAmount,
+              multiplier,
               reason,
               idempotencyKey,
               ref: input.ref
@@ -242,9 +265,15 @@ export async function grantXp(input: GrantXpInput): Promise<{
     throw err;
   }
 
+  if (skipped) return { ok: true, skipped: true };
+  if (attributionMissing) return { ok: false, error: "سابقه اعطای امتیاز نیاز به بررسی دارد." };
+  const send = async (effect: () => Promise<unknown>) => {
+    if (input.session) input.afterCommit?.push(effect);
+    else await effect();
+  };
   // اعلان‌ها بیرون از تراکنش
   if (finalAmount > 0) {
-    await notifyUser({
+    await send(() => notifyUser({
       userId,
       title: "دریافت امتیاز",
       message: `${finalAmount.toLocaleString("fa-IR")} امتیاز (XP) دریافت کردید.${input.description ? ` ${input.description}` : ""}`,
@@ -252,10 +281,10 @@ export async function grantXp(input: GrantXpInput): Promise<{
       category: "loyalty",
       link: "/my-profile?step=9",
       eventKey: `XP_GAIN:${input.idempotencyKey}`,
-    }).catch(() => {});
+    }).catch(() => {}));
   }
   if (levelChanged) {
-    await notifyUser({
+    await send(() => notifyUser({
       userId,
       title: "ارتقای سطح",
       message: `تبریک! سطح شما به «${LEVEL_FA[newLevel]}» ارتقا یافت.`,
@@ -263,7 +292,7 @@ export async function grantXp(input: GrantXpInput): Promise<{
       category: "loyalty",
       link: "/my-profile?step=9",
       eventKey: `LEVEL_UP:${userId}:${newLevel}`,
-    }).catch(() => {});
+    }).catch(() => {}));
   }
 
   return { ok: true, totalXp, level: newLevel, levelChanged };
@@ -288,7 +317,12 @@ export async function syncVipTier(userId: string): Promise<{
 
   if (target === current) return { changed: false, tier: current };
 
-  await User.updateOne({ _id: userId }, { $set: { vipTier: target ?? undefined } });
+  const updated = await User.updateOne({
+    _id: userId,
+    totalPurchase: user.totalPurchase == null ? null : user.totalPurchase,
+    vipTier: current,
+  }, target ? { $set: { vipTier: target } } : { $unset: { vipTier: 1 } });
+  if (!updated.matchedCount) return { changed: false };
   await MembershipHistory.create({
     user: userId,
     kind: "vip",

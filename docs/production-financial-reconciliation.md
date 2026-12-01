@@ -37,6 +37,12 @@ For exact identification of the four owner charges, repeat the read with `--owne
 
 MongoDB 5.0 and later can serve a shared point-in-time snapshot for these reads outside a transaction. The tool fails closed if the snapshot cannot complete. Only for explicit diagnosis of a deployment that reports snapshot as unsupported, append `--allow-inconsistent`. Independent majority reads produce `reliablePointInTime: false` and exit code 2. Treat that output as preliminary. Errors such as permission denial, lost connectivity, and expired snapshots remain failures. The tool caps its input at 100,000 projected records and fails instead of returning partial totals. If necessary, arrange an approved isolated snapshot or a bounded audit for larger datasets. [MongoDB snapshot reads](https://www.mongodb.com/docs/manual/reference/read-concern-snapshot/)
 
+## Production snapshot result
+
+The owner reported a successful read-only snapshot with `reliablePointInTime: true`. The 17 wallets had a total recorded balance of zero toman, zero completed wallet credits and debits, zero wallet logs, and zero active holds. All 17 opening checkpoints are unknown and no wallet could be fully reconciled.
+
+Five paid orders totalled 12,520,000 toman. Historical tender remains unverified for all five. Five initiated gateway requests totalled 26,639,000 toman. Four candidate owner test charges totalled 400,000 toman. The initiation amounts do not establish settlement. Merchant verification remains pending and the four records remain pending. The audit identified no confirmed discrepancies in the retained evidence. It could not establish historical opening balances, tender, or merchant settlement.
+
 ## Interpret the aggregates
 
 - **Wallets.** The opening figure is the earliest usable retained before-balance checkpoint with an ordered, matched mutation log. It does not establish a wallet's balance at inception. A missing checkpoint is unknown, even when the current balance is zero. The non-negative current amounts and invalid or negative rows are reported separately. An anchored wallet can still be incomplete because of uncertain directions, mismatched evidence, key collisions, or unsupported standalone markers.
@@ -45,19 +51,11 @@ MongoDB 5.0 and later can serve a shared point-in-time snapshot for these reads 
 - **Expiring credit.** The audit matches wallet buckets and retained allocations to original ledger sources, checks ownership and expiry, compares outstanding allocations against original credits, and reports missing, incompatible, or underdocumented sources. Historical allocations can reference the same source over time. Only current wallet buckets and active holds count toward the outstanding capacity check.
 - **Balance gaps.** Unexplained differences are current balance minus opening checkpoint and provable movements. Signed totals and absolute totals are both reported so positive and negative discrepancies cannot cancel out unseen. The output also reports intermediate checkpoint discontinuities. A difference among incomplete or unknown-opening wallets cannot be calculated reliably. Keep those wallets in review even if the unexplained total for anchored wallets is zero.
 
-The existing production owner report lists four pending test attempts at 100,000 toman each, totaling 400,000 toman. This is prior evidence. The new production snapshot has not been run from the workstation. The synthetic replica-set fixture verified an opening checkpoint total of 1,250 toman, one unexplained difference of minus 10 toman, one 100-toman hold, and four exact manifest matches totaling 400,000 toman. These are test outcomes.
+The synthetic replica-set fixture verified an opening checkpoint total of 1,250 toman, one unexplained difference of minus 10 toman, one 100-toman hold, and four exact manifest matches totaling 400,000 toman.
 
-## Loyalty reversal decisions for the owner
+## Approved loyalty reversal
 
-| Decision | Proposed business rule |
-| --- | --- |
-| Cashback earned on a cancelled purchase | Recover only the cashback awarded for that order. Keep the existing offset against the refundable amount and record it once. Decide whether restoring a limited promotion's usage slot is desirable. |
-| Purchase XP, order count, and VIP benefits | Reverse the exact XP and qualifying spend actually credited for that purchase, including any multiplier that applied at the time. Recalculate affected lifetime and period totals and the member's current tier. Decide whether tier benefits already consumed should be grandfathered. Keep earlier unaffected rewards. |
-| Referral bonus | Reverse only when the cancelled order was the referred buyer's qualifying purchase and the award can be traced to it. Decide whether the next qualifying purchase may earn the bonus once after reversal. Leave unrelated referrals intact. |
-| Mission reward | Remove the cancelled order's evidenced contribution from the original mission period. Reverse the reward only if the remaining qualifying activity falls below the threshold. Incomplete historical attribution goes to manual review. |
-| Expired, spent, or unknown-source rewards | Restore eligible promotional balances with their original source and expiry. Do not revive expired credit. Record any unrecovered amount for review or approved write-off. A reversal must leave the customer balance and XP non-negative and preserve unrelated funds. |
-
-This phase records the proposed policy for approval. Changes to loyalty behavior and historical adjustments require separate authorization.
+The owner approved all nine policies for new cancellations. The implementation uses original purchase evidence and places unrecoverable or ambiguous cases into administrator review. Historical adjustments still require separate authorization. [Approved policy and operational behavior](loyalty-cancellation-policy.md)
 
 ## Provision the rollback artifact without activation
 

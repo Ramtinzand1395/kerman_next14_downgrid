@@ -10,6 +10,7 @@ interface IWalletLog extends Document {
   amount?: number;
   balanceBefore?: number;
   balanceAfter?: number;
+  walletVersion?: number;
   transaction?: mongoose.Types.ObjectId;
   /** اطلاعات زمینه: IP، userAgent، خطا و... */
   context?: Record<string, unknown>;
@@ -27,6 +28,7 @@ const WalletLogSchema = new Schema<IWalletLog>(
     amount: Number,
     balanceBefore: Number,
     balanceAfter: Number,
+    walletVersion: Number,
     transaction: { type: Schema.Types.ObjectId, ref: "WalletTransaction" },
     context: { type: Schema.Types.Mixed },
     errorMessage: String,

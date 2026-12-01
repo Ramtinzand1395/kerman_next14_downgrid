@@ -7,7 +7,7 @@ interface IMembershipHistory extends Document {
   user: mongoose.Types.ObjectId;
   kind: "level" | "vip";
   from: LevelCode | VipTier | null;
-  to: LevelCode | VipTier;
+  to: LevelCode | VipTier | null;
   reason: "xp_threshold" | "purchase_threshold" | "admin_change" | "system";
   performedBy?: mongoose.Types.ObjectId;
   createdAt: Date;
@@ -18,7 +18,7 @@ const MembershipHistorySchema = new Schema<IMembershipHistory>(
     user: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
     kind: { type: String, enum: ["level", "vip"], required: true },
     from: { type: String, enum: [...LEVEL_CODES, ...VIP_TIERS], default: null },
-    to: { type: String, enum: [...LEVEL_CODES, ...VIP_TIERS], required: true },
+    to: { type: String, enum: [...LEVEL_CODES, ...VIP_TIERS], default: null },
     reason: {
       type: String,
       enum: ["xp_threshold", "purchase_threshold", "admin_change", "system"],

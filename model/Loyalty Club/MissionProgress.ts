@@ -21,6 +21,12 @@ interface IMissionProgress extends Document {
   rewardClaimed: boolean;
   rewardClaimedAt?: Date;
   processedEventKeys: string[];
+  purchaseContributions: { order: mongoose.Types.ObjectId; key: string; amount: number }[];
+  qualificationTarget?: number;
+  rewardWalletAmount?: number;
+  rewardXpRequested?: number;
+  rewardReversedAt?: Date;
+  rewardReviewRequiredAt?: Date;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -36,6 +42,14 @@ const MissionProgressSchema = new Schema<IMissionProgress>(
     rewardClaimed: { type: Boolean, default: false },
     rewardClaimedAt: Date,
     processedEventKeys: { type: [String], default: [] },
+    purchaseContributions: [{
+      _id: false, order: mongoose.Schema.Types.ObjectId, key: String, amount: Number,
+    }],
+    qualificationTarget: Number,
+    rewardWalletAmount: Number,
+    rewardXpRequested: Number,
+    rewardReversedAt: Date,
+    rewardReviewRequiredAt: Date,
   },
   { timestamps: true },
 );

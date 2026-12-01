@@ -29,6 +29,7 @@ export const WALLET_TX_TYPE_FA: Record<WalletTxType, string> = {
   spin_reward: "جایزه گردونه",
   mission_reward: "پاداش ماموریت",
   expire: "انقضای اعتبار",
+  reward_reversal: "بازپس‌گیری پاداش",
   admin_adjust: "تعدیل مدیر",
 };
 
@@ -58,6 +59,7 @@ export const XP_REASON_FA: Record<XpReason, string> = {
   campaign: "کمپین",
   mission: "ماموریت",
   spin: "گردونه شانس",
+  reward_reversal: "برگشت امتیاز پاداش",
   admin_grant: "اعطای مدیر",
 };
 

@@ -20,6 +20,7 @@ import { smsProductOrderPaid } from "@/lib/sms/order-patterns";
 import HybridCheckout from "@/model/HybridCheckout";
 import Wallet from "@/model/Loyalty Club/Wallet";
 import WalletLog from "@/model/Loyalty Club/WalletLog";
+import { recoverCashbackFromRefund, reverseOrderLoyalty, type LoyaltyReviewItem } from "@/lib/loyalty/cancellation.service";
 import WalletTransaction from "@/model/Loyalty Club/WalletTransaction";
 import Order from "@/model/Order";
 import TempPayment from "@/model/TempPayment";
@@ -168,7 +169,8 @@ async function reserve(userId: string, requestId: string, confirmation: string, 
         }], { session });
         await WalletLog.create([{
           wallet: wallet._id, user: userId, action: "reserve_checkout", success: true, amount: quote.walletAmount,
-          balanceBefore, balanceAfter: wallet.balance, transaction: debit._id, context: { reservationId: id },
+          balanceBefore, balanceAfter: wallet.balance, walletVersion: wallet.version,
+          transaction: debit._id, context: { reservationId: id },
         }], { session });
       }
       const [attempt] = await HybridCheckout.create([{
@@ -207,7 +209,7 @@ async function restoreWallet(attempt: Attempt, amount: number, gatewayRefund: nu
   wallet.version += 1;
   wallet.expiringCredits.push(...eligible);
   await wallet.save({ session });
-  return { restored, balanceBefore, balanceAfter: wallet.balance, expiredAmount };
+  return { restored, balanceBefore, balanceAfter: wallet.balance, walletVersion: wallet.version, expiredAmount };
 }
 
 async function releaseFunds(attempt: Attempt, reason: string, session: ClientSession) {
@@ -220,6 +222,7 @@ async function releaseFunds(attempt: Attempt, reason: string, session: ClientSes
   await WalletLog.create([{
     wallet: attempt.wallet, user: attempt.user, action: "release_checkout", success: true,
     amount: balance.restored, balanceBefore: balance.balanceBefore, balanceAfter: balance.balanceAfter,
+    walletVersion: balance.walletVersion,
     transaction: debit._id, context: { reservationId: attempt._id, reason, expiredAmount: balance.expiredAmount },
   }], { session });
 }
@@ -470,22 +473,47 @@ export async function refundCancelledOrder(orderId: string, performedBy: string,
       || attempt.walletAmount + attempt.gatewayAmount !== order.finalPrice
     )) throw new Error("HYBRID_REFUND_ATTEMPT_MISSING");
 
-    const debit = !attempt ? await WalletTransaction.findOne({
+    const debits = !attempt ? await WalletTransaction.find({
       user: userId, "ref.kind": "Order", "ref.item": order._id, type: "payment", status: "completed",
-    }).select("meta").session(session).lean() : null;
-    const sources = attempt?.credits ?? (debit?.meta?.creditSources as WalletCreditBucket[] | undefined) ?? [];
+    }).select("amount meta.creditSources").limit(2).session(session).lean() : [];
+    const walletTender = order.paymentGateway === "wallet"
+      && (order.walletPaidAmount == null || order.walletPaidAmount === order.finalPrice)
+      && (order.gatewayPaidAmount == null || order.gatewayPaidAmount === 0) ? order.finalPrice
+      : order.paymentGateway === "mixed" && Number.isSafeInteger(order.walletPaidAmount)
+        && Number.isSafeInteger(order.gatewayPaidAmount) && order.walletPaidAmount > 0
+        && order.gatewayPaidAmount > 0 && order.walletPaidAmount + order.gatewayPaidAmount === order.finalPrice
+        ? order.walletPaidAmount : null;
+    const legacyDebit = debits.length === 1 && debits[0].amount === walletTender ? debits[0] : null;
+    const gatewayOnly = order.paymentGateway === "zarinpal" && !debits.length
+      && (order.walletPaidAmount == null || order.walletPaidAmount === 0)
+      && (order.gatewayPaidAmount == null || order.gatewayPaidAmount === order.finalPrice);
+    const legacySources = legacyDebit?.meta?.creditSources;
+    const validSources = (value: unknown): value is WalletCreditBucket[] => Array.isArray(value) && value.every(
+      (bucket) => bucket && Number.isSafeInteger(bucket.amount) && bucket.amount >= 0
+        && bucket.expiresAt instanceof Date && Number.isFinite(bucket.expiresAt.getTime()),
+    );
+    const verifiedLegacySources = validSources(legacySources)
+      && legacySources.reduce((sum, bucket) => sum + bucket.amount, 0) <= (walletTender ?? 0);
+    const unverifiedWalletSources = !attempt && !gatewayOnly && !verifiedLegacySources;
+    const sources = attempt?.credits ?? (verifiedLegacySources ? legacySources : []);
     const now = new Date();
+    const items: LoyaltyReviewItem[] = [];
+    if (!validSources(sources)) {
+      throw new Error("ORDER_REFUND_SOURCE_MISMATCH");
+    }
     const expired = sources.reduce((sum, bucket) => bucket.expiresAt <= now ? sum + bucket.amount : sum, 0);
     const usable = sources.filter((bucket) => bucket.expiresAt > now);
-    if (sources.reduce((sum, bucket) => sum + bucket.amount, 0) > (attempt?.walletAmount ?? order.finalPrice)) {
+    if (sources.reduce((sum, bucket) => sum + bucket.amount, 0) > (attempt?.walletAmount ?? walletTender ?? 0)) {
       throw new Error("ORDER_REFUND_SOURCE_MISMATCH");
     }
 
-    const cashback = await WalletTransaction.findOne({
-      idempotencyKey: "cashback:" + orderId, user: userId, type: "cashback", status: "completed",
-    }).select("amount").session(session).lean();
-    const cashbackRecovered = Math.min(order.finalPrice - expired, cashback?.amount ?? 0);
-    const amount = order.finalPrice - expired - cashbackRecovered;
+    if (unverifiedWalletSources) {
+      items.push({ kind: "refund_source", reason: "missing_attribution", unit: "toman", awarded: order.finalPrice, recovered: 0 });
+    }
+    const refundBase = unverifiedWalletSources ? 0 : order.finalPrice - expired;
+    const livePromotional = usable.reduce((total, bucket) => total + bucket.amount, 0);
+    const cashbackRecovered = await recoverCashbackFromRefund(order, refundBase - livePromotional, now, session, items);
+    const amount = refundBase - cashbackRecovered;
     if (!Number.isSafeInteger(amount) || amount < 0) throw new Error("ORDER_REFUND_AMOUNT_INVALID");
 
     if (amount > 0) {
@@ -512,15 +540,20 @@ export async function refundCancelledOrder(orderId: string, performedBy: string,
       }], { session });
       await WalletLog.create([{
         wallet: wallet._id, user: userId, action: "credit_refund", success: true, amount,
-        balanceBefore, balanceAfter: wallet.balance, performedBy, transaction: transaction._id,
+        balanceBefore, balanceAfter: wallet.balance, walletVersion: wallet.version, performedBy, transaction: transaction._id,
         context: { expiredAmount: expired, cashbackRecovered, reservationId: attempt?._id },
       }], { session });
     }
     order.walletRefundedAmount = amount;
     order.walletRefundedAt = now;
     order.cashbackRecoveredAmount = cashbackRecovered;
+    await reverseOrderLoyalty(order, now, session, items);
+    order.set("loyaltyReversal", { reversedAt: now, reviewPending: items.length > 0, items });
+    order.set("loyaltyProcessingToken", undefined);
+    order.set("loyaltyProcessingStartedAt", undefined);
+    order.set("loyaltyProcessingExpiresAt", undefined);
     await order.save({ session });
-    await releaseCoupon(orderId, session);
+    await releaseCoupon(orderId, session, now);
     if (attempt) await HybridCheckout.updateOne({ _id: attempt._id },
       { $set: { effectsCompletedAt: now }, $unset: { nextEffectsAt: 1 } }, { session });
     return order;

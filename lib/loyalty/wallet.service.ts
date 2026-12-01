@@ -8,13 +8,13 @@
 // ۴) تمام رویدادها (موفق و ناموفق) در WalletLog ثبت می‌شوند → حسابرسی کامل.
 // ۵) موجودی منفی غیرممکن است (هم سطح مدل min:0 و هم فیلتر اتمیک).
 import mongoose from "mongoose";
-import Order from "@/model/Order";
 import Wallet from "@/model/Loyalty Club/Wallet";
 import WalletTransaction, { IWalletTransaction } from "@/model/Loyalty Club/WalletTransaction";
 import WalletLog from "@/model/Loyalty Club/WalletLog";
 import { notifyUser } from "@/lib/notifications/service";
 import { allocateWalletFunds, walletBuckets, type WalletCreditBucket } from "./wallet-allocation";
 import { WalletTxType } from "@/types/loyalty";
+import { authorizeOrderAward, type DeferredLoyaltyEffects } from "./order-award-fence";
 
 // ---------- انواع ورودی/خروجی ----------
 
@@ -43,6 +43,9 @@ export interface CreditInput {
   performedBy?: string;
   /** نشان/پیام اعلان — اگر null باشد اعلان ساخته نمی‌شود */
   notify?: { title: string; message: string } | null;
+  qualifyingOrderId?: string;
+  session?: mongoose.ClientSession;
+  afterCommit?: DeferredLoyaltyEffects;
 }
 
 export interface DebitInput {
@@ -79,6 +82,7 @@ async function log(input: {
   amount?: number;
   balanceBefore?: number;
   balanceAfter?: number;
+  walletVersion?: number;
   transaction?: unknown;
   context?: Record<string, unknown>;
   errorMessage?: string;
@@ -96,6 +100,7 @@ async function log(input: {
           amount: input.amount,
           balanceBefore: input.balanceBefore,
           balanceAfter: input.balanceAfter,
+          walletVersion: input.walletVersion,
           transaction: input.transaction as never,
           context: input.context,
           errorMessage: input.errorMessage,
@@ -162,8 +167,7 @@ export async function credit(input: CreditInput): Promise<WalletTxResult> {
     ? input.restoredCredits
     : input.expiresAt ? [{ amount, expiresAt: input.expiresAt, sourceTx: transactionId }] : [];
 
-  try {
-    const result: WalletTxResult = await mongoose.connection.transaction(async (session) => {
+  const apply = async (session: mongoose.ClientSession): Promise<WalletTxResult> => {
       const previous = await WalletTransaction.findOne({ idempotencyKey }).session(session).lean<IWalletTransaction>();
       if (previous) return replayWalletMutation(input, previous);
       // A legacy standalone write can precede its ledger record. Fail closed
@@ -172,14 +176,10 @@ export async function credit(input: CreditInput): Promise<WalletTxResult> {
         return { ok: false, error: "تراکنش قبلی نیازمند تطبیق است." };
       }
 
-      if (type === "cashback") {
-        if (input.ref?.kind !== "Order") throw new Error("CASHBACK_ORDER_REQUIRED");
-        // Write the same order document as cancellation so MongoDB serializes
-        // the refund and cashback credit even when they start concurrently.
-        const authorized = await Order.updateOne({
-          _id: input.ref.item, user: userId, paymentStatus: "paid", status: { $ne: "cancelled" },
-        }, { $set: { cashbackAuthorizedAt: new Date() } }, { session });
-        if (!authorized.matchedCount) return { ok: true, skipped: true };
+      if (type === "cashback" && input.ref?.kind !== "Order") throw new Error("CASHBACK_ORDER_REQUIRED");
+      const orderId = type === "cashback" ? String(input.ref!.item) : input.qualifyingOrderId;
+      if (orderId && !await authorizeOrderAward(orderId, session, type === "cashback" ? userId : undefined)) {
+        return { ok: true, skipped: true };
       }
 
       const wallet = await getOrCreateWallet(userId, session);
@@ -202,22 +202,30 @@ export async function credit(input: CreditInput): Promise<WalletTxResult> {
       }], { session });
       await log({
         wallet: wallet._id, user: userId, action: "credit_" + type, success: true,
-        amount, balanceBefore, balanceAfter, transaction: transaction._id, performedBy: input.performedBy, session,
+        amount, balanceBefore, balanceAfter, walletVersion: wallet.version,
+        transaction: transaction._id, performedBy: input.performedBy, session,
       });
       return { ok: true, transaction, balance: balanceAfter };
-    });
+  };
 
+  try {
+    const result = input.session ? await apply(input.session) : await mongoose.connection.transaction(apply);
     if (result.transaction && input.notify) {
+      const transaction = result.transaction;
+      const notification = input.notify;
       const notificationType = type === "cashback" ? "cashback" : type === "gift" ? "gift"
         : type === "refund" ? "WALLET_REFUNDED" : type === "charge" ? "WALLET_CHARGED" : "wallet_credit";
-      await notifyUser({
-        userId, title: input.notify.title, message: input.notify.message, type: notificationType,
-        category: "wallet", entityType: "WalletTransaction", entityId: result.transaction._id,
-        link: "/my-profile?step=8", eventKey: "WALLET_CREDIT:" + result.transaction._id,
+      const effect = () => notifyUser({
+        userId, title: notification.title, message: notification.message, type: notificationType,
+        category: "wallet", entityType: "WalletTransaction", entityId: transaction._id,
+        link: "/my-profile?step=8", eventKey: "WALLET_CREDIT:" + transaction._id,
       }).catch(() => undefined);
+      if (input.session) input.afterCommit?.push(effect);
+      else await effect();
     }
     return result;
   } catch (error) {
+    if (input.session) throw error;
     if ((error as { code?: number })?.code === 11000) {
       const previous = await WalletTransaction.findOne({ idempotencyKey }).lean<IWalletTransaction>();
       if (previous) return replayWalletMutation(input, previous);
@@ -306,6 +314,7 @@ export async function debit(input: DebitInput): Promise<WalletTxResult> {
         amount,
         balanceBefore,
         balanceAfter: updated.balance,
+        walletVersion: updated.version,
         transaction: tx._id,
         performedBy: input.performedBy,
         session: activeSession,
@@ -373,7 +382,8 @@ export async function expireCredits(now = new Date()): Promise<{ expiredCount: n
         amount, balanceAfter: wallet.balance, idempotencyKey: key, description: "انقضای اعتبار کیف پول",
       }], { session });
       await log({ wallet: wallet._id, user: String(wallet.user), action: "debit_expire", success: true,
-        amount, balanceBefore, balanceAfter: wallet.balance, transaction: transaction._id, session });
+        amount, balanceBefore, balanceAfter: wallet.balance, walletVersion: wallet.version,
+        transaction: transaction._id, session });
       return { userId: wallet.user, amount, key, count: expired.length };
     });
     if (!result) continue;
