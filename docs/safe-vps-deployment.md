@@ -188,15 +188,63 @@ printf 'Rollback runtime source verified\n'
 
 ## Establish the actual fallback in the approved release window
 
-The reviewed `deploy-vps.sh` resolves `current` before building. With no link it chooses the legacy repository. It never uses `previous` to choose the automatic fallback. It restarts the pinned candidate only after GitHub release validation, backup, a separate build, and file checks. Login and a target webpack asset are its health probes. It writes `current`, `previous` and `state/deployed` only after a healthy candidate start, then calls `pm2 save`. If candidate health fails it restarts the captured path and leaves those pointers unchanged. PM2 follows the target ecosystem path. Pointing a symlink somewhere else alone leaves the running process where it started.
+In unconfigured deployments, `deploy-vps.sh` still captures `current` before the build and chooses the legacy repository if the link is absent. `previous` does not choose the deployment fallback. The validated candidate is built separately after release authorization and backup. Login and a target webpack asset are its health probes. The unconfigured path preserves its existing pointer and recovery behavior. PM2 follows the target ecosystem path, so changing a symlink alone leaves the running process where it started.
 
-The preferred future approach is a separately reviewed explicit fallback option in the validated deployment script. Pin both the physical artifact path and the full rollback SHA. Verify the pin, runtime binding, build files and disk before replacing PM2. Keep the existing deployment lock, backup, exact `vps-release` check and main ancestry check for the candidate. Keep the validated artifact outside the candidate worktree so a build retry cannot remove its `.next`. Test successful activation, failed candidate health, failed fallback health and interrupted pointer or PM2 persistence updates in an isolated Linux workspace before approval. The option does not exist in the current script.
+The manual form takes the approved candidate SHA and `--pinned-fallback`. Its candidate still must be the exact `vps-release` SHA and an ancestor of main. The fallback is a different Git worktree fixed to `abd93c22f3ec5ddab6c7683e6cdc9fd07243dd54` at the canonical `$DEPLOY_ROOT/rollback-artifacts/<SHA>` path. The default root for this VPS is `/home/ramtin/projects/kermanatari-deploy`. The script checks the clean rollback checkout, locked Next.js version, required manifest and build files, and the approved SHA-256 over `.next`, `node_modules` and `public`. The mutable `.next/cache` is excluded. It also checks the Node version, architecture, approved configuration, and compiled public metadata before changing PM2. The rollback build and dependencies stay in place.
 
-1. Keep automatic deployment and hybrid checkout disabled. Close checkout initiation during the supervised window. Drain outstanding gateway authorities, wallet holds and refund-required work before exposing the new release. Preserve the current callback handler until it is safe to switch. Confirm public build inputs, protected runtime configuration, backup restore evidence and disk headroom for the candidate plus backup.
-2. Verify the running release and GitHub candidate pin under the deployment lock. Confirm the selected fallback path exactly equals the pinned artifact before touching PM2. Keep ingress controlled while the candidate starts. After health passes, verify the live web PID resolves to the candidate directory, `current` and `state/deployed` identify that candidate, and `previous` resolves exactly to the pinned artifact. Verify the persisted PM2 web entry and unchanged worker before restoring ingress.
-3. If the candidate fails and the fallback becomes healthy, require the procedure to make `current`, `state/deployed` and the saved PM2 entry identify that fallback. Preserve the pre-window release for supervised recovery. If fallback startup or state persistence fails, keep checkout closed and recover under operator control. Recheck PID, files, local login, target webpack asset and public login before reopening. A later rollback after handling live traffic requires draining feature-era payments, even when hybrid checkout stayed disabled.
+### Read-only verifier for the pinned path
 
-If retaining the script unchanged, the alternative is a separately approved and rehearsed two-stage rollout. First activate the rollback artifact as a healthy **live release** under the same deployment lock with the same runtime and health checks, and persist the matching PM2 entry, `current` and `state/deployed`. Only then can the unchanged candidate deploy select it through `current`. The rollback branch SHA does not qualify as a normal candidate unless it passes the existing release gates. Do not repoint `current` early, edit `previous` to simulate selection, publish the rollback branch as a candidate, or enable automatic deployment early.
+Use the reviewed feature checkout (or the same files at the validated candidate SHA). In the same Bash shell as the earlier path and candidate checks, run:
+
+```bash
+reviewed="$HOME/projects/kermanatari-audit"
+shared="${PRODUCTION_ENV_FILE:-$repo/.env}"
+approval="$HOME/.config/kermanatari/pinned-fallback.json"
+verifier="$reviewed/scripts/verify-pinned-fallback.mjs"
+read -r -p 'Reviewed implementation SHA: ' reviewed_sha
+[[ "$reviewed_sha" =~ ^[0-9a-f]{40}$ ]]
+test "$(git -C "$reviewed" rev-parse --verify HEAD)" = "$reviewed_sha"
+GIT_OPTIONAL_LOCKS=0 git -C "$reviewed" diff --quiet "$reviewed_sha" -- scripts/verify-pinned-fallback.mjs
+test -r "$verifier"
+[[ ! -e "$root/state/pinned-transition" && ! -L "$root/state/pinned-transition" ]]
+# First capture the artifact fingerprint in the private approval record for review.
+env -i HOME="$HOME" PATH="$PATH" NODE_ENV=production node "$verifier" fingerprint "$root"
+# Once the separate approval and protected runtime binding exist:
+env -i HOME="$HOME" PATH="$PATH" NODE_ENV=production \
+  node "$verifier" verify "$root" "$shared" "$approval" "$candidate" 3000
+```
+
+These commands read local files. They do not start a build, start PM2 or connect to MongoDB. The fingerprint covers the whole runtime artifact and is safe to record in the private release record. The verification command emits named outcomes only. Missing evidence or an unapproved mismatch stops the release. Repeat the check immediately before an approved switch.
+
+### Authorization and payment drain
+
+The pinned deployment requires the following owner-created JSON at `~/.config/kermanatari/pinned-fallback.json` with mode 0600 and a directory that other users cannot write. During the separately approved preparation window, keep `$DEPLOY_ROOT/state/require-pinned-fallback` present through initial production acceptance. The marker requires the explicit manual option even if the approval file is missing. Presence of the approval file also requires that option. Keep automatic deployment disabled. Review both controls before a later return to unconfigured deployment.
+
+```json
+{
+  "candidateSha": "<approved published candidate SHA>",
+  "rollbackSha": "abd93c22f3ec5ddab6c7683e6cdc9fd07243dd54",
+  "artifactPath": "/home/ramtin/projects/kermanatari-deploy/rollback-artifacts/abd93c22f3ec5ddab6c7683e6cdc9fd07243dd54",
+  "artifactSha256": "<approved verifier fingerprint>",
+  "expiresAt": "<UTC ISO timestamp at most 60 minutes from verification>",
+  "nodeVersion": "24.21.0",
+  "arch": "<Node process.arch on the VPS>",
+  "paymentIngressControlled": true,
+  "unresolvedPayments": 0,
+  "publicBuild": {
+    "siteOrigin": "https://kermanatari.ir",
+    "baseUrl": "<recorded NEXT_PUBLIC_BASE_URL or empty string>",
+    "analyticsId": "<recorded NEXT_PUBLIC_GA_MEASUREMENT_ID or empty string>"
+  }
+}
+```
+
+Record `publicBuild` from the retained build invocation and verify it against the approved runtime settings. The verifier checks the compiled canonical origin and Google tag where configured. It also requires a protected shared dotenv binding and explicit `HYBRID_CHECKOUT_ENABLED=false`. The approval contains public build settings and no runtime credentials. Record the machine architecture with `node -p process.arch`.
+
+1. Close new payment initiation under a separately approved maintenance window. Keep the existing callback handler available while authorities may still settle. Account for gateway and wallet top-up authorities, reservations, pending refund work and cleanup activity using the separately authorized reconciliation procedure. Do not approve a zero count while the four owner test charges await merchant settlement verification. Confirm the controlled ingress boundary survives a failed health check or interruption. Only then attest that ingress is controlled and the unresolved count is zero. The deployment script enforces the attestation and its expiry. It cannot itself prove the ingress configuration or merchant settlement.
+2. Keep the protected approval and runtime inputs stable while the deployment lock is held. After verified backup and candidate build, the script rechecks the pin and effective config. It records a transition marker before touching PM2. It starts only the web process with hybrid disabled, verifies its live working directory and inherited configuration, and probes login and a target webpack asset. Preserve the notification worker.
+3. On success, `current` and `state/deployed` identify the candidate and `previous` points to the pinned artifact. If the candidate fails and the fallback becomes healthy, `current` and `state/deployed` identify the pin, and `previous` points to the pre-switch release for supervised recovery. PM2 state is saved in both cases. Candidate failure still returns a nonzero exit.
+4. If neither release becomes healthy, the script stops the unhealthy web process and clears active pointers once its absence is confirmed. It retains the pre-switch path and the transition marker. If state persistence is interrupted, the marker blocks further deployment attempts. Keep ingress controlled and resolve the real PM2 PID and saved state with an operator before clearing the marker. Never infer health from a symlink. Recheck payment evidence before any later binary rollback, including a rollback after healthy feature-off traffic.
 
 After a future approved activation, rerun the first read-only check to get the live `pid`, `running` and `live_sha`. Run the following in that shell with the expected path and SHA for the outcome. The examples select the candidate-success outcome. For fallback recovery set `expected_path="$artifact"` and `expected_sha="$rollback_sha"`; the `previous` assertion is for candidate success only.
 
@@ -231,3 +279,9 @@ printf 'Release pointers, login and local build asset verified\n'
 ```
 
 [Production acceptance gates](phase-3-production-readiness.md) · [Final VPS disk cleanup checklist](payment-readiness-migration.md#post-deployment-maintenance-checklist)
+
+Run the shell regression suite in a disposable Linux checkout before production approval. It uses temporary directories and mocks for Git, PM2, backups, npm and HTTP. On Linux the lock-contention case uses real `flock`.
+
+```bash
+node --test deploy-pinned-fallback.test.mjs deploy-poll.test.mjs deployment-memory.test.mjs print-deployment-preflight.test.mjs
+```

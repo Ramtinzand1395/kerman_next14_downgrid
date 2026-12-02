@@ -59,6 +59,6 @@ The owner approved all nine policies for new cancellations. The implementation u
 
 ## Rollback artifact provisioned without activation
 
-The owner built and checked `abd93c22f3ec5ddab6c7683e6cdc9fd07243dd54` on Ubuntu at `~/projects/kermanatari-deploy/rollback-artifacts/abd93c22f3ec5ddab6c7683e6cdc9fd07243dd54`. The artifact is staged for a future approved window. Verify public build settings and protected runtime inputs, then arrange explicit fallback selection or a supervised two-stage rollout. Leave the existing production pointers and PM2 process in place until the authorized window. [Read-only checks and rollout options](safe-vps-deployment.md#verify-the-pinned-rollback-artifact)
+The owner built and checked `abd93c22f3ec5ddab6c7683e6cdc9fd07243dd54` on Ubuntu at `~/projects/kermanatari-deploy/rollback-artifacts/abd93c22f3ec5ddab6c7683e6cdc9fd07243dd54`. The artifact is staged for an approved manual pinned rollout. Verify the payment drain, artifact integrity, public build settings and protected runtime inputs. Leave the existing production pointers and PM2 process in place until the authorized window. [Read-only fallback checks](safe-vps-deployment.md#read-only-verifier-for-the-pinned-path)
 
 [Production gates](phase-3-production-readiness.md) · [Final VPS disk cleanup checklist](payment-readiness-migration.md#post-deployment-maintenance-checklist)

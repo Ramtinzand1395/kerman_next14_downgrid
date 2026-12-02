@@ -20,7 +20,7 @@ On 2026-12-02 the owner verified the rollback artifact on the Ubuntu VPS at `~/p
 
 | Remaining gate | Evidence required before approval |
 | --- | --- |
-| Rollback artifact | VPS build and isolated startup passed. Verify build-time public settings and runtime binding, then separately approve how the pinned artifact becomes the actual fallback. The current script captures `current` or the legacy checkout. Verify the live PID, resolved pointers, and deployed state during the release window. [Fallback verification](safe-vps-deployment.md#verify-the-pinned-rollback-artifact) |
+| Rollback artifact | VPS build and isolated startup passed. The manual pinned deploy path is implemented. Verify the artifact fingerprint, public build inputs, protected runtime binding and payment drain on the VPS before separately authorizing its use. Verify PM2 and deployment pointers after the switch. [Fallback verification](safe-vps-deployment.md#read-only-verifier-for-the-pinned-path) |
 | Full ledger reconciliation | The read-only production snapshot completed at a reliable point in time. No discrepancies were confirmed and historical evidence remains incomplete. Resolve or formally accept the 17 missing opening checkpoints and verify the five historical paid orders against retained merchant evidence. Keep the four 100,000 toman test charges pending until the merchant rules out successful or still-settleable payments and the owner separately approves reconciliation. [Financial audit and rollback provisioning](production-financial-reconciliation.md) |
 | Loyalty reversal | The owner approved all nine policies. Verify the approved implementation in the supervised release procedure and review historical cases separately when they lack original attribution. [Loyalty cancellation policy](loyalty-cancellation-policy.md) |
 | Backup restore | Restore a current archive into an isolated database and compare wallet, order, reservation, and coupon totals. |
@@ -30,6 +30,8 @@ On 2026-12-02 the owner verified the rollback artifact on the Ubuntu VPS at `~/p
 | Merchant acceptance | Complete supervised acceptance through the approved gateway account after separate authorization. Keep hybrid checkout disabled until its own acceptance gate passes. |
 
 The latest loyalty verification used local MongoDB 8.0.30 replica sets and mocked providers. It covered order-specific cashback, exact XP and VIP recalculation, attributable referral and mission rewards, coupon validity, expiry, concurrent cancellation, callback replay, and atomic rollback. Legacy attribution and spent rewards stay in the administrator review queue. The earlier Atlas migration and rollback application rehearsals remain the release evidence for the validated fallback.
+
+The pinned deployment tests exercise candidate success, fallback recovery, both releases unhealthy, invalid artifact and runtime inputs, interrupted state persistence, and legacy behavior. Windows Git Bash uses mocked lock contention and mocked PM2 and HTTP. Native Linux `flock` and the real pinned artifact and runtime preflight remain required before production approval.
 
 [Atlas migration, rollback smoke, and VPS cleanup runbook](payment-readiness-migration.md)
 
@@ -122,13 +124,13 @@ GIT_SSH_COMMAND='ssh -o HostName=ssh.github.com -p 443 -o BatchMode=yes -o Stric
 install -d -m 0700 "$HOME/projects/kermanatari-deploy/shared"
 release_sha=$(git rev-parse 'refs/remotes/origin/vps-release^{commit}')
 git show "$release_sha:scripts/deploy-vps.sh" > "$HOME/projects/kermanatari-deploy/shared/deploy-reviewed.sh"
-bash "$HOME/projects/kermanatari-deploy/shared/deploy-reviewed.sh" "$release_sha"
+bash "$HOME/projects/kermanatari-deploy/shared/deploy-reviewed.sh" "$release_sha" --pinned-fallback
 readlink -e "$HOME/projects/kermanatari-deploy/current"
 pm2 status
 curl --fail --silent --output /dev/null https://kermanatari.ir/auth/login
 ```
 
-The release script validates the SHA against main, backs up MongoDB, builds a separate worktree, restarts only the web app, and tries to restart its captured fallback if health fails. Before running the commands above, require proof that the approved procedure selects the pinned rollback artifact. [VPS release architecture and fallback verification](safe-vps-deployment.md#verify-the-pinned-rollback-artifact)
+The script validates the exact published candidate and main ancestry, checks the protected pinned approval, takes a verified backup, builds the candidate separately, and restarts only the web app. Run the commands above only in the approved maintenance window after the independent payment drain and read-only pin checks pass. [VPS release architecture and fallback verification](safe-vps-deployment.md#read-only-verifier-for-the-pinned-path)
 
 ### Install and verify the cleanup scheduler
 

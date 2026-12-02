@@ -4,6 +4,8 @@ set -Eeuo pipefail
 umask 077
 SHA="${1:-}"
 [[ "$SHA" =~ ^[a-f0-9]{40}$ ]] || { echo "Expected full validated commit SHA" >&2; exit 2; }
+MODE="${2:-}"
+[[ "$#" -le 2 && ( -z "$MODE" || "$MODE" == --pinned-fallback ) ]] || exit 2
 REPO="${REPO_DIR:-$HOME/projects/kerman_next14_downgrid}"
 ROOT="${DEPLOY_ROOT:-$HOME/projects/kermanatari-deploy}"
 ENV_FILE="${PRODUCTION_ENV_FILE:-$REPO/.env}"
@@ -18,8 +20,16 @@ nvm use 24 >/dev/null
 command -v node >/dev/null || { echo "Node.js missing" >&2; exit 1; }
 command -v pm2 >/dev/null || { echo "PM2 missing" >&2; exit 1; }
 mkdir -p "$ROOT/releases" "$ROOT/state"
-exec 9>"$ROOT/state/deploy.lock"
+[[ ! -L "$ROOT/state/deploy.lock" ]] || { echo "Invalid deployment lock path" >&2; exit 1; }
+exec 9>>"$ROOT/state/deploy.lock"
 flock -n 9 || { echo "Another deployment is running"; exit 1; }
+APPROVAL="$HOME/.config/kermanatari/pinned-fallback.json"
+PIN_REQUIRED="$ROOT/state/require-pinned-fallback"
+TRANSITION="$ROOT/state/pinned-transition"
+[[ ! -e "$TRANSITION" && ! -L "$TRANSITION" ]] || { echo "Interrupted pinned deployment requires operator review" >&2; exit 1; }
+if [[ -e "$APPROVAL" || -L "$APPROVAL" || -e "$PIN_REQUIRED" || -L "$PIN_REQUIRED" ]]; then
+  [[ "$MODE" == --pinned-fallback ]] || { echo "Pinned fallback requires explicit manual deployment" >&2; exit 1; }
+fi
 [[ -r "$ENV_FILE" ]] || { echo "Missing production .env" >&2; exit 1; }
 cd "$REPO"
 export GIT_TERMINAL_PROMPT=0
@@ -43,26 +53,91 @@ fi
 if [[ -f "$ROOT/state/deployed" && -z "$CURRENT" ]]; then
   echo "Recorded deployment exists but current release link is missing" >&2; exit 1
 fi
-if [[ -f "$ROOT/state/deployed" && "$(cat "$ROOT/state/deployed")" == "$SHA" ]] && [[ -n "$CURRENT" ]]; then
+if [[ -z "$MODE" && -f "$ROOT/state/deployed" && "$(cat "$ROOT/state/deployed")" == "$SHA" ]] && [[ -n "$CURRENT" ]]; then
   echo "Already deployed $SHA"; exit 0
+fi
+PINNED_SHA=abd93c22f3ec5ddab6c7683e6cdc9fd07243dd54
+BACKUP_SCRIPT=""
+VERIFIER=""
+trap '[[ -z "$BACKUP_SCRIPT" ]] || rm -f -- "$BACKUP_SCRIPT"; [[ -z "$VERIFIER" ]] || rm -f -- "$VERIFIER"' EXIT
+clean_env() {
+  env -i HOME="$HOME" PATH="$PATH" USER="$(id -un)" LOGNAME="$(id -un)" \
+    PM2_HOME="${PM2_HOME:-$HOME/.pm2}" NODE_ENV=production "$@" 9>&-
+}
+verify_pin() {
+  [[ ! -e "$ROOT/state/enable-auto-deploy" && ! -L "$ROOT/state/enable-auto-deploy" ]] || {
+    echo "Disable automatic deployment before using the pinned fallback" >&2; return 1;
+  }
+  clean_env node "$VERIFIER" "$1" "$ROOT" "$ENV_FILE" "$APPROVAL" "$SHA" "$PORT" "${2:-}"
+}
+pm2_web() {
+  clean_env pm2 jlist 2>/dev/null | clean_env node -e '
+    try {
+      const fs = require("node:fs");
+      const apps = JSON.parse(fs.readFileSync(0)).filter(app => app.name === "kermanatari");
+      const target = process.argv[1];
+      if (target === "absent") process.exit(apps.length === 0 ? 0 : 1);
+      const app = apps[0];
+      if (apps.length !== 1 || app.pm2_env.status !== "online" || app.pm2_env.exec_mode !== "fork_mode" ||
+          !Number.isSafeInteger(app.pid) || app.pid < 1 ||
+          fs.realpathSync("/proc/" + app.pid + "/cwd") !== target) process.exit(1);
+      if (process.argv[2] === "configured") {
+        const env = fs.readFileSync("/proc/" + app.pid + "/environ", "utf8").split("\0");
+        if (!env.includes("PORT=" + process.argv[3]) || !env.includes("HYBRID_CHECKOUT_ENABLED=false")) process.exit(1);
+      }
+    } catch { process.exit(1); }' "$1" "${2:-}" "$PORT"
+}
+if [[ "$MODE" == --pinned-fallback ]]; then
+  ROOT="$(readlink -e -- "$ROOT")"
+  TRANSITION="$ROOT/state/pinned-transition"
+  ENV_FILE="$(readlink -e -- "$ENV_FILE")"
+  [[ "$(readlink -e -- "$ROOT/state")" == "$ROOT/state" ]] || { echo "Invalid deployment state path" >&2; exit 1; }
+  for scratch in "$ROOT/current.next" "$ROOT/previous.next" "$ROOT/state/deployed.tmp" "$TRANSITION.tmp"; do
+    [[ ! -e "$scratch" && ! -L "$scratch" ]] || { echo "Existing deployment temporary state requires review" >&2; exit 1; }
+  done
+  PRE_SWITCH="$(readlink -e -- "${CURRENT:-$REPO}")"
+  VERIFIER="$(mktemp --suffix=.mjs)"
+  git show "$SHA:scripts/verify-pinned-fallback.mjs" > "$VERIFIER"
+  verify_pin verify
+  [[ ! -e "$ROOT/previous" || -L "$ROOT/previous" ]] || { echo "Invalid previous release pointer" >&2; exit 1; }
+  pm2_web "$PRE_SWITCH" || { echo "Live PM2 process disagrees with the pre-switch release" >&2; exit 1; }
 fi
 # A failed backup is a hard stop, before any npm install/build.
 BACKUP_SCRIPT="$(mktemp)"
-trap 'rm -f -- "$BACKUP_SCRIPT"' EXIT
 git show "$SHA:scripts/backup-vps.sh" > "$BACKUP_SCRIPT"
 bash "$BACKUP_SCRIPT" predeploy
 RELEASE="$ROOT/releases/$SHA"
+if [[ "$MODE" == --pinned-fallback ]]; then
+  [[ "$(readlink -e -- "$ROOT/releases")" == "$ROOT/releases" && ! -L "$RELEASE" && "$PRE_SWITCH" != "$RELEASE" ]] || {
+    echo "Invalid or currently running candidate release path" >&2; exit 1;
+  }
+fi
 if [[ ! -d "$RELEASE" ]]; then
   git worktree add --detach "$RELEASE" "$SHA"
 fi
 [[ "$(git -C "$RELEASE" rev-parse HEAD)" == "$SHA" ]] || { echo "Release SHA mismatch" >&2; exit 1; }
+if [[ "$MODE" == --pinned-fallback ]]; then
+  status="$(git -C "$RELEASE" status --porcelain --untracked-files=all)"
+  [[ -z "$status" ]] || { echo "Candidate worktree dirty" >&2; exit 1; }
+  for layer in .env.local .env.production .env.production.local; do
+    [[ ! -e "$RELEASE/$layer" && ! -L "$RELEASE/$layer" ]] || {
+      echo "Unexpected candidate dotenv override" >&2; exit 1;
+    }
+  done
+fi
 # Use the same production env while keeping credentials outside the release tree.
 ln -sfn "$ENV_FILE" "$RELEASE/.env"
 # Ensure a fully isolated build, even when retrying an interrupted release.
 rm -rf "$RELEASE/.next"
 cd "$RELEASE"
-npm ci --no-audit --no-fund
-NODE_OPTIONS="--max-old-space-size=1536" NEXT_DEPLOY_VALIDATED_SHA="$SHA" npm run build
+if [[ "$MODE" == --pinned-fallback ]]; then
+  clean_env env -u NODE_ENV npm ci --no-audit --no-fund
+  clean_env env NODE_OPTIONS="--max-old-space-size=1536" NEXT_DEPLOY_VALIDATED_SHA="$SHA" npm run build >/dev/null 2>&1 ||
+    { echo "Pinned candidate build failed" >&2; exit 1; }
+else
+  npm ci --no-audit --no-fund
+  NODE_OPTIONS="--max-old-space-size=1536" NEXT_DEPLOY_VALIDATED_SHA="$SHA" npm run build
+fi
 [[ -s "$RELEASE/.next/BUILD_ID" ]] || { echo "Missing BUILD_ID" >&2; exit 1; }
 [[ -s "$RELEASE/.next/server/pages/_error.js" ]] || { echo "Incomplete server bundle" >&2; exit 1; }
 compgen -G "$RELEASE/.next/static/chunks/webpack-*.js" >/dev/null || { echo "Missing webpack chunks" >&2; exit 1; }
@@ -70,6 +145,9 @@ compgen -G "$RELEASE/.next/static/chunks/webpack-*.js" >/dev/null || { echo "Mis
 # First rollout uses the existing repository as the rollback target.
 OLD="$CURRENT"
 [[ -n "$OLD" ]] || OLD="$REPO"
+if [[ "$MODE" == --pinned-fallback ]]; then
+  OLD="$ROOT/rollback-artifacts/$PINNED_SHA"
+fi
 # Never activate without a separately usable rollback target.
 [[ "$OLD" != "$RELEASE" ]] || { echo "Rollback target is the candidate release" >&2; exit 1; }
 [[ -s "$OLD/.next/BUILD_ID" && -f "$OLD/ecosystem.config.cjs" && -f "$OLD/node_modules/next/dist/bin/next" ]] || {
@@ -78,25 +156,85 @@ OLD="$CURRENT"
 OLD_SHA="$(cat "$ROOT/state/deployed" 2>/dev/null || true)"
 restart_at() {
   local target="$1"
+  if [[ "$MODE" == --pinned-fallback ]]; then
+    clean_env pm2 delete kermanatari >/dev/null 2>&1 || true
+    pm2_web absent || return 1
+    clean_env env PORT="$PORT" HYBRID_CHECKOUT_ENABLED=false \
+      pm2 start "$target/ecosystem.config.cjs" --only kermanatari --update-env >/dev/null 2>&1
+    return
+  fi
   pm2 delete kermanatari >/dev/null 2>&1 || true
   pm2 start "$target/ecosystem.config.cjs" --only kermanatari --update-env
 }
 health() {
   local target="$1"
   local i status chunk
+  local -a curl_options=()
+  if [[ "$MODE" == --pinned-fallback ]]; then curl_options=(-q --noproxy '*'); fi
   [[ -s "$target/.next/BUILD_ID" ]] || { echo "Missing build for health target: $target" >&2; return 1; }
   chunk="$(find "$target/.next/static/chunks" -maxdepth 1 -name 'webpack-*.js' -type f -printf '%f\n' -quit)"
   [[ -n "$chunk" ]] || { echo "Missing webpack chunk for health target: $target" >&2; return 1; }
   for i in {1..15}; do
-    status="$(curl -sS -L --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/auth/login" 2>/dev/null || true)"
+    status="$(curl "${curl_options[@]}" -sS -L --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/auth/login" 2>/dev/null || true)"
     if [[ "$status" == 200 ]]; then
-      status="$(curl -sS --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/_next/static/chunks/$chunk" 2>/dev/null || true)"
+      status="$(curl "${curl_options[@]}" -sS --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/_next/static/chunks/$chunk" 2>/dev/null || true)"
       [[ "$status" == 200 ]] && return 0
     fi
     sleep 3
   done
   return 1
 }
+set_link() {
+  ln -sfn -- "$2" "$ROOT/$1.next" && mv -Tf -- "$ROOT/$1.next" "$ROOT/$1"
+}
+record_running() {
+  local running="$1" previous="$2" commit="$3"
+  pm2_web "$running" configured &&
+    set_link current "$running" &&
+    set_link previous "$previous" &&
+    printf '%s\n' "$commit" > "$ROOT/state/deployed.tmp" &&
+    mv -fT -- "$ROOT/state/deployed.tmp" "$ROOT/state/deployed" &&
+    clean_env pm2 save >/dev/null 2>&1 &&
+    rm -- "$TRANSITION"
+}
+if [[ "$MODE" == --pinned-fallback ]]; then
+  verify_pin candidate "$RELEASE"
+  verify_pin verify
+  pm2_web "$PRE_SWITCH" || { echo "Live PM2 process disagrees with the pre-switch release" >&2; exit 1; }
+  if [[ -f "$ROOT/state/deployed" ]]; then
+    [[ "$(cat "$ROOT/state/deployed")" == "$(git -C "$PRE_SWITCH" rev-parse HEAD)" ]] || {
+      echo "Recorded deployment disagrees with the pre-switch release" >&2; exit 1;
+    }
+  fi
+  printf 'candidate=%s\nfallback=%s\npreSwitch=%s\n' "$RELEASE" "$OLD" "$PRE_SWITCH" > "$TRANSITION.tmp"
+  mv -fT -- "$TRANSITION.tmp" "$TRANSITION"
+  echo "Activating validated candidate with pinned fallback"
+  if restart_at "$RELEASE" && health "$RELEASE" && pm2_web "$RELEASE" configured; then
+    if record_running "$RELEASE" "$OLD" "$SHA"; then echo "Healthy release: $SHA"; exit 0; fi
+    echo "CRITICAL: Candidate healthy but release state persistence failed; keep traffic closed" >&2
+    exit 1
+  fi
+  echo "Candidate unhealthy; restoring pinned fallback" >&2
+  if restart_at "$OLD" && health "$OLD" && pm2_web "$OLD" configured; then
+    if record_running "$OLD" "$PRE_SWITCH" "$PINNED_SHA"; then
+      echo "Pinned fallback healthy: $PINNED_SHA" >&2
+      exit 1
+    fi
+    echo "CRITICAL: Pinned fallback healthy but release state persistence failed; keep traffic closed" >&2
+    exit 1
+  fi
+  echo "CRITICAL: Candidate and pinned fallback failed; keep traffic closed" >&2
+  clean_env pm2 delete kermanatari >/dev/null 2>&1 || true
+  if pm2_web absent; then
+    rm -f -- "$ROOT/current" "$ROOT/state/deployed"
+    set_link previous "$PRE_SWITCH"
+    clean_env pm2 save --force >/dev/null 2>&1 || echo "CRITICAL: PM2 persistence failed" >&2
+  else
+    echo "CRITICAL: Unable to confirm the unhealthy PM2 web process stopped" >&2
+  fi
+  # Keep the transition marker to block unattended retries after an outage.
+  exit 1
+fi
 echo "Activating $SHA"
 if ! restart_at "$RELEASE" || ! health "$RELEASE"; then
   echo "Candidate unhealthy; restoring $OLD" >&2
