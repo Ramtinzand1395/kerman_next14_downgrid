@@ -5,6 +5,7 @@ import dbConnect from "@/lib/mongodb";
 import Order from "@/model/Order";
 import Product from "@/model/Product";
 import TempPayment from "@/model/TempPayment";
+import { historicalPaymentReview } from "@/lib/historical-payment-review.mjs";
 import User from "@/model/User";
 import { verifyHybridCheckout } from "@/lib/hybrid-checkout";
 import { verifyWalletCharge } from "@/lib/loyalty/wallet-charge-callback";
@@ -84,6 +85,10 @@ export async function GET(req: NextRequest) {
 
   try {
     await dbConnect();
+    const review = historicalPaymentReview();
+    if (authority && review?.tempPaymentIds.length && await TempPayment.exists({
+      authority, _id: { $in: review.tempPaymentIds },
+    })) return NextResponse.redirect(withPaymentQuery(baseUrl, "/payment-pending", { authority, review: "historical" }));
     const hybrid = authority ? await verifyHybridCheckout(authority, status) : null;
     if (hybrid) {
       const path = hybrid.status === "completed" ? "/payment-success"

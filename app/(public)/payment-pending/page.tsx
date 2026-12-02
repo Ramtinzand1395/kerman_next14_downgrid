@@ -17,6 +17,7 @@ interface PaymentPendingPageProps {
     authority?: string;
     refId?: string;
     hybrid?: string;
+    review?: string;
   };
 }
 
@@ -24,13 +25,15 @@ export default async function PaymentPendingPage({
   searchParams,
 }: PaymentPendingPageProps) {
   const params = searchParams;
+  const historical = params.review === "historical";
 
   return (
     <main className="mx-auto max-w-2xl p-6">
       <div className="rounded-2xl border border-amber-200 bg-amber-50 p-6 text-amber-900">
-        <h1 className="text-2xl font-bold">پرداخت ثبت شد، در حال بررسی ⏳</h1>
+        <h1 className="text-2xl font-bold">{historical ? "وضعیت پرداخت در حال بررسی است" : "پرداخت ثبت شد، در حال بررسی ⏳"}</h1>
         <p className="mt-3 text-sm leading-7">
-          {params.hybrid === "refund_required"
+          {historical ? "نتیجه پرداخت هنوز مشخص نیست. برای پیگیری با پشتیبانی تماس بگیرید."
+            : params.hybrid === "refund_required"
             ? "پرداخت درگاه تأیید شد. سفارش ثبت نشد و مبلغ درگاه در صف بررسی بازپرداخت است."
             : params.hybrid === "pending" ? "وضعیت پرداخت هنوز قطعی نیست. می‌توانید همین پرداخت را دوباره بررسی کنید."
             : "پرداخت شما ثبت شده است. تیم پشتیبانی وضعیت سفارش یا بازپرداخت را بررسی می‌کند."}

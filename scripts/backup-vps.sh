@@ -39,7 +39,3 @@ PARTIAL=""
 sha256sum "$OUT" > "$OUT.sha256"
 chmod 600 "$OUT" "$OUT.sha256"
 echo "Backup archive verified (dry run): $OUT"
-# Retention applies only after a new archive has passed validation.
-MAX=30; [[ "$MODE" == monthly ]] && MAX=12
-mapfile -t OLD < <(find "$DIR" -maxdepth 1 -type f -name 'mongo-*.archive.gz' -printf '%f\n' | sort -r | tail -n "+$((MAX+1))")
-for f in "${OLD[@]}"; do rm -f -- "$DIR/$f" "$DIR/$f.sha256"; done

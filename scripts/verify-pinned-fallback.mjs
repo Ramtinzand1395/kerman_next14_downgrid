@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { parseHistoricalPaymentReview } from "../lib/historical-payment-review.mjs";
 
 const rollbackSha = "abd93c22f3ec5ddab6c7683e6cdc9fd07243dd54";
 const origin = "https://kermanatari.ir";
@@ -87,11 +88,23 @@ function approvalFor(file, candidate, artifact) {
     && approval.rollbackSha === rollbackSha && approval.artifactPath === artifact
     && /^[0-9a-f]{64}$/.test(approval.artifactSha256)
     && expires > now && expires - now <= 60 * 60_000
-    && approval.paymentIngressControlled === true && approval.unresolvedPayments === 0,
-  "approval for this candidate and drained payment traffic");
+    && approval.paymentIngressControlled === true, "approval for this candidate and controlled payment ingress");
+  validatePaymentDrain(approval);
   requireCheck(process.platform === "linux" && process.versions.node === approval.nodeVersion
     && process.versions.node.split(".")[0] === "24" && process.arch === approval.arch, "Node.js runtime compatibility");
   return approval;
+}
+
+export function validatePaymentDrain(approval) {
+  const review = approval.historicalPaymentReview;
+  if (review === undefined) {
+    requireCheck(approval.unresolvedPayments === 0, "zero unresolved payments");
+    return null;
+  }
+  requireCheck(approval.unresolvedPayments === undefined && approval.liveUnresolvedPayments === 0
+    && approval.legacyPaymentWritersFenced === true && /^[A-Za-z0-9][A-Za-z0-9._/-]{2,119}$/.test(approval.reviewReference ?? ""),
+  "historical review approval and zero unresolved live payments");
+  return parseHistoricalPaymentReview(JSON.stringify(review));
 }
 
 function runtimeAt(release, envFile, approval, port) {
@@ -108,6 +121,10 @@ function runtimeAt(release, envFile, approval, port) {
 }
 
 export function validateRuntimeValues(env, approval, port) {
+  const approvedReview = validatePaymentDrain(approval);
+  const runtimeReview = parseHistoricalPaymentReview(env.HISTORICAL_PAYMENT_REVIEW);
+  const scope = (review) => review && [review.tempPaymentIds.toSorted(), review.walletChargeIds.toSorted()];
+  requireCheck(JSON.stringify(scope(approvedReview)) === JSON.stringify(scope(runtimeReview)), "approved historical review scope");
   const publicBuild = approval.publicBuild;
   const canonical = (value) => value === origin || value === origin + "/";
   const analytics = env.NEXT_PUBLIC_GA_MEASUREMENT_ID?.trim() || "";
@@ -120,6 +137,19 @@ export function validateRuntimeValues(env, approval, port) {
     && /^mongodb(?:\+srv)?:\/\//.test(env.MONGODB_URI || "") && env.NEXTAUTH_SECRET?.trim()
     && env.ZARINPAL_MERCHANT_ID?.trim(), "protected production runtime values");
   requireCheck(!env.PORT || env.PORT === port, "production listener port");
+}
+
+function verifyBackup(root, approval) {
+  const name = approval.backupArchive;
+  requireCheck(typeof name === "string" && /^mongo-\d{8}T\d{6}Z\.archive\.gz$/.test(name)
+    && /^[0-9a-f]{64}$/.test(approval.backupSha256 ?? ""), "approved fresh backup reference");
+  const archive = path.join(root, "backups", "predeploy", name);
+  protectedFile(archive);
+  const stat = fs.statSync(archive);
+  requireCheck(real(archive) === archive && stat.size > 0 && stat.mtimeMs <= Date.now()
+    && Date.now() - stat.mtimeMs < 24 * 60 * 60_000, "fresh protected backup archive");
+  const actual = execFileSync("sha256sum", ["--", archive], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  requireCheck(actual.split(" ")[0] === approval.backupSha256, "fresh backup digest");
 }
 
 export function compiledPublicSettings(artifact, approval) {
@@ -147,12 +177,21 @@ export function compiledPublicSettings(artifact, approval) {
 
 function main() {
   const [mode, root, envFileArg, approvalFile, candidate, port, release] = process.argv.slice(2);
+  if (mode === "release-digest") {
+    console.log(fingerprint(real(root)));
+    return;
+  }
   const artifact = artifactAt(root);
   if (mode === "fingerprint") {
     console.log(fingerprint(artifact));
   } else {
-    requireCheck(["verify", "candidate"].includes(mode) && /^[0-9]{2,5}$/.test(port), "verification input");
+    requireCheck(["verify", "candidate", "backup"].includes(mode) && /^[0-9]{2,5}$/.test(port), "verification input");
     const approval = approvalFor(approvalFile, candidate, artifact);
+    if (mode === "backup") {
+      verifyBackup(root, approval);
+      console.log("Fresh production backup verified");
+      return;
+    }
     const target = mode === "verify" ? artifact : real(release);
     if (mode === "verify") requireCheck(fingerprint(artifact) === approval.artifactSha256, "artifact digest");
     runtimeAt(target, real(envFileArg), approval, port);

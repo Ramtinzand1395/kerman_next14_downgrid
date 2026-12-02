@@ -5,7 +5,9 @@ umask 077
 SHA="${1:-}"
 [[ "$SHA" =~ ^[a-f0-9]{40}$ ]] || { echo "Expected full validated commit SHA" >&2; exit 2; }
 MODE="${2:-}"
-[[ "$#" -le 2 && ( -z "$MODE" || "$MODE" == --pinned-fallback ) ]] || exit 2
+PREPARED="${3:-}"
+[[ "$#" -le 3 && ( -z "$MODE" || "$MODE" == --pinned-fallback || "$MODE" == --prepare ) &&
+   ( -z "$PREPARED" || ( "$MODE" == --pinned-fallback && "$PREPARED" == --prepared ) ) ]] || exit 2
 REPO="${REPO_DIR:-$HOME/projects/kerman_next14_downgrid}"
 ROOT="${DEPLOY_ROOT:-$HOME/projects/kermanatari-deploy}"
 ENV_FILE="${PRODUCTION_ENV_FILE:-$REPO/.env}"
@@ -28,7 +30,7 @@ PIN_REQUIRED="$ROOT/state/require-pinned-fallback"
 TRANSITION="$ROOT/state/pinned-transition"
 [[ ! -e "$TRANSITION" && ! -L "$TRANSITION" ]] || { echo "Interrupted pinned deployment requires operator review" >&2; exit 1; }
 if [[ -e "$APPROVAL" || -L "$APPROVAL" || -e "$PIN_REQUIRED" || -L "$PIN_REQUIRED" ]]; then
-  [[ "$MODE" == --pinned-fallback ]] || { echo "Pinned fallback requires explicit manual deployment" >&2; exit 1; }
+  [[ "$MODE" == --pinned-fallback || "$MODE" == --prepare ]] || { echo "Pinned fallback requires explicit manual deployment" >&2; exit 1; }
 fi
 [[ -r "$ENV_FILE" ]] || { echo "Missing production .env" >&2; exit 1; }
 cd "$REPO"
@@ -59,7 +61,8 @@ fi
 PINNED_SHA=abd93c22f3ec5ddab6c7683e6cdc9fd07243dd54
 BACKUP_SCRIPT=""
 VERIFIER=""
-trap '[[ -z "$BACKUP_SCRIPT" ]] || rm -f -- "$BACKUP_SCRIPT"; [[ -z "$VERIFIER" ]] || rm -f -- "$VERIFIER"' EXIT
+VERIFY_DIR=""
+trap '[[ -z "$BACKUP_SCRIPT" ]] || rm -f -- "$BACKUP_SCRIPT"; if [[ -n "$VERIFY_DIR" ]]; then rm -f -- "$VERIFIER" "$VERIFY_DIR/lib/historical-payment-review.mjs"; rmdir -- "$VERIFY_DIR/scripts" "$VERIFY_DIR/lib" "$VERIFY_DIR"; fi' EXIT
 clean_env() {
   env -i HOME="$HOME" PATH="$PATH" USER="$(id -un)" LOGNAME="$(id -un)" \
     PM2_HOME="${PM2_HOME:-$HOME/.pm2}" NODE_ENV=production "$@" 9>&-
@@ -87,7 +90,7 @@ pm2_web() {
       }
     } catch { process.exit(1); }' "$1" "${2:-}" "$PORT"
 }
-if [[ "$MODE" == --pinned-fallback ]]; then
+if [[ "$MODE" == --pinned-fallback || "$MODE" == --prepare ]]; then
   ROOT="$(readlink -e -- "$ROOT")"
   TRANSITION="$ROOT/state/pinned-transition"
   ENV_FILE="$(readlink -e -- "$ENV_FILE")"
@@ -96,18 +99,29 @@ if [[ "$MODE" == --pinned-fallback ]]; then
     [[ ! -e "$scratch" && ! -L "$scratch" ]] || { echo "Existing deployment temporary state requires review" >&2; exit 1; }
   done
   PRE_SWITCH="$(readlink -e -- "${CURRENT:-$REPO}")"
-  VERIFIER="$(mktemp --suffix=.mjs)"
+  VERIFY_DIR="$(mktemp -d)"
+  VERIFIER="$VERIFY_DIR/scripts/verify-pinned-fallback.mjs"
+  mkdir -- "$VERIFY_DIR/scripts" "$VERIFY_DIR/lib"
   git show "$SHA:scripts/verify-pinned-fallback.mjs" > "$VERIFIER"
-  verify_pin verify
-  [[ ! -e "$ROOT/previous" || -L "$ROOT/previous" ]] || { echo "Invalid previous release pointer" >&2; exit 1; }
-  pm2_web "$PRE_SWITCH" || { echo "Live PM2 process disagrees with the pre-switch release" >&2; exit 1; }
+  git show "$SHA:lib/historical-payment-review.mjs" > "$VERIFY_DIR/lib/historical-payment-review.mjs"
+  if [[ "$MODE" == --pinned-fallback ]]; then
+    verify_pin verify
+    [[ ! -e "$ROOT/previous" || -L "$ROOT/previous" ]] || { echo "Invalid previous release pointer" >&2; exit 1; }
+    pm2_web "$PRE_SWITCH" || { echo "Live PM2 process disagrees with the pre-switch release" >&2; exit 1; }
+  fi
 fi
-# A failed backup is a hard stop, before any npm install/build.
-BACKUP_SCRIPT="$(mktemp)"
-git show "$SHA:scripts/backup-vps.sh" > "$BACKUP_SCRIPT"
-bash "$BACKUP_SCRIPT" predeploy
-RELEASE="$ROOT/releases/$SHA"
+# Reuse the approved fresh archive for a supervised release. Automatic
+# deployment still takes its own verified backup before installing or building.
 if [[ "$MODE" == --pinned-fallback ]]; then
+  verify_pin backup
+elif [[ -z "$MODE" ]]; then
+  BACKUP_SCRIPT="$(mktemp)"
+  git show "$SHA:scripts/backup-vps.sh" > "$BACKUP_SCRIPT"
+  bash "$BACKUP_SCRIPT" predeploy
+fi
+RELEASE="$ROOT/releases/$SHA"
+STAMP="$ROOT/state/prepared-$SHA"
+if [[ -n "$MODE" ]]; then
   [[ "$(readlink -e -- "$ROOT/releases")" == "$ROOT/releases" && ! -L "$RELEASE" && "$PRE_SWITCH" != "$RELEASE" ]] || {
     echo "Invalid or currently running candidate release path" >&2; exit 1;
   }
@@ -116,7 +130,7 @@ if [[ ! -d "$RELEASE" ]]; then
   git worktree add --detach "$RELEASE" "$SHA"
 fi
 [[ "$(git -C "$RELEASE" rev-parse HEAD)" == "$SHA" ]] || { echo "Release SHA mismatch" >&2; exit 1; }
-if [[ "$MODE" == --pinned-fallback ]]; then
+if [[ -n "$MODE" ]]; then
   status="$(git -C "$RELEASE" status --porcelain --untracked-files=all)"
   [[ -z "$status" ]] || { echo "Candidate worktree dirty" >&2; exit 1; }
   for layer in .env.local .env.production .env.production.local; do
@@ -125,22 +139,44 @@ if [[ "$MODE" == --pinned-fallback ]]; then
     }
   done
 fi
-# Use the same production env while keeping credentials outside the release tree.
-ln -sfn "$ENV_FILE" "$RELEASE/.env"
-# Ensure a fully isolated build, even when retrying an interrupted release.
-rm -rf "$RELEASE/.next"
 cd "$RELEASE"
-if [[ "$MODE" == --pinned-fallback ]]; then
-  clean_env env -u NODE_ENV npm ci --no-audit --no-fund
-  clean_env env NODE_OPTIONS="--max-old-space-size=1536" NEXT_DEPLOY_VALIDATED_SHA="$SHA" npm run build >/dev/null 2>&1 ||
-    { echo "Pinned candidate build failed" >&2; exit 1; }
+release_digest() { clean_env node "$VERIFIER" release-digest "$RELEASE"; }
+if [[ -n "$PREPARED" || ( "$MODE" == --prepare && -e "$STAMP" ) ]]; then
+  [[ -f "$STAMP" && ! -L "$STAMP" && -O "$STAMP" && "$(stat -c '%a' "$STAMP")" == 600 &&
+     "$(<"$STAMP")" =~ ^[0-9a-f]{64}$ &&
+     -L .env && "$(readlink -e .env)" == "$ENV_FILE" && "$(release_digest)" == "$(<"$STAMP")" ]] || {
+    echo "Prepared release verification failed; leave the active release unchanged" >&2; exit 1;
+  }
 else
-  npm ci --no-audit --no-fund
-  NODE_OPTIONS="--max-old-space-size=1536" NEXT_DEPLOY_VALIDATED_SHA="$SHA" npm run build
+  if [[ "$MODE" == --prepare ]]; then
+    [[ ! -e .next && ! -L .next && ! -e "$STAMP" && ! -L "$STAMP" ]] || {
+      echo "An unverified build is present; preserve it and inspect before continuing" >&2; exit 1;
+    }
+  else
+    rm -rf "$RELEASE/.next"
+  fi
+  ln -sfn "$ENV_FILE" "$RELEASE/.env"
+  if [[ -n "$MODE" ]]; then
+    clean_env env -u NODE_ENV npm ci --no-audit --no-fund
+    clean_env env NODE_OPTIONS="--max-old-space-size=1536" NEXT_DEPLOY_VALIDATED_SHA="$SHA" npm run build ||
+      { echo "Candidate build failed" >&2; exit 1; }
+  else
+    npm ci --no-audit --no-fund
+    NODE_OPTIONS="--max-old-space-size=1536" NEXT_DEPLOY_VALIDATED_SHA="$SHA" npm run build
+  fi
 fi
 [[ -s "$RELEASE/.next/BUILD_ID" ]] || { echo "Missing BUILD_ID" >&2; exit 1; }
 [[ -s "$RELEASE/.next/server/pages/_error.js" ]] || { echo "Incomplete server bundle" >&2; exit 1; }
 compgen -G "$RELEASE/.next/static/chunks/webpack-*.js" >/dev/null || { echo "Missing webpack chunks" >&2; exit 1; }
+if [[ "$MODE" == --prepare ]]; then
+  if [[ ! -e "$STAMP" ]]; then
+    digest="$(release_digest)"
+    [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || exit 1
+    (set -o noclobber; printf '%s\n' "$digest" > "$STAMP")
+  fi
+  echo "Prepared validated release $SHA; live application untouched"
+  exit 0
+fi
 # WARNING: PM2 fork mode has a short restart interruption. This is not zero-downtime.
 # First rollout uses the existing repository as the rollback target.
 OLD="$CURRENT"

@@ -9,6 +9,7 @@ import {
 } from "@/lib/loyalty/wallet-zarinpal";
 import WalletTransaction from "@/model/Loyalty Club/WalletTransaction";
 import TempPayment from "@/model/TempPayment";
+import { historicalPaymentReview } from "@/lib/historical-payment-review.mjs";
 import { chargeWalletSchema } from "@/validations/loyalty.validation";
 
 const schema = chargeWalletSchema.extend({ requestId: z.uuid() }).strict();
@@ -33,6 +34,9 @@ export async function POST(req: Request) {
     const id = new mongoose.Types.ObjectId(createHash("sha256").update(key).digest("hex").slice(0, 24));
     const scope = { _id: id, user: auth.userId, type: "charge", idempotencyKey: key };
     const existing = await WalletTransaction.findOne(scope).lean();
+    if (existing && historicalPaymentReview()?.walletChargeIds.includes(String(existing._id))) {
+      return errorResponse("درخواست شارژ قبلی در حال بررسی است.", 409, "CHARGE_UNDER_REVIEW");
+    }
 
     if (existing && (existing.amount !== amount || existing.chargeInitiation?.merchantFingerprint !== merchant.fingerprint)) {
       return errorResponse("اطلاعات این درخواست شارژ تغییر کرده است.", 409, "CHARGE_CONFLICT");

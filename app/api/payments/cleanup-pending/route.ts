@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { recoverHybridCheckouts } from "@/lib/hybrid-checkout";
 import dbConnect from "@/lib/mongodb";
 import TempPayment from "@/model/TempPayment";
+import { historicalPaymentReview } from "@/lib/historical-payment-review.mjs";
 
 export const dynamic = "force-dynamic";
 const leaseDurationMs = 10 * 60_000;
@@ -35,13 +36,15 @@ async function handler(req: Request) {
 
     try {
       const legacyOrders = { $nin: ["wallet_charge", "hybrid_checkout"] };
+      const historicalReview = historicalPaymentReview();
+      const activePayments = historicalReview?.tempPaymentIds.length ? { _id: { $nin: historicalReview.tempPaymentIds } } : {};
       // Keep exposed authorities available for late verification. The failed
       // TTL only applies when failedAt is a date.
       const failed = await TempPayment.updateMany({
-        status: "initiated", expiresAt: { $lte: now }, purpose: legacyOrders,
+        ...activePayments, status: "initiated", expiresAt: { $lte: now }, purpose: legacyOrders,
       }, { $set: { status: "failed", failedAt: null } });
       const review = await TempPayment.updateMany({
-        status: "paid_pending", expiresAt: { $lte: now }, purpose: legacyOrders,
+        ...activePayments, status: "paid_pending", expiresAt: { $lte: now }, purpose: legacyOrders,
       }, { $set: { status: "refund_required" } });
       const hybrid = await recoverHybridCheckouts();
       const result = { failedMatched: failed.matchedCount, refundMatched: review.matchedCount, hybrid };

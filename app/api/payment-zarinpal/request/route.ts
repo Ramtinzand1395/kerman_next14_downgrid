@@ -5,6 +5,7 @@ import { summarizeOrderMoney } from "@/lib/orderSummary";
 import { callWalletGateway, checkoutGatewayMinimum, WALLET_AUTHORITY } from "@/lib/loyalty/wallet-zarinpal";
 import Order from "@/model/Order";
 import TempPayment from "@/model/TempPayment";
+import { historicalPaymentReview } from "@/lib/historical-payment-review.mjs";
 import { authOptions } from "@/app/api/auth/[...nextauth]/options";
 import { getServerSession } from "next-auth";
 import { NextRequest, NextResponse } from "next/server";
@@ -34,6 +35,7 @@ export async function POST(req: NextRequest) {
   }
   try {
     await dbConnect();
+    const review = historicalPaymentReview();
 
     const payload: CheckoutPayload & { expectedTotalToman?: number } = await req.json();
     const idempotencyKey = req.headers.get("Idempotency-Key")?.trim() || null;
@@ -45,7 +47,7 @@ export async function POST(req: NextRequest) {
         if (payload.expectedTotalToman !== undefined && payload.expectedTotalToman !== stored.finalPrice) {
           return NextResponse.json({ success: false, error: "مبلغ درخواست با پرداخت موجود مطابقت ندارد." }, { status: 409 });
         }
-        if (stored.status === "initiated" && stored.expiresAt > new Date()) {
+        if (!review?.tempPaymentIds.includes(String(stored._id)) && stored.status === "initiated" && stored.expiresAt > new Date()) {
           return NextResponse.json({ success: true, authority: stored.authority,
             url: "https://payment.zarinpal.com/pg/StartPay/" + stored.authority, reused: true });
         }
@@ -96,7 +98,7 @@ export async function POST(req: NextRequest) {
       if (idempotencyKey && (error as { code?: number })?.code === 11000) {
         const winner = await TempPayment.findOne({ userId: session.user.id, idempotencyKey, status: "initiated",
           finalPrice, purpose: { $nin: ["hybrid_checkout", "wallet_charge"] } }).lean();
-        if (winner?.authority) return NextResponse.json({
+        if (winner?.authority && !review?.tempPaymentIds.includes(String(winner._id))) return NextResponse.json({
           success: true, authority: winner.authority, url: "https://payment.zarinpal.com/pg/StartPay/" + winner.authority, reused: true,
         });
       }

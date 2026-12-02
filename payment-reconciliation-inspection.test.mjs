@@ -5,6 +5,7 @@ import { MongoMemoryReplSet } from "mongodb-memory-server";
 import { inspectGateway, inspectOwner } from "./scripts/inspect-payment-reconciliation.mjs";
 import { reviewOwnerTestCharges, validateChargeManifest } from "./scripts/reconcile-owner-wallet-test-charges.mjs";
 import { auditFinancialReconciliation } from "./scripts/audit-financial-reconciliation.mjs";
+import { checkHistoricalPaymentReview } from "./scripts/check-historical-payment-review.mjs";
 
 test("private inspection and exact reconciliation guards on a local replica set", {
   skip: process.env.PAYMENT_RECONCILIATION_LOCAL_TESTS !== "true", timeout: 60_000,
@@ -33,7 +34,7 @@ test("private inspection and exact reconciliation guards on a local replica set"
     createdAt, updatedAt, idempotencyKey: "test-" + i,
   }));
   await db.collection("wallettransactions").insertMany(rows);
-  await db.collection("temppayments").insertOne({ userId: ownerId, status: "initiated", authority: syntheticAuthority,
+  const attempt = await db.collection("temppayments").insertOne({ userId: ownerId, status: "initiated", authority: syntheticAuthority,
     purpose: "order", gatewayAmount: 125_000, createdAt, updatedAt });
   const order = await db.collection("orders").insertOne({ user: ownerId, paymentStatus: "paid",
     paymentAuthority: syntheticAuthority, paymentRefId: syntheticReference, finalPrice: 12_500, createdAt });
@@ -82,12 +83,19 @@ test("private inspection and exact reconciliation guards on a local replica set"
   assert.deepEqual(gateway.report.initiatedRequests[0].matchingPaidOrderIds, [String(order.insertedId)]);
   assert.doesNotMatch(JSON.stringify(gateway), /synthetic-private/);
 
+  const review = { tempPaymentIds: [String(attempt.insertedId)], walletChargeIds: rows.map((row) => String(row._id)) };
+  assert.deepEqual(await checkHistoricalPaymentReview(db, review, now), { retainedPayments: 1, retainedCharges: 5 });
+  await assert.rejects(checkHistoricalPaymentReview(db, { ...review, walletChargeIds: review.walletChargeIds.slice(0, 4) }, now),
+    /outside the approved historical review scope/);
+  assert.equal((await db.collection("temppayments").findOne({ _id: attempt.insertedId })).status, "initiated");
+
   const payment = await db.collection("temppayments").insertOne({ userId: ownerId, idempotencyKey: rows[0].idempotencyKey });
   await assert.rejects(read((s) => inspectOwner(db, selection, s, now)), /owner_charge_evidence_conflict/);
   await assert.rejects(reviewOwnerTestCharges(db, draft, { now }), /charge_has_payment_record/);
   await db.collection("temppayments").deleteOne({ _id: payment.insertedId });
   const log = await db.collection("walletlogs").insertOne({ transaction: rows[0]._id, success: true, action: "credit_charge" });
   await assert.rejects(reviewOwnerTestCharges(db, draft, { now }), /charge_has_wallet_settlement_log/);
+  await assert.rejects(checkHistoricalPaymentReview(db, review, now), /conflicting local evidence/);
   await db.collection("walletlogs").deleteOne({ _id: log.insertedId });
   const apply = () => client.withSession((session) => session.withTransaction(
     () => reviewOwnerTestCharges(db, draft, { session, approval: "TEST-CHANGE", now }),

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { compiledPublicSettings, fingerprint, validateRuntimeValues } from "./scripts/verify-pinned-fallback.mjs";
+import { compiledPublicSettings, fingerprint, validatePaymentDrain, validateRuntimeValues } from "./scripts/verify-pinned-fallback.mjs";
 
 const windows = process.platform === "win32";
 const bash = windows ? join(process.env.ProgramFiles || "C:/Program Files", "Git", "bin", "bash.exe") : "bash";
@@ -41,7 +41,7 @@ test("compiled public settings and artifact content are checked independently", 
 });
 
 test("protected runtime and public inputs fail closed without including their values", () => {
-  const approval = { publicBuild: { siteOrigin: "https://kermanatari.ir", baseUrl: "", analyticsId: "" } };
+  const approval = { unresolvedPayments: 0, publicBuild: { siteOrigin: "https://kermanatari.ir", baseUrl: "", analyticsId: "" } };
   const env = {
     SITE_URL: "https://kermanatari.ir", NEXTAUTH_URL: "https://kermanatari.ir",
     HYBRID_CHECKOUT_ENABLED: "false", MONGODB_URI: "mongodb://private-credential",
@@ -55,4 +55,14 @@ test("protected runtime and public inputs fail closed without including their va
       return true;
     });
   }
+  const historicalPaymentReview = { tempPaymentIds: ["1".repeat(24)], walletChargeIds: ["2".repeat(24)] };
+  const held = { publicBuild: approval.publicBuild, historicalPaymentReview,
+    reviewReference: "review/legacy-payments", liveUnresolvedPayments: 0, legacyPaymentWritersFenced: true };
+  assert.deepEqual(validatePaymentDrain(held), historicalPaymentReview);
+  for (const changes of [{ liveUnresolvedPayments: 1 }, { legacyPaymentWritersFenced: false }, { unresolvedPayments: 0 },
+    { historicalPaymentReview: { ...historicalPaymentReview, tempPaymentIds: ["x"] } }]) {
+    assert.throws(() => validatePaymentDrain({ ...held, ...changes }));
+  }
+  assert.throws(() => validateRuntimeValues(env, held, "3000"), /approved historical review scope/);
+  validateRuntimeValues({ ...env, HISTORICAL_PAYMENT_REVIEW: JSON.stringify(historicalPaymentReview) }, held, "3000");
 });

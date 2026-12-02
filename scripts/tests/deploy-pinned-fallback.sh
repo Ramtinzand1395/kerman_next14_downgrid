@@ -37,6 +37,7 @@ case " $* " in
     *) printf '%040d\n' 0 | tr 0 1 ;;
   esac ;;
   *" show "*verify-pinned-fallback.mjs*) echo '# mock verifier' ;;
+  *" show "*historical-payment-review.mjs*) echo '# mock review helper' ;;
   *" show "*backup-vps.sh*) printf 'echo backup >> "$HOME/events"\n' ;;
   *" worktree add "*) mkdir -p "$4" ;;
   *) exit 99 ;;
@@ -46,7 +47,8 @@ GIT
 #!/usr/bin/env bash
 case "$1" in
   ci) mkdir -p node_modules/next/dist/bin; touch node_modules/next/dist/bin/next ;;
-  run) mkdir -p .next/server/pages .next/static/chunks
+  run) echo build >> "$HOME/events"
+    mkdir -p .next/server/pages .next/static/chunks
     printf build > .next/BUILD_ID
     printf error > .next/server/pages/_error.js
     touch ecosystem.config.cjs .next/static/chunks/webpack-test.js ;;
@@ -60,6 +62,10 @@ if [[ "$1" == -e ]]; then
   exit
 fi
 case "$2" in
+  release-digest)
+    sha256sum "$3/.next/BUILD_ID" | cut -d ' ' -f 1 ;;
+  backup)
+    test ! -f "$HOME/backup-error" || exit 1 ;;
   verify)
     test -f "$5" || { echo 'Mock approval missing' >&2; exit 1; }
     test -d "$3/rollback-artifacts/abd93c22f3ec5ddab6c7683e6cdc9fd07243dd54" || { echo 'Mock artifact missing' >&2; exit 1; }
@@ -118,6 +124,19 @@ fixture candidate
 run --pinned-fallback || { cat "$HOME/result"; exit 1; }
 state "$release" "$artifact" "$candidate"
 
+fixture prepared
+run --prepare || { cat "$HOME/result"; exit 1; }
+unchanged
+run --prepare || { cat "$HOME/result"; exit 1; }
+[[ "$(grep -c '^build$' "$HOME/events")" == 1 ]]
+printf changed > "$release/.next/BUILD_ID"
+failed --pinned-fallback --prepared
+unchanged
+printf build > "$release/.next/BUILD_ID"
+run --pinned-fallback --prepared || { cat "$HOME/result"; exit 1; }
+state "$release" "$artifact" "$candidate"
+[[ "$(grep -c '^build$' "$HOME/events")" == 1 ]]
+
 fixture fallback
 touch "$HOME/bad-candidate"
 failed --pinned-fallback
@@ -156,6 +175,11 @@ fixture candidate_config
 touch "$HOME/candidate-error"
 failed --pinned-fallback
 has "Mock candidate config mismatch"
+unchanged
+
+fixture backup
+touch "$HOME/backup-error"
+failed --pinned-fallback
 unchanged
 
 fixture explicit_approval
