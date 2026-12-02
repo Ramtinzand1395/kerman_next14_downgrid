@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { MongoClient } from "mongodb";
+import { chargeLedgerEvidence, ownerChargeAmountToman, ownerChargeEvidenceHash, validateChargeScope } from "./reconcile-owner-wallet-test-charges.mjs";
 
 const credits = new Set(["charge", "refund", "cashback", "gift", "referral_reward", "spin_reward", "mission_reward"]);
 const debits = new Set(["payment", "expire", "reward_reversal"]);
@@ -10,7 +11,6 @@ const money = (value) => Number.isSafeInteger(value) && value >= 0;
 const date = (value) => value instanceof Date && Number.isFinite(value.getTime());
 const id = (value) => value?._bsontype === "ObjectId" ? value.toHexString() : undefined;
 const same = (left, right) => Boolean(id(left)) && id(left) === id(right);
-const empty = (value) => value == null || value === "";
 const keyPresent = (value) => typeof value === "string" && value.trim().length > 0;
 const sum = (rows, field) => rows.reduce((total, row) => total + (money(row?.[field]) ? BigInt(row[field]) : 0n), 0n);
 const tally = () => ({ count: 0, amountToman: 0n });
@@ -425,8 +425,7 @@ function auditCreditSources(wallets, transactions, logs, attempts, now) {
   return result;
 }
 
-function auditCharges(transactions, wallets, payments, manifest, now) {
-  const expectedAmount = 100_000;
+function auditCharges(transactions, wallets, payments, logs, manifest, now) {
   const report = {
     ownerReported: { count: 4, amountToman: "400000" },
     scope: manifest ? "exact_manifest" : "amount_and_status_candidates_only",
@@ -435,20 +434,30 @@ function auditCharges(transactions, wallets, payments, manifest, now) {
   };
   const walletById = new Map(wallets.map((row) => [id(row._id), row]));
   const linked = new Set(payments.map((row) => id(row.walletTransaction)).filter(Boolean));
-  const wanted = new Set(manifest?.charges.map((row) => row.transactionId));
-  const candidates = transactions.filter((row) => row.type === "charge" && row.amount === expectedAmount);
-  const noEvidence = (row) => empty(row.gateway?.authority) && empty(row.gateway?.refId) && !linked.has(id(row._id));
+  const paymentKeys = groupBy(payments, (row) => id(row.userId) && typeof row.idempotencyKey === "string" && row.idempotencyKey
+    ? JSON.stringify([id(row.userId), row.idempotencyKey]) : undefined);
+  const settledLogs = new Set(logs.filter((row) => row.success === true && (row.action === "credit_charge"
+    || (typeof row.balanceBefore === "number" && typeof row.balanceAfter === "number" && row.balanceBefore !== row.balanceAfter)))
+    .map((row) => id(row.transaction)).filter(Boolean));
+  const wanted = new Map(manifest?.charges.map((row) => [row.transactionId, row]));
+  const candidates = transactions.filter((row) => row.type === "charge" && row.amount === ownerChargeAmountToman);
+  const noEvidence = (row) => !Object.values(chargeLedgerEvidence(row, now)).some(Boolean)
+    && !linked.has(id(row._id)) && !settledLogs.has(id(row._id))
+    && !paymentKeys.has(JSON.stringify([id(row.user), row.idempotencyKey]));
   const pending = (row) => row.status === "pending" && noEvidence(row) && date(row.updatedAt)
-    && now.getTime() - row.updatedAt.getTime() >= 86_400_000
-    && (row.chargeInitiation?.leaseUntil == null
-      || (date(row.chargeInitiation.leaseUntil) && row.chargeInitiation.leaseUntil <= now));
+    && row.meta?.ownerTestChargeReconciliation == null && now.getTime() - row.updatedAt.getTime() >= 86_400_000;
   for (const row of candidates) {
     if (pending(row)) add(report.agedPendingWithoutGatewayEvidence, row.amount);
-    if (!wanted.has(id(row._id)) || id(row.user) !== manifest?.ownerId
-      || id(walletById.get(id(row.wallet))?.user) !== manifest.ownerId) continue;
+    const entry = wanted.get(id(row._id));
+    if (!entry || id(row.user) !== entry.ownerId || id(row.wallet) !== entry.walletId
+      || id(walletById.get(entry.walletId)?.user) !== entry.ownerId) continue;
     wanted.delete(id(row._id));
-    if (pending(row)) add(report.manifestMatches, row.amount);
-    else if (row.status === "failed" && noEvidence(row) && row.meta?.ownerTestChargeReconciliation?.reason === "owner_test_no_gateway_payment") {
+    const createdMatches = date(row.createdAt) && row.createdAt.toISOString() === entry.expectedCreatedAt;
+    const marker = row.meta?.ownerTestChargeReconciliation;
+    if (createdMatches && pending(row) && row.updatedAt.toISOString() === entry.expectedUpdatedAt) {
+      add(report.manifestMatches, row.amount);
+    } else if (createdMatches && row.status === "failed" && noEvidence(row)
+      && marker?.reason === "owner_test_no_gateway_payment" && marker.evidenceHash === ownerChargeEvidenceHash(entry)) {
       add(report.manifestAlreadyMarked, row.amount);
     } else add(report.manifestOtherStatusOrGatewayEvidence, row.amount);
   }
@@ -473,8 +482,8 @@ function auditGatewayPayments(payments) {
 const projections = {
   wallets: { user: 1, balance: 1, expiringCredits: 1, appliedCreditKeys: 1 },
   wallettransactions: { wallet: 1, user: 1, type: 1, status: 1, amount: 1, balanceAfter: 1, idempotencyKey: 1,
-    ref: 1, reservationId: 1, expiresAt: 1, "gateway.authority": 1, "gateway.refId": 1, "chargeInitiation.leaseUntil": 1,
-    "meta.creditSources": 1, "meta.ownerTestChargeReconciliation.reason": 1, createdAt: 1, updatedAt: 1 },
+    ref: 1, reservationId: 1, expiresAt: 1, gateway: 1, chargeInitiation: 1,
+    "meta.creditSources": 1, "meta.ownerTestChargeReconciliation": 1, createdAt: 1, updatedAt: 1 },
   walletlogs: { wallet: 1, user: 1, action: 1, success: 1, amount: 1, balanceBefore: 1, balanceAfter: 1, transaction: 1, createdAt: 1 },
   orders: { user: 1, status: 1, paymentStatus: 1, paymentGateway: 1, totalPrice: 1, couponDiscount: 1, shippingCost: 1,
     finalPrice: 1, walletPaidAmount: 1, gatewayPaidAmount: 1,
@@ -502,18 +511,8 @@ async function loadSnapshot(db, session, consistency) {
   return rows;
 }
 
-function validateOwnerManifest(manifest) {
-  const objectId = /^[a-f0-9]{24}$/;
-  if (typeof manifest?.ownerId !== "string" || !objectId.test(manifest.ownerId) || !Array.isArray(manifest.charges)
-    || manifest.charges.length !== 4
-    || !manifest.charges.every((row) => typeof row?.transactionId === "string" && objectId.test(row.transactionId))
-    || new Set(manifest.charges.map((row) => row.transactionId)).size !== 4) {
-    throw new Error("invalid_owner_manifest");
-  }
-}
-
 export async function auditFinancialReconciliation(client, database, { allowInconsistent = false, ownerManifest, now = new Date() } = {}) {
-  if (ownerManifest !== undefined) validateOwnerManifest(ownerManifest);
+  if (ownerManifest !== undefined) validateChargeScope(ownerManifest);
   const db = client.db(database);
   let consistency = "snapshot";
   let rows;
@@ -546,7 +545,7 @@ export async function auditFinancialReconciliation(client, database, { allowInco
         ? JSON.stringify([id(row.userId), row.idempotencyKey]) : undefined, "finalPrice"),
       legacyWalletRequests: summarizeKeys(legacy, (row) => keyPresent(row.fingerprint) ? row.fingerprint : undefined),
     },
-    ownerTestCharges: auditCharges(ledger, wallets, payments, ownerManifest, now),
+    ownerTestCharges: auditCharges(ledger, wallets, payments, logs, ownerManifest, now),
   };
 }
 
@@ -582,7 +581,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     await main();
   } catch (error) {
-    const reason = ["explicit_database_mismatch", "invalid_owner_manifest", "audit_row_limit_exceeded"].includes(error?.message)
+    const reason = ["explicit_database_mismatch", "invalid_owner_accounts", "invalid_charge_manifest", "audit_row_limit_exceeded"].includes(error?.message)
       ? error.message : "audit_could_not_complete";
     console.error(JSON.stringify({ status: "failed", reason, ...(Number.isInteger(error?.code) ? { code: error.code } : {}) }));
     process.exitCode = 1;

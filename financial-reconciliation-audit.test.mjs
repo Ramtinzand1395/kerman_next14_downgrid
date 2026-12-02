@@ -34,6 +34,7 @@ test("replica-set financial audit only reads one snapshot and emits aggregates",
   try {
     const db = client.db();
     const user = new ObjectId(), wallet = new ObjectId(), unknownWallet = new ObjectId();
+    const secondOwner = new ObjectId();
     const unexplainedWallet = new ObjectId(), ambiguousWallet = new ObjectId();
     const order = new ObjectId(), held = new ObjectId(), released = new ObjectId();
     const gift = new ObjectId();
@@ -41,7 +42,7 @@ test("replica-set financial audit only reads one snapshot and emits aggregates",
     const expiry = new Date(Date.UTC(2026, 11, 4));
     await db.collection("wallets").insertMany([
       { _id: wallet, user, balance: 1190, expiringCredits: [{ sourceTx: gift, amount: 120, expiresAt: expiry }] },
-      { _id: unknownWallet, user, balance: 99, expiringCredits: [{ amount: 10, expiresAt: time(0) }] },
+      { _id: unknownWallet, user: secondOwner, balance: 99, expiringCredits: [{ amount: 10, expiresAt: time(0) }] },
       { _id: unexplainedWallet, user, balance: 290 },
       { _id: ambiguousWallet, user, balance: 30, appliedCreditKeys: ["unmatched-legacy-key"] },
     ]);
@@ -68,7 +69,8 @@ test("replica-set financial audit only reads one snapshot and emits aggregates",
       { wallet: ambiguousWallet, user, success: true, amount: 10, balanceBefore: 5, balanceAfter: 15 },
     ]);
     const charges = Array.from({ length: 4 }, (_, i) =>
-      transaction(20 + i, { type: "charge", status: "pending", amount: 100_000 }));
+      transaction(20 + i, { type: "charge", status: "pending", amount: 100_000,
+        ...(i >= 2 ? { user: secondOwner, wallet: unknownWallet } : {}) }));
     await db.collection("wallettransactions").insertMany([
       ...events.map(([row]) => row), ...charges,
       transaction(30, { wallet: ambiguousWallet, type: "admin_adjust", amount: 10, idempotencyKey: "duplicate-private" }),
@@ -92,7 +94,10 @@ test("replica-set financial audit only reads one snapshot and emits aggregates",
     ]);
     await db.collection("temppayments").insertOne({ userId: user, purpose: "hybrid_checkout", status: "completed",
       authority: "private-gateway-authority", gatewayAmount: 1000 });
-    const manifest = { ownerId: String(user), charges: charges.map((row) => ({ transactionId: String(row._id) })) };
+    const manifest = { ownerIds: [String(user), String(secondOwner)], charges: charges.map((row) => ({
+      transactionId: String(row._id), ownerId: String(row.user), walletId: String(row.wallet), amountToman: row.amount,
+      expectedCreatedAt: row.createdAt.toISOString(), expectedUpdatedAt: row.updatedAt.toISOString(),
+    })) };
     const commands = [];
     client.on("commandStarted", (event) => commands.push(event));
     const report = await auditFinancialReconciliation(client, db.databaseName, { ownerManifest: manifest, now: time(2880) });

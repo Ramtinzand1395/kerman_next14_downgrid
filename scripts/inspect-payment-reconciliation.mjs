@@ -4,11 +4,9 @@ import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { MongoClient, ObjectId } from "mongodb";
-import { inspectChargeLinks } from "./reconcile-owner-wallet-test-charges.mjs";
+import { inspectChargeLinks, ownerChargeAmountToman, validateChargeScope, validateOwnerAccounts, validateOwnerSelections } from "./reconcile-owner-wallet-test-charges.mjs";
 
-const objectId = /^[a-f0-9]{24}$/;
 const limit = 50;
-const amount = 100_000;
 const validDate = (value) => value instanceof Date && Number.isFinite(value.getTime());
 const time = (value) => validDate(value) ? value.toISOString() : null;
 const money = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
@@ -16,19 +14,20 @@ const authority = (value) => typeof value === "string" && value.trim() ? value :
 const digest = (value) => value == null ? null : createHash("sha256").update(String(value)).digest("hex");
 
 export async function inspectOwner(db, selection, session, now = new Date()) {
-  const { ownerId, transactionIds } = selection ?? {};
-  const exact = transactionIds !== undefined;
-  if (typeof ownerId !== "string" || !objectId.test(ownerId) || (exact && (!Array.isArray(transactionIds)
-    || transactionIds.length !== 4 || new Set(transactionIds).size !== 4
-    || !transactionIds.every((id) => typeof id === "string" && objectId.test(id))))) {
-    throw new Error("invalid_owner_selection");
+  const { ownerIds, charges } = selection ?? {};
+  const exact = charges !== undefined;
+  if (exact) validateOwnerSelections(ownerIds, charges);
+  else validateOwnerAccounts(ownerIds);
+  const owners = ownerIds.map((id) => new ObjectId(id));
+  for (const owner of owners) {
+    if (!await db.collection("users").findOne({ _id: owner }, { session, projection: { _id: 1 } })) {
+      throw new Error("owner_not_found");
+    }
   }
-  const owner = new ObjectId(ownerId);
-  if (!await db.collection("users").findOne({ _id: owner }, { session, projection: { _id: 1 } })) {
-    throw new Error("owner_not_found");
-  }
-  const scope = { user: owner, type: "charge", amount, status: "pending" };
-  if (exact) scope._id = { $in: transactionIds.map((id) => new ObjectId(id)) };
+  const scope = { user: { $in: owners }, type: "charge", amount: ownerChargeAmountToman, status: "pending" };
+  if (exact) scope.$or = charges.map(({ transactionId, ownerId }) => ({
+    _id: new ObjectId(transactionId), user: new ObjectId(ownerId),
+  }));
   const rows = await db.collection("wallettransactions").find(scope, {
     session, projection: { wallet: 1, user: 1, status: 1, type: 1, amount: 1, idempotencyKey: 1, createdAt: 1,
       updatedAt: 1, gateway: 1, chargeInitiation: 1, balanceAfter: 1, "ref.item": 1, reservationId: 1,
@@ -37,23 +36,28 @@ export async function inspectOwner(db, selection, session, now = new Date()) {
   if (rows.length > limit || (exact && rows.length !== 4)) throw new Error("owner_scope_changed_or_too_large");
   const checks = [];
   for (const row of rows) {
-    const links = await inspectChargeLinks(db, row, owner, session, now);
+    const links = await inspectChargeLinks(db, row, row.user, session, now);
     const timestampsValid = validDate(row.createdAt) && validDate(row.updatedAt) && row.createdAt <= row.updatedAt;
     const eligibleLocally = timestampsValid && now - row.updatedAt >= 86_400_000
-      && row.meta?.ownerTestChargeReconciliation == null && links.ownedWallet
+      && row.meta?.ownerTestChargeReconciliation == null && row.user instanceof ObjectId && links.ownedWallet
       && !Object.entries(links).some(([key, value]) => key !== "ownedWallet" && value);
     checks.push({
-      transactionId: String(row._id), type: row.type, amountToman: row.amount, status: row.status,
+      transactionId: String(row._id), ownerId: String(row.user), walletId: row.wallet instanceof ObjectId ? String(row.wallet) : null,
+      type: row.type, amountToman: row.amount, status: row.status,
       expectedCreatedAt: time(row.createdAt), expectedUpdatedAt: time(row.updatedAt), ...links, eligibleLocally,
     });
   }
   if (exact && checks.some((row) => !row.eligibleLocally)) throw new Error("owner_charge_evidence_conflict");
-  const report = { ownerId, inspectedAt: now.toISOString(), checks };
-  if (exact) report.charges = checks.map(({ transactionId, expectedCreatedAt, expectedUpdatedAt }) => ({
-    transactionId, expectedCreatedAt, expectedUpdatedAt, gatewayFinding: null, checkedAt: null, evidenceRef: null,
-  }));
+  const report = { ownerIds, inspectedAt: now.toISOString(), checks };
+  if (exact) {
+    report.charges = checks.map(({ transactionId, ownerId, walletId, amountToman, expectedCreatedAt, expectedUpdatedAt }) => ({
+      transactionId, ownerId, walletId, amountToman, expectedCreatedAt, expectedUpdatedAt,
+      gatewayFinding: null, checkedAt: null, evidenceRef: null,
+    }));
+    validateChargeScope(report);
+  }
   return { report, summary: { matched: rows.length, locallyEligible: checks.filter((row) => row.eligibleLocally).length,
-    totalToman: rows.length * amount, merchantEvidencePending: true } };
+    totalToman: rows.length * ownerChargeAmountToman, merchantEvidencePending: true } };
 }
 
 export async function inspectGateway(db, session, now = new Date()) {

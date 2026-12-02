@@ -1,6 +1,6 @@
 # Payment readiness migration
 
-The owner-provided read-only audit reported replica-set database `test`, 1,049 users, 5 orders, and 17 wallets. The audited financial inconsistency and email duplicate counters were zero. Four pending owner test charges of 100,000 toman each lacked a local gateway authority. Their aggregate face value is 400,000 toman. Gateway settlement still requires independent confirmation.
+The owner-provided read-only audit reported replica-set database `test`, 1,049 users, 5 orders, and 17 wallets. The audited financial inconsistency and email duplicate counters were zero. Four pending owner test charges of 100,000 toman each lacked a local gateway authority. Read-only inspection identified two transactions on each of two owner-confirmed accounts. Their aggregate face value is 400,000 toman. Gateway settlement still requires independent confirmation.
 
 The migration has separate `indexes` and `charges` operations. Both default to dry-run. Each production apply requires a separately approved change ID, an explicit `--apply`, the expected database in `--database`, and a dedicated write credential. The change ID is for the audit trail. Approval itself must be obtained through the owner's change process. Keep `HYBRID_CHECKOUT_ENABLED=false` throughout. This procedure does not release an application version.
 
@@ -100,11 +100,11 @@ The apply checks all nine indexes are `present`. Confirm the same in the final r
 
 ## The four owner test charges
 
-The owner identified four personal attempts of 100,000 toman each and confirmed making no payment. Owner confirmation establishes scope. Independent merchant evidence must still rule out a successful or still-settleable payment for each attempt. A missing local authority, an old pending status, or a zero wallet balance is insufficient.
+The owner confirmed both accounts belong to the same person, with two personal attempts of 100,000 toman on each account and no payment made. Owner confirmation establishes scope. Independent merchant evidence must still rule out a successful or still-settleable payment for each attempt. A missing local authority, an old pending status, or a zero wallet balance is insufficient.
 
 ### Identify the exact four and prepare the private draft
 
-Run on the VPS from the existing reviewed audit checkout. Use Node 24 with the already installed MongoDB driver. Verify the approved production Atlas SRV host in the Atlas console for Cluster0 and use the read-only identity for database `test`. Keep the incident directory and its reports private. Resolve the owner's actual User ObjectId from the owner's authenticated account or an authorized administrator lookup. Enter only the ObjectId. Do not select by amount alone.
+Run on the VPS from the existing reviewed audit checkout. Use Node 24 with the already installed MongoDB driver. Verify the approved production Atlas SRV host in the Atlas console for Cluster0 and use the read-only identity for database `test`. Keep the incident directory and its reports private. Resolve both User ObjectIds from the owner's authenticated accounts or an authorized administrator lookup. Enter only the verified ObjectIds. Do not select by amount alone.
 
 ```bash
 set +x
@@ -119,37 +119,47 @@ case_dir=$(mktemp -d "$private/owner-charge-case.XXXXXXXX")
 printf 'Private case directory: %s\n' "$case_dir"
 read -r -p 'Approved production Atlas SRV host: ' atlas_host
 [[ "$atlas_host" =~ ^[a-z0-9.-]+\.mongodb\.net$ ]]
-read -rs -p 'Verified owner User ObjectId: ' owner_id
-printf '\n'
-[[ "$owner_id" =~ ^[a-f0-9]{24}$ ]]
-printf '%s\n' "$owner_id" | jq -Rn '{ownerId:input}' > "$case_dir/owner.json"
+owner_ids=()
+for n in 1 2; do
+  read -rs -p "Verified User ObjectId for account $n: " owner_id
+  printf '\n'
+  [[ "$owner_id" =~ ^[a-f0-9]{24}$ ]]
+  owner_ids+=("$owner_id")
+done
+[[ "${owner_ids[0]}" != "${owner_ids[1]}" ]]
+printf '%s\n' "${owner_ids[@]}" | jq -Rn '{ownerIds:[inputs]}' > "$case_dir/owners.json"
 unset owner_id
 
 env -u MONGODB_URI -u NODE_OPTIONS node --env-file="$audit" \
   scripts/inspect-payment-reconciliation.mjs owner --atlas-host "$atlas_host" \
-  --selection "$case_dir/owner.json" --output "$case_dir/candidates.json"
+  --selection "$case_dir/owners.json" --output "$case_dir/candidates.json"
 ```
 
 Open `candidates.json` privately. Match the four exact transaction IDs to the owner's records, `charge` type, `pending` status, amount, creation and last update timestamps in UTC, and wallet ownership. Review local evidence flags for each entry. Exclude unrelated or ambiguous attempts even if they have the same amount. If the owner cannot establish which four IDs are in scope, stop. Enter the four privately identified IDs to refresh them in a single read-only snapshot and create the draft:
 
 ```bash
 charge_ids=()
-for n in 1 2 3 4; do
-  read -rs -p "Reviewed transaction ID $n: " charge_id
-  printf '\n'
-  [[ "$charge_id" =~ ^[a-f0-9]{24}$ ]]
-  charge_ids+=("$charge_id")
+for account in 1 2; do
+  for n in 1 2; do
+    read -rs -p "Reviewed transaction ID $n for account $account: " charge_id
+    printf '\n'
+    [[ "$charge_id" =~ ^[a-f0-9]{24}$ ]]
+    charge_ids+=("$charge_id")
+  done
 done
-{ jq -r .ownerId "$case_dir/owner.json"; printf '%s\n' "${charge_ids[@]}"; } | \
-  jq -Rn '{ownerId:input,transactionIds:[inputs]}' > "$case_dir/exact-four.json"
-unset charge_id charge_ids
+printf '%s\n' "${owner_ids[@]}" "${charge_ids[@]}" |
+  jq -Rn '[inputs] | {ownerIds:.[0:2],charges:[
+    {ownerId:.[0],transactionId:.[2]}, {ownerId:.[0],transactionId:.[3]},
+    {ownerId:.[1],transactionId:.[4]}, {ownerId:.[1],transactionId:.[5]}
+  ]}' > "$case_dir/exact-four.json"
+unset charge_id charge_ids owner_ids
 manifest="$case_dir/owner-charge-manifest.json"
 env -u MONGODB_URI -u NODE_OPTIONS node --env-file="$audit" \
   scripts/inspect-payment-reconciliation.mjs owner --atlas-host "$atlas_host" \
   --selection "$case_dir/exact-four.json" --output "$manifest"
 ```
 
-The draft requires four distinct rows, each unchanged in scope, at least 24 hours since its last update, and free of detected authority, reference, live lease, linked TempPayment, and wallet settlement evidence. It leaves `checkedAt`, `gatewayFinding` and `evidenceRef` empty on purpose. The migration will reject the draft until those fields have been populated with reviewed evidence.
+Regenerate any single-account draft with this procedure. The draft requires four distinct rows and exactly two per confirmed account. Each row pins its transaction, User and wallet ObjectIds, 100,000 toman amount, and both timestamps. Wallet ownership is verified independently for each row. Each row must remain unchanged in scope, at least 24 hours since its last update, and free of detected authority, reference, live lease, linked TempPayment, and wallet settlement evidence. It leaves `checkedAt`, `gatewayFinding` and `evidenceRef` empty on purpose. The migration will reject the draft until those fields have been populated with reviewed evidence.
 
 ### Merchant evidence, dry run and separately approved apply
 
@@ -159,7 +169,7 @@ For each of the four rows, look up **1,000,000 rial** in the independent Zarinpa
 - `checkedAt` is the actual verification time in UTC ISO format with milliseconds and a trailing `Z`.
 - `evidenceRef` is the internal incident evidence reference for that finding. Keep statements and any gateway authorities outside Git and the manifest.
 
-Preserve each generated transaction ID and both timestamps. Use the same reviewed manifest for dry-run, apply and postflight. In the same Bash session, validate each credential file without connecting before using it. The URI should use the exact approved SRV host and `/test`.
+Preserve each generated transaction, user and wallet ID, amount and both timestamps. Use the same reviewed manifest for dry-run, apply and postflight. In the same Bash session, validate each credential file without connecting before using it. The URI should use the exact approved SRV host and `/test`.
 
 ```bash
 check_atlas_env() {
@@ -200,7 +210,7 @@ env -u MONGODB_URI -u NODE_OPTIONS node --env-file="$audit" \
 jq -e '.eligible == 0 and .alreadyReconciled == 4 and .updated == 0' "$case_dir/charge-postflight.json" >/dev/null
 ```
 
-Apply marks the ledger rows `failed` in one transaction. It retains all four records, their amounts, idempotency keys, and existing metadata. It adds the approval, per-entry evidence hash, verification time and reconciliation time. Wallet balances and orders stay intact. Retrying with the same evidence is idempotent. Preserve the manifest and evidence-to-hash mapping privately. Share only aggregate results.
+Apply marks the ledger rows `failed` in one transaction. It retains all four records, their amounts, idempotency keys, and existing metadata. It adds the approval, per-entry evidence hash, original timestamps, verification time and reconciliation time. Wallet balances and orders stay intact. Retrying with the same evidence is idempotent. Preserve the manifest and evidence-to-hash mapping privately. Share only aggregate results.
 
 ## Reconcile the initiated gateway requests separately
 

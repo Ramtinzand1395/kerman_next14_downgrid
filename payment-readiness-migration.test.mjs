@@ -342,17 +342,23 @@ test("approved migration on an isolated replica set", {
     const db = client.db("charges_ok");
     const owner = new ObjectId();
     const wallet = new ObjectId();
+    const secondOwner = new ObjectId();
+    const secondWallet = new ObjectId();
     const balance = 321_000;
     const updatedAt = new Date(Date.now() - 48 * 3600_000);
-    await db.collection("wallets").insertOne({ _id: wallet, user: owner, balance });
+    await db.collection("wallets").insertMany([
+      { _id: wallet, user: owner, balance }, { _id: secondWallet, user: secondOwner, balance },
+    ]);
     const ledger = db.collection("wallettransactions");
-    const records = Array.from({ length: 5 }, () => ({
-      _id: new ObjectId(), user: owner, wallet, updatedAt, type: "charge", status: "pending", amount: 100_000, meta: { keep: true },
+    const records = Array.from({ length: 5 }, (_, i) => ({
+      _id: new ObjectId(), user: i >= 2 ? secondOwner : owner, wallet: i >= 2 ? secondWallet : wallet,
+      createdAt: updatedAt, updatedAt, type: "charge", status: "pending", amount: 100_000, meta: { keep: true },
     }));
     await ledger.insertMany(records);
     const manifest = {
-      ownerId: String(owner), charges: records.slice(0, 4).map((row, i) => ({
-        transactionId: String(row._id), expectedUpdatedAt: updatedAt.toISOString(), checkedAt: new Date().toISOString(),
+      ownerIds: [String(owner), String(secondOwner)], charges: records.slice(0, 4).map((row, i) => ({
+        transactionId: String(row._id), ownerId: String(row.user), walletId: String(row.wallet), amountToman: row.amount,
+        expectedCreatedAt: row.createdAt.toISOString(), expectedUpdatedAt: row.updatedAt.toISOString(), checkedAt: new Date().toISOString(),
         evidenceRef: `EVIDENCE-${i}`, gatewayFinding: "no_successful_or_settleable_payment",
       })),
     };
@@ -360,7 +366,9 @@ test("approved migration on an isolated replica set", {
     const args = ["charges", "--manifest", manifestFile];
     await writeFile(manifestFile, JSON.stringify({ ...manifest, charges: manifest.charges.slice(0, 3) }));
     assert.equal(invoke(db, [...args, ...approval]).status, 1);
-    await writeFile(manifestFile, JSON.stringify({ ...manifest, ownerId: String(new ObjectId()) }));
+    const incorrectOwner = new ObjectId().toString();
+    await writeFile(manifestFile, JSON.stringify({ ownerIds: [incorrectOwner, String(secondOwner)],
+      charges: manifest.charges.map((row) => ({ ...row, ownerId: row.ownerId === String(owner) ? incorrectOwner : row.ownerId })) }));
     assert.match(invoke(db, [...args, ...approval]).stderr, /charge_scope_or_gateway_conflict/);
     const unverified = structuredClone(manifest);
     unverified.charges[3].gatewayFinding = "unknown";
@@ -395,6 +403,7 @@ test("approved migration on an isolated replica set", {
       "meta.ownerTestChargeReconciliation.reason": "owner_test_no_gateway_payment" }), 4);
     assert.equal((await ledger.findOne({ _id: records[4]._id })).status, "pending");
     assert.equal((await db.collection("wallets").findOne({ _id: wallet })).balance, balance);
+    assert.equal((await db.collection("wallets").findOne({ _id: secondWallet })).balance, balance);
     const replay = invoke(db, [...args, ...approval]);
     assert.equal(replay.status, 0, replay.stderr);
     assert.equal(JSON.parse(replay.stdout).alreadyReconciled, 4);
