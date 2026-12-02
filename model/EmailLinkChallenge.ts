@@ -8,7 +8,7 @@ const EmailLinkChallengeSchema = new mongoose.Schema({
   email: String,
   googleSubject: String,
   expiresAt: { type: Date, required: true, expires: 0 },
-});
+}, { autoCreate: process.env.NODE_ENV !== "production", autoIndex: process.env.NODE_ENV !== "production" });
 
 export default mongoose.models.EmailLinkChallenge
   || mongoose.model("EmailLinkChallenge", EmailLinkChallengeSchema);

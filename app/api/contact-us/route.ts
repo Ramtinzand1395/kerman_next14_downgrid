@@ -1,3 +1,4 @@
+import { accountMutationIsSameOrigin } from "@/lib/account-email";
 import { createHash } from "node:crypto";
 import { Types } from "mongoose";
 import dbConnect from "@/lib/mongodb";
@@ -15,6 +16,7 @@ import { upsertLegacyConversation } from "@/lib/notifications/conversations";
 const MAX_REQUEST_SIZE = 16 * 1024;
 
 export async function POST(req: Request) {
+  if (!accountMutationIsSameOrigin(req)) return NextResponse.json({ error: "درخواست نامعتبر است." }, { status: 403 });
   try {
     const session = await getServerSession(authOptions);
     if (!session?.user?.id) {
