@@ -16,9 +16,11 @@ On 2026-12-01 the exact rollback build passed the application smoke against isol
 
 A separate local MongoDB 8.0.30 probe reproduced `CannotCreateIndex` (code 67) for the legacy `TempPayment` declaration combining `sparse: true` and `partialFilterExpression`. MongoDB rejected the declaration and left the correctly provisioned partial unique index unchanged. The Atlas smoke observed and intercepted the same invalid auto-index attempt. The pre-provisioned partial unique index stayed intact, and checkout and callbacks passed. Preserve that valid index and review startup logs during any approved rollout.
 
+On 2026-12-02 the owner verified the rollback artifact on the Ubuntu VPS at `~/projects/kermanatari-deploy/rollback-artifacts/abd93c22f3ec5ddab6c7683e6cdc9fd07243dd54`. Node.js 24.21.0 installed 541 packages with `npm ci`. TypeScript and the production build passed with a 2,048 MB Node heap limit for the build. Next.js generated all 97 static pages. The owner verified `BUILD_ID`, the error page, the PM2 configuration and the Next.js runtime. The isolated localhost process on port 3100 returned HTTP 200 for login and a static asset and was stopped. Production homepage and login returned HTTP 200 and production PM2 processes stayed unchanged. The artifact used about 1.1 GB and about 7 GB of disk remained. Automatic deployment stayed disabled.
+
 | Remaining gate | Evidence required before approval |
 | --- | --- |
-| Rollback artifact | Isolated Atlas application smoke passed. Recheck the running SHA and the `current` symlink at the release window. The release script automatically falls back to the prior path. Verify that path points to the validated compatible build before activation. |
+| Rollback artifact | VPS build and isolated startup passed. Verify build-time public settings and runtime binding, then separately approve how the pinned artifact becomes the actual fallback. The current script captures `current` or the legacy checkout. Verify the live PID, resolved pointers, and deployed state during the release window. [Fallback verification](safe-vps-deployment.md#verify-the-pinned-rollback-artifact) |
 | Full ledger reconciliation | The read-only production snapshot completed at a reliable point in time. No discrepancies were confirmed and historical evidence remains incomplete. Resolve or formally accept the 17 missing opening checkpoints and verify the five historical paid orders against retained merchant evidence. Keep the four 100,000 toman test charges pending until the merchant rules out successful or still-settleable payments and the owner separately approves reconciliation. [Financial audit and rollback provisioning](production-financial-reconciliation.md) |
 | Loyalty reversal | The owner approved all nine policies. Verify the approved implementation in the supervised release procedure and review historical cases separately when they lack original attribution. [Loyalty cancellation policy](loyalty-cancellation-policy.md) |
 | Backup restore | Restore a current archive into an isolated database and compare wallet, order, reservation, and coupon totals. |
@@ -126,7 +128,7 @@ pm2 status
 curl --fail --silent --output /dev/null https://kermanatari.ir/auth/login
 ```
 
-The release script validates the SHA against main, builds a separate worktree, backs up MongoDB, restarts only the web app, and restores the previous release if health fails. Read the existing release process before executing any commands. [VPS release architecture](safe-vps-deployment.md)
+The release script validates the SHA against main, backs up MongoDB, builds a separate worktree, restarts only the web app, and tries to restart its captured fallback if health fails. Before running the commands above, require proof that the approved procedure selects the pinned rollback artifact. [VPS release architecture and fallback verification](safe-vps-deployment.md#verify-the-pinned-rollback-artifact)
 
 ### Install and verify the cleanup scheduler
 
@@ -180,7 +182,7 @@ Begin with hybrid disabled. Verify mobile OTP and support, full-wallet checkout 
 4. In approved staging or controlled production activation, enable hybrid for the supervised window. Exercise a partial split, an adjusted-minimum split, gateway cancellation, and a late callback. Verify the provider directly before any external refund operation. Record the receipt in the review queue, then independently reconcile it. A reported reference stays pending in the application.
 5. Compare merchant, wallet ledger, orders, stock and POS totals. Confirm one purchase analytics ID, one paid notification event per recipient, and no retries that create a second financial effect.
 
-Rollback starts by setting `HYBRID_CHECKOUT_ENABLED=false` and restarting the web process. Keep this callback and cleanup version running while any attempt can settle or require review. To roll back a binary after that drain, verify the previous symlink and release health, take a fresh backup, and use the existing validated-release procedure. Keep MongoDB fields and indexes additive. A data restore requires a separate recovery decision and reconciliation of payments received after the backup.
+Rollback starts by keeping `HYBRID_CHECKOUT_ENABLED=false` and stopping new payment initiation. Keep the current callback and cleanup version running while any attempt can settle or require review. After that drain, verify the pinned path, release health and deployment state, and take a fresh backup. Use the separately approved fallback procedure. Keep MongoDB fields and indexes additive. A data restore requires a separate recovery decision and reconciliation of payments received after the backup.
 
 ## Local audit verification
 

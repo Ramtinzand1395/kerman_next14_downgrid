@@ -57,56 +57,8 @@ The synthetic replica-set fixture verified an opening checkpoint total of 1,250 
 
 The owner approved all nine policies for new cancellations. The implementation uses original purchase evidence and places unrecoverable or ambiguous cases into administrator review. Historical adjustments still require separate authorization. [Approved policy and operational behavior](loyalty-cancellation-policy.md)
 
-## Provision the rollback artifact without activation
+## Rollback artifact provisioned without activation
 
-The validated rollback is `abd93c22f3ec5ddab6c7683e6cdc9fd07243dd54`. The existing deploy script selects its fallback from the active `current` symlink at deployment start. It uses the repository checkout when there is no symlink. Merely storing an artifact or editing `previous` does not select it. Changing `current` early would make the release pointer disagree with PM2.
-
-After separate VPS provisioning approval, check disk and use a separate Linux worktree. Keep any existing artifact intact until reviewed. Read the actual running PID directory and `current` first. The commands below do not alter deployment pointers or start PM2.
-
-```bash
-set -eu
-set +x
-umask 077
-root="$HOME/projects/kermanatari-deploy"
-cd "$HOME/projects/kermanatari-audit"
-pid=$(pm2 pid kermanatari)
-case "$pid" in ''|*[!0-9]*) exit 1 ;; esac
-test "$pid" -gt 0
-running=$(readlink -e "/proc/$pid/cwd")
-git -C "$running" rev-parse HEAD
-readlink -e "$root/current"
-test ! -e "$root/state/enable-auto-deploy"
-df -h "$root"
-
-rollback_sha=abd93c22f3ec5ddab6c7683e6cdc9fd07243dd54
-git fetch --no-tags origin refs/heads/codex/payment-index-rollback-compat
-test "$(git rev-parse FETCH_HEAD)" = "$rollback_sha"
-rollback="$root/rollback-artifacts/$rollback_sha"
-test ! -e "$rollback"
-mkdir -p "$root/rollback-artifacts"
-git worktree add --detach "$rollback" "$rollback_sha"
-cd "$rollback"
-export NVM_DIR="$HOME/.nvm"
-. "$NVM_DIR/nvm.sh"
-nvm use 24
-node --version
-test ! -e .env
-test ! -e .env.local
-test ! -e .env.production
-test ! -e .env.production.local
-npm ci --no-audit --no-fund
-npx --no-install tsc --noEmit
-env -i HOME="$HOME" PATH="$PATH" CI=1 NEXT_TELEMETRY_DISABLED=1 \
-  SITE_URL=https://kermanatari.ir NEXTAUTH_URL=https://kermanatari.ir \
-  MONGODB_URI='mongodb://127.0.0.1:1/rollback_build?serverSelectionTimeoutMS=200' \
-  HYBRID_CHECKOUT_ENABLED=false PRINT_DEPLOYMENT_TARGET=local npm run build
-test -s .next/BUILD_ID
-test -s .next/server/pages/_error.js
-test -f ecosystem.config.cjs
-test -f node_modules/next/dist/bin/next
-git rev-parse HEAD
-```
-
-Review all public build-time settings against the active release before accepting the artifact. Verify startup and the built asset health probe only under an isolated runtime with mocked providers. Keep production credentials outside the artifact. In the later approved release window, explicitly plan how the validated fallback becomes the actual healthy live release before the feature activates, or separately audit a release procedure that accepts an explicit fallback path. The current deploy script checks the candidate against `vps-release` and `main`. Do not bypass that gate to run the rollback branch. Before any approved candidate rollout, verify the fallback SHA, working directory, actual systemd and PM2 behavior, health probes, and handling of live payment attempts. Rollback still requires safely draining feature-era authorities and reservations.
+The owner built and checked `abd93c22f3ec5ddab6c7683e6cdc9fd07243dd54` on Ubuntu at `~/projects/kermanatari-deploy/rollback-artifacts/abd93c22f3ec5ddab6c7683e6cdc9fd07243dd54`. The artifact is staged for a future approved window. Verify public build settings and protected runtime inputs, then arrange explicit fallback selection or a supervised two-stage rollout. Leave the existing production pointers and PM2 process in place until the authorized window. [Read-only checks and rollout options](safe-vps-deployment.md#verify-the-pinned-rollback-artifact)
 
 [Production gates](phase-3-production-readiness.md) · [Final VPS disk cleanup checklist](payment-readiness-migration.md#post-deployment-maintenance-checklist)
