@@ -100,44 +100,122 @@ The apply checks all nine indexes are `present`. Confirm the same in the final r
 
 ## The four owner test charges
 
-1. In the approved private read-only session, identify the exact four ledger `_id` values under the confirmed owner's `user` and record each current `updatedAt` in UTC ISO format. Confirm each is a `charge`, `pending`, exactly 100,000 toman, at least 24 hours old, and has no gateway authority, gateway reference, or linked TempPayment. Keep the identifiers in the private manifest.
-2. The owner verifies in the merchant records, including the merchant previously used if it changed, that each attempt has no successful or still-settleable payment. Check amount and time window against financial records. Missing local authority alone is insufficient. Any ambiguity leaves all four pending. Record an internal evidence reference and verification timestamp per entry. The script checks the attestation and local data. Merchant verification itself is performed by the owner.
-3. Create `$HOME/.config/kermanatari/owner-charge-manifest.json` with mode `0600`. Its top-level `ownerId` is the confirmed owner's 24-character lowercase ObjectId. Its `charges` array must contain exactly four distinct objects shaped as follows, using privately verified data instead of the example values.
+The owner identified four personal attempts of 100,000 toman each and confirmed making no payment. Owner confirmation establishes scope. Independent merchant evidence must still rule out a successful or still-settleable payment for each attempt. A missing local authority, an old pending status, or a zero wallet balance is insufficient.
 
-```json
-{
-  "transactionId": "000000000000000000000001",
-  "expectedUpdatedAt": "2026-11-25T08:00:00.000Z",
-  "checkedAt": "2026-11-30T08:00:00.000Z",
-  "gatewayFinding": "no_successful_or_settleable_payment",
-  "evidenceRef": "CHANGE-RECORD-ITEM-1"
+### Identify the exact four and prepare the private draft
+
+Run on the VPS from the existing reviewed audit checkout. Use Node 24 with the already installed MongoDB driver. Verify the approved production Atlas SRV host in the Atlas console for Cluster0 and use the read-only identity for database `test`. Keep the incident directory and its reports private. Resolve the owner's actual User ObjectId from the owner's authenticated account or an authorized administrator lookup. Enter only the ObjectId. Do not select by amount alone.
+
+```bash
+set +x
+set -euo pipefail
+umask 077
+cd "$HOME/projects/kermanatari-audit"
+test -r node_modules/mongodb/package.json
+private="$HOME/.config/kermanatari"
+audit="$private/mongo-audit.env"
+test -r "$audit"
+case_dir=$(mktemp -d "$private/owner-charge-case.XXXXXXXX")
+printf 'Private case directory: %s\n' "$case_dir"
+read -r -p 'Approved production Atlas SRV host: ' atlas_host
+[[ "$atlas_host" =~ ^[a-z0-9.-]+\.mongodb\.net$ ]]
+read -rs -p 'Verified owner User ObjectId: ' owner_id
+printf '\n'
+[[ "$owner_id" =~ ^[a-f0-9]{24}$ ]]
+printf '%s\n' "$owner_id" | jq -Rn '{ownerId:input}' > "$case_dir/owner.json"
+unset owner_id
+
+env -u MONGODB_URI -u NODE_OPTIONS node --env-file="$audit" \
+  scripts/inspect-payment-reconciliation.mjs owner --atlas-host "$atlas_host" \
+  --selection "$case_dir/owner.json" --output "$case_dir/candidates.json"
+```
+
+Open `candidates.json` privately. Match the four exact transaction IDs to the owner's records, `charge` type, `pending` status, amount, creation and last update timestamps in UTC, and wallet ownership. Review local evidence flags for each entry. Exclude unrelated or ambiguous attempts even if they have the same amount. If the owner cannot establish which four IDs are in scope, stop. Enter the four privately identified IDs to refresh them in a single read-only snapshot and create the draft:
+
+```bash
+charge_ids=()
+for n in 1 2 3 4; do
+  read -rs -p "Reviewed transaction ID $n: " charge_id
+  printf '\n'
+  [[ "$charge_id" =~ ^[a-f0-9]{24}$ ]]
+  charge_ids+=("$charge_id")
+done
+{ jq -r .ownerId "$case_dir/owner.json"; printf '%s\n' "${charge_ids[@]}"; } | \
+  jq -Rn '{ownerId:input,transactionIds:[inputs]}' > "$case_dir/exact-four.json"
+unset charge_id charge_ids
+manifest="$case_dir/owner-charge-manifest.json"
+env -u MONGODB_URI -u NODE_OPTIONS node --env-file="$audit" \
+  scripts/inspect-payment-reconciliation.mjs owner --atlas-host "$atlas_host" \
+  --selection "$case_dir/exact-four.json" --output "$manifest"
+```
+
+The draft requires four distinct rows, each unchanged in scope, at least 24 hours since its last update, and free of detected authority, reference, live lease, linked TempPayment, and wallet settlement evidence. It leaves `checkedAt`, `gatewayFinding` and `evidenceRef` empty on purpose. The migration will reject the draft until those fields have been populated with reviewed evidence.
+
+### Merchant evidence, dry run and separately approved apply
+
+For each of the four rows, look up **1,000,000 rial** in the independent Zarinpal records or obtain a provider statement for the account used at the time. Review the attempt's UTC creation and update timestamps and the surrounding request, settlement and late-payment window. Check retired merchant accounts if relevant. Retain the report or support case privately and record the per-attempt decision, evidence reference, and verification time. An ambiguous same-amount match or any paid, settleable, or unclassified result blocks the whole batch. A verified negative finding allows the operator to fill the three empty fields on that row:
+
+- `gatewayFinding` is `no_successful_or_settleable_payment`.
+- `checkedAt` is the actual verification time in UTC ISO format with milliseconds and a trailing `Z`.
+- `evidenceRef` is the internal incident evidence reference for that finding. Keep statements and any gateway authorities outside Git and the manifest.
+
+Preserve each generated transaction ID and both timestamps. Use the same reviewed manifest for dry-run, apply and postflight. In the same Bash session, validate each credential file without connecting before using it. The URI should use the exact approved SRV host and `/test`.
+
+```bash
+check_atlas_env() {
+  env -u MONGODB_URI -u NODE_OPTIONS node --env-file="$1" -e '
+    try {
+      const uri = new URL(process.env.MONGODB_URI);
+      if (uri.protocol !== "mongodb+srv:" || uri.host !== process.argv[1] || uri.pathname !== "/test") process.exit(1);
+    } catch { process.exit(1); }' "$atlas_host"
 }
+check_atlas_env "$audit"
+env -u MONGODB_URI -u NODE_OPTIONS node --env-file="$audit" \
+  scripts/migrate-payment-readiness.mjs charges --database test --manifest "$manifest" \
+  > "$case_dir/charge-dry-run.json"
+jq -e '.eligible == 4 and .eligibleToman == 400000 and .alreadyReconciled == 0 and .updated == 0' \
+  "$case_dir/charge-dry-run.json" >/dev/null
 ```
+
+The next block is for a **separately approved production write window only**. Recheck the independent evidence and the dry-run immediately before applying. Isolate any legacy or out-of-band writer that can attach a payment without updating the ledger row. Defer if the active behavior or isolation cannot be verified. Use the temporary maintenance identity with reads on `wallets`, `temppayments`, `walletlogs` and `wallettransactions`, and update permission scoped to `wallettransactions`. It needs no update permission on orders or wallets. Record the approved change ID. If an earlier apply result is uncertain, go directly to the read-only postflight.
 
 ```bash
-cd "$HOME/projects/kermanatari-payment-audit"
-private="$HOME/.config/kermanatari"
-env -u MONGODB_URI -u NODE_OPTIONS node --env-file="$private/mongo-audit.env" \
+maintenance="$private/mongo-charge-maintenance.env"
+check_atlas_env "$maintenance"
+read -r -p 'Separately approved charge change ID: ' charge_change
+[[ "$charge_change" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{2,79}$ ]]
+env -u MONGODB_URI -u NODE_OPTIONS node --env-file="$maintenance" \
   scripts/migrate-payment-readiness.mjs charges --database test \
-  --manifest "$private/owner-charge-manifest.json"
+  --manifest "$manifest" --apply --approval "$charge_change" \
+  >> "$case_dir/charge-apply.log" 2>&1
 ```
 
-An initial dry run should show `eligible: 4`, `eligibleToman: 400000`, and `updated: 0`. If approved, recheck the gateway evidence just before applying. During the approved change window, ensure no legacy or out-of-band writer can attach a payment to these rows independently of the ledger update. The application version with atomic authority binding updates the same ledger row inside a transaction. If the active writer behavior cannot be established and isolated, defer this change.
+Read-only postflight using the same evidence:
 
 ```bash
-cd "$HOME/projects/kermanatari-payment-audit"
-private="$HOME/.config/kermanatari"
-printf 'Approved charge reconciliation change ID: '
-read -r charge_change
-env -u MONGODB_URI -u NODE_OPTIONS node --env-file="$private/mongo-charge-maintenance.env" \
-  scripts/migrate-payment-readiness.mjs charges --database test \
-  --manifest "$private/owner-charge-manifest.json" --apply --approval "$charge_change"
-env -u MONGODB_URI -u NODE_OPTIONS node --env-file="$private/mongo-audit.env" \
-  scripts/migrate-payment-readiness.mjs charges --database test \
-  --manifest "$private/owner-charge-manifest.json"
+check_atlas_env "$audit"
+env -u MONGODB_URI -u NODE_OPTIONS node --env-file="$audit" \
+  scripts/migrate-payment-readiness.mjs charges --database test --manifest "$manifest" \
+  > "$case_dir/charge-postflight.json"
+jq -e '.eligible == 0 and .alreadyReconciled == 4 and .updated == 0' "$case_dir/charge-postflight.json" >/dev/null
 ```
 
-The operation marks the four ledger rows `failed` in one transaction and records the incident reason, approval, verification timestamp, and a hash of each evidence entry in metadata. It retains the original ledger records, amounts, existing metadata, and wallet balances. It does not initiate, verify, or refund a gateway payment. The final dry run should report `alreadyReconciled: 4` and `updated: 0`. Retain the evidence-to-hash mapping in the approved incident record. Share only the aggregate result.
+Apply marks the ledger rows `failed` in one transaction. It retains all four records, their amounts, idempotency keys, and existing metadata. It adds the approval, per-entry evidence hash, verification time and reconciliation time. Wallet balances and orders stay intact. Retrying with the same evidence is idempotent. Preserve the manifest and evidence-to-hash mapping privately. Share only aggregate results.
+
+## Reconcile the initiated gateway requests separately
+
+The prior snapshot reported five initiated requests totaling 26,639,000 toman. The owner confirmed five paid website orders are recorded in Zarinpal. Those two populations require separate matching. The reported aggregate paid order value was 12,520,000 toman. Take a fresh read-only snapshot so a status change is visible. The private report lists exact request and order IDs, times, amounts and authority/reference hashes. It emits no full authorities, merchant identifiers or contact information.
+
+```bash
+env -u MONGODB_URI -u NODE_OPTIONS node --env-file="$audit" \
+  scripts/inspect-payment-reconciliation.mjs gateway --atlas-host "$atlas_host" \
+  --output "$case_dir/gateway-and-paid-orders.json"
+```
+
+- Compare each initiated request with merchant records using the exact authority when retained by the merchant, the request time window, and the original rial amount. A local authority hash can be checked against the SHA-256 of the exact merchant authority string without a trailing newline. An amount and a timestamp alone cannot resolve a collision.
+- For each initiated request, record the merchant account and evidence reference privately. Classify it as settled and linked to the exact paid order, settled with no or conflicting local order, still settleable, terminal unpaid, or unknown. Check refunds, duplicates and later settlements explicitly. Keep unresolved requests unchanged and route them to merchant review.
+- Verify each of the five paid orders independently against the merchant amount, reference, status and settlement date. Track missing or conflicting evidence as an exception. Leave stored tender fields and genuine orders intact.
+- Compare merchant rial amounts with the private report's rial field. Divide by 10 once for toman. Preserve the five-request and five-order totals separately and record any difference from the prior snapshot. This checklist provides no authorization to alter those records.
 
 ## Rollback
 
