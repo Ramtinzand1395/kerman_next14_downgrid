@@ -62,7 +62,7 @@ NPM
 if [[ "$1" == -e ]]; then
   case "$2" in
     *approval.backupArchive*) echo 'mongo-20261201T000000Z.archive.gz'; exit 0 ;;
-    *pm_cwd*) cat "$HOME/running"; exit 0 ;;
+    *pm_cwd*) cat >/dev/null; cat "$HOME/running"; exit 0 ;;
   esac
   cat >/dev/null
   if [[ "$3" == absent ]]; then test ! -f "$HOME/running"; else test "$(cat "$HOME/running")" = "$3"; fi
