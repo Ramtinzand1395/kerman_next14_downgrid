@@ -38,7 +38,9 @@ test('CI publishes a validated main commit and VPS polls outbound without automa
   assert.match(publish, /refs\/heads\/vps-release/);
   assert.match(publish, /VALIDATED_SHA/);
   assert.doesNotMatch(publish, /ssh -o BatchMode/);
-  assert.equal(deploy.concurrency['cancel-in-progress'], false);
+  assert.equal(deploy.jobs.validate.if, "github.ref == 'refs/heads/main'");
+  assert.deepEqual(deploy.on.push.branches, ['main']);
+  assert.equal(deploy.jobs.publish.concurrency['cancel-in-progress'], false);
   const poll = readFileSync(new URL('./scripts/poll-vps-release.sh', import.meta.url), 'utf8');
   const release = readFileSync(new URL('./scripts/deploy-vps.sh', import.meta.url), 'utf8');
   const backup = readFileSync(new URL('./scripts/backup-vps.sh', import.meta.url), 'utf8');

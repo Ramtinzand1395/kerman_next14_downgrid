@@ -7,16 +7,16 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: production-release-pointer
-  cancel-in-progress: false
-
 jobs:
   validate:
+    if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/validate.yml
 
   publish:
     needs: validate
+    concurrency:
+      group: production-release-pointer
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -46,9 +46,11 @@ pm2_view() {
       if (web.length !== 1 || app.pm2_env.status !== "online" ||
           app.pm2_env.exec_mode !== "fork_mode" || !Number.isSafeInteger(app.pid) || app.pid < 1) process.exit(1);
       const cwd = fs.realpathSync("/proc/" + app.pid + "/cwd");
-      if (process.argv[1] === "configured") {
+      if (process.argv[1]) {
         const env = fs.readFileSync("/proc/" + app.pid + "/environ", "utf8").split("\0");
-        if (!env.includes("PORT=" + process.argv[2]) || !env.includes("HYBRID_CHECKOUT_ENABLED=false")) process.exit(1);
+        const hybrid = env.find(value => value.startsWith("HYBRID_CHECKOUT_ENABLED="));
+        if (!env.includes("PORT=" + process.argv[2]) ||
+            (hybrid !== "HYBRID_CHECKOUT_ENABLED=" + process.argv[1] && (hybrid || process.argv[1] !== "true"))) process.exit(1);
       }
       console.log(cwd);
       console.log(JSON.stringify(apps.filter(entry => entry !== app)
@@ -58,7 +60,7 @@ pm2_view() {
 }
 candidate_health() {
   local view chunk
-  view=$(pm2_view configured) || die 'Candidate PM2 process is unhealthy or misconfigured.'
+  view=$(pm2_view "${1:-false}") || die 'Candidate PM2 process is unhealthy or misconfigured.'
   [[ "${view%%$'\n'*}" == "$release" && "$(git -C "$release" rev-parse HEAD)" == "$candidate" &&
      "$(readlink -e -- "$root/current")" == "$release" &&
      "$(readlink -e -- "$root/previous")" == "$artifact" &&
@@ -104,11 +106,15 @@ absent "$state/pinned-transition" || die 'An interrupted pinned transition requi
 
 ref fetch --quiet --no-tags origin refs/heads/main:refs/remotes/origin/main \
   refs/heads/vps-release:refs/remotes/origin/vps-release
-[[ "$(git -C "$repo" rev-parse refs/remotes/origin/vps-release)" == "$candidate" ]] &&
-  git -C "$repo" merge-base --is-ancestor "$candidate" refs/remotes/origin/main ||
-  die 'Wait for the GitHub validation workflow to publish this exact SHA from main.'
+published=$(git -C "$repo" rev-parse refs/remotes/origin/vps-release)
+git -C "$repo" merge-base --is-ancestor "$published" refs/remotes/origin/main ||
+  die 'Published release must come from main.'
 
 if [[ "$1" == enable-auto ]]; then
+  [[ "${AUTO_WORKFLOW_SHA:-}" == "$published" ]] &&
+    git -C "$repo" merge-base --is-ancestor "$candidate" "$published" ||
+    die 'Set AUTO_WORKFLOW_SHA to the reviewed, published main SHA descended from the accepted live release.'
+  absent "$state/auto-transition" || die 'An interrupted automatic activation requires operator review.'
   record=$(readlink -e -- "$2")
   [[ "$(dirname -- "$record")" == "$private" && "${record##*/}" == profile-release.* &&
      -d "$record" && -O "$record" && "$(stat -c '%a' -- "$record")" == 700 ]] ||
@@ -118,10 +124,37 @@ if [[ "$1" == enable-auto ]]; then
   [[ "$3" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{2,119}$ ]] || die 'Supply the approved production acceptance record reference.'
   # This operator action attests that supervised production acceptance and the
   # approved return to polling have both completed. Never generate this evidence.
-  candidate_health
-  systemctl --user enable --now kermanatari-release-poll.timer 8>&- 9>&-
+  candidate_health true
+  approval_source="$record/pinned-fallback.json"
+  if ! absent "$approval"; then
+    absent "$approval_source" || die 'Pinned approval archival requires operator review.'
+    approval_source="$approval"
+  fi
+  protected_file "$approval_source" || die 'Missing protected pinned approval.'
+  clean node -e '
+    const approval = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+    if (approval.candidateSha !== process.argv[2]) process.exit(1);
+  ' "$approval_source" "$candidate" || die 'Pinned approval does not match the live acceptance record.'
+  verifier="$(dirname -- "${BASH_SOURCE[0]}")/verify-pinned-fallback.mjs"
+  clean node "$verifier" auto-runtime "$root" "$shared" "$approval_source" "$candidate" "$port" "$release" ||
+    die 'Hybrid-enabled production runtime or historical review binding failed verification.'
+  [[ -s "$artifact/.next/BUILD_ID" && "$(git -C "$artifact" rev-parse HEAD)" == "$rollback" ]] ||
+    die 'Retained pinned fallback artifact is missing or invalid.'
   systemctl --user is-active --quiet kermanatari-release-poll.timer
-  printf '%s\n' "$3" > "$record/acceptance-ref"
+  if absent "$record/acceptance-ref"; then
+    (set -o noclobber; printf '%s\n' "$3" > "$record/acceptance-ref")
+  else
+    protected_file "$record/acceptance-ref" && [[ "$(<"$record/acceptance-ref")" == "$3" ]] ||
+      die 'Existing acceptance evidence requires operator review.'
+  fi
+  mkdir -p -- "$root/shared"
+  [[ "$(readlink -e -- "$root/shared")" == "$root/shared" ]] || die 'Invalid shared scripts directory.'
+  for script in poll-vps-release.sh backup-vps.sh; do
+    temp=$(mktemp "$root/shared/.$script.XXXXXX")
+    git -C "$repo" show "$published:scripts/$script" > "$temp"
+    bash -n "$temp"
+    mv -fT -- "$temp" "$root/shared/$script"
+  done
   # Both controls require manual mode while active. Retain them with the evidence.
   if ! absent "$approval"; then
     protected_file "$approval" && absent "$record/pinned-fallback.json" ||
@@ -135,11 +168,14 @@ if [[ "$1" == enable-auto ]]; then
   fi
   protected_file "$record/pinned-fallback.json" && owned_file "$record/require-pinned-fallback" ||
     die 'Archived pin controls are missing.'
-  (set -o noclobber; : > "$auto")
+  temp=$(mktemp "$state/.enable-auto.XXXXXX")
+  printf '%s\n' "$record" > "$temp"
+  mv -fT -- "$temp" "$auto"
   printf 'Automatic deployment enabled for accepted release %s\n' "$candidate"
   exit 0
 fi
 
+[[ "$published" == "$candidate" ]] || die 'Wait for GitHub to publish this exact supervised release.'
 change="$2"
 atlas_host="$3"
 [[ "$change" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{2,79}$ ]] || die 'Supply the approved additive-index change ID.'
@@ -231,7 +267,7 @@ exec 9>&-
 clean env REPO_DIR="$repo" DEPLOY_ROOT="$root" PRODUCTION_ENV_FILE="$shared" PORT="$port" \
   bash "$record/deploy-vps.sh" "$candidate" --pinned-fallback --prepared
 candidate_health
-after=$(pm2_view configured)
+after=$(pm2_view false)
 [[ "${live#*$'\n'}" == "${after#*$'\n'}" ]] || die 'Non-web PM2 process state changed during the release.'
 printf '%s\n' "$candidate" > "$record/deployed"
 printf 'Candidate is healthy. Automatic deployment remains disabled pending supervised production acceptance.\n'

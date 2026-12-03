@@ -2,6 +2,8 @@
 # Versioned VPS deployment, leaves the live .next untouched until the candidate is built.
 set -Eeuo pipefail
 umask 077
+# Only explicit contention and superseded-release exits signal a deferred poll.
+trap 'if [[ $? == 75 ]]; then exit 1; fi' ERR
 SHA="${1:-}"
 [[ "$SHA" =~ ^[a-f0-9]{40}$ ]] || { echo "Expected full validated commit SHA" >&2; exit 2; }
 MODE="${2:-}"
@@ -24,11 +26,13 @@ command -v pm2 >/dev/null || { echo "PM2 missing" >&2; exit 1; }
 mkdir -p "$ROOT/releases" "$ROOT/state"
 [[ ! -L "$ROOT/state/deploy.lock" ]] || { echo "Invalid deployment lock path" >&2; exit 1; }
 exec 9>>"$ROOT/state/deploy.lock"
-flock -n 9 || { echo "Another deployment is running"; exit 1; }
+flock -n 9 || { echo "Another deployment is running"; exit 75; }
 APPROVAL="$HOME/.config/kermanatari/pinned-fallback.json"
 PIN_REQUIRED="$ROOT/state/require-pinned-fallback"
 TRANSITION="$ROOT/state/pinned-transition"
 [[ ! -e "$TRANSITION" && ! -L "$TRANSITION" ]] || { echo "Interrupted pinned deployment requires operator review" >&2; exit 1; }
+JOURNAL="$ROOT/state/auto-transition"
+[[ ! -e "$JOURNAL" && ! -L "$JOURNAL" ]] || { echo "Interrupted automatic activation requires review" >&2; exit 1; }
 if [[ -e "$APPROVAL" || -L "$APPROVAL" || -e "$PIN_REQUIRED" || -L "$PIN_REQUIRED" ]]; then
   [[ "$MODE" == --pinned-fallback || "$MODE" == --prepare ]] || { echo "Pinned fallback requires explicit manual deployment" >&2; exit 1; }
 fi
@@ -38,7 +42,7 @@ export GIT_TERMINAL_PROMPT=0
 SSH_GIT='ssh -o HostName=ssh.github.com -p 443 -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes'
 git -c core.sshCommand="$SSH_GIT" fetch --quiet --no-tags origin refs/heads/main:refs/remotes/origin/main refs/heads/vps-release:refs/remotes/origin/vps-release
 RELEASE_SHA="$(git rev-parse refs/remotes/origin/vps-release^{commit})"
-[[ "$RELEASE_SHA" == "$SHA" ]] || { echo "Refusing deployment: SHA is not the published validated release" >&2; exit 1; }
+[[ "$RELEASE_SHA" == "$SHA" ]] || { echo "Refusing deployment: SHA is not the published validated release" >&2; exit 75; }
 git merge-base --is-ancestor "$SHA" origin/main || { echo "Validated release is not an ancestor of main" >&2; exit 1; }
 [[ "$(git cat-file -t "$SHA")" == commit ]] || exit 1
 [[ -z "$(git status --porcelain --untracked-files=no)" ]] || { echo "Tracked changes in production checkout; refusing" >&2; exit 1; }
@@ -65,7 +69,7 @@ VERIFY_DIR=""
 trap '[[ -z "$BACKUP_SCRIPT" ]] || rm -f -- "$BACKUP_SCRIPT"; if [[ -n "$VERIFY_DIR" ]]; then rm -f -- "$VERIFIER" "$VERIFY_DIR/lib/historical-payment-review.mjs"; rmdir -- "$VERIFY_DIR/scripts" "$VERIFY_DIR/lib" "$VERIFY_DIR"; fi' EXIT
 clean_env() {
   env -i HOME="$HOME" PATH="$PATH" USER="$(id -un)" LOGNAME="$(id -un)" \
-    PM2_HOME="${PM2_HOME:-$HOME/.pm2}" NODE_ENV=production "$@" 9>&-
+    PM2_HOME="${PM2_HOME:-$HOME/.pm2}" NODE_ENV=production "$@" 8>&- 9>&-
 }
 verify_pin() {
   [[ ! -e "$ROOT/state/enable-auto-deploy" && ! -L "$ROOT/state/enable-auto-deploy" ]] || {
@@ -84,11 +88,21 @@ pm2_web() {
       if (apps.length !== 1 || app.pm2_env.status !== "online" || app.pm2_env.exec_mode !== "fork_mode" ||
           !Number.isSafeInteger(app.pid) || app.pid < 1 ||
           fs.realpathSync("/proc/" + app.pid + "/cwd") !== target) process.exit(1);
-      if (process.argv[2] === "configured") {
+      if (process.argv[2]) {
         const env = fs.readFileSync("/proc/" + app.pid + "/environ", "utf8").split("\0");
-        if (!env.includes("PORT=" + process.argv[3]) || !env.includes("HYBRID_CHECKOUT_ENABLED=false")) process.exit(1);
+        const hybrid = env.find(value => value.startsWith("HYBRID_CHECKOUT_ENABLED="));
+        if (!env.includes("PORT=" + process.argv[3]) ||
+            (hybrid !== "HYBRID_CHECKOUT_ENABLED=" + process.argv[2] &&
+              (hybrid || process.argv[4] !== "dotenv"))) process.exit(1);
       }
-    } catch { process.exit(1); }' "$1" "${2:-}" "$PORT"
+    } catch { process.exit(1); }' "$1" "${2:-}" "$PORT" "${3:-}"
+}
+extract_verifier() {
+  VERIFY_DIR="$(mktemp -d)"
+  VERIFIER="$VERIFY_DIR/scripts/verify-pinned-fallback.mjs"
+  mkdir -- "$VERIFY_DIR/scripts" "$VERIFY_DIR/lib"
+  git show "$SHA:scripts/verify-pinned-fallback.mjs" > "$VERIFIER"
+  git show "$SHA:lib/historical-payment-review.mjs" > "$VERIFY_DIR/lib/historical-payment-review.mjs"
 }
 if [[ "$MODE" == --pinned-fallback || "$MODE" == --prepare ]]; then
   ROOT="$(readlink -e -- "$ROOT")"
@@ -99,17 +113,109 @@ if [[ "$MODE" == --pinned-fallback || "$MODE" == --prepare ]]; then
     [[ ! -e "$scratch" && ! -L "$scratch" ]] || { echo "Existing deployment temporary state requires review" >&2; exit 1; }
   done
   PRE_SWITCH="$(readlink -e -- "${CURRENT:-$REPO}")"
-  VERIFY_DIR="$(mktemp -d)"
-  VERIFIER="$VERIFY_DIR/scripts/verify-pinned-fallback.mjs"
-  mkdir -- "$VERIFY_DIR/scripts" "$VERIFY_DIR/lib"
-  git show "$SHA:scripts/verify-pinned-fallback.mjs" > "$VERIFIER"
-  git show "$SHA:lib/historical-payment-review.mjs" > "$VERIFY_DIR/lib/historical-payment-review.mjs"
+  extract_verifier
   if [[ "$MODE" == --pinned-fallback ]]; then
     verify_pin verify
     [[ ! -e "$ROOT/previous" || -L "$ROOT/previous" ]] || { echo "Invalid previous release pointer" >&2; exit 1; }
     pm2_web "$PRE_SWITCH" || { echo "Live PM2 process disagrees with the pre-switch release" >&2; exit 1; }
   fi
 fi
+fail() { echo "$*" >&2; exit 1; }
+auto_runtime() {
+  clean_env node "$VERIFIER" auto-runtime "$ROOT" "$ENV_FILE" "$ACCEPTED_APPROVAL" "$SHA" "$PORT" "$1"
+}
+disk_headroom() {
+  local directory available
+  for directory in "$ROOT" "$HOME"; do
+    available=$(df -Pk -- "$directory" | awk 'END {print $4}')
+    [[ "$available" =~ ^[0-9]+$ && "$available" -ge "$1" ]] ||
+      fail "Insufficient disk space for deployment at $directory"
+  done
+}
+prune_auto_releases() {
+  local stamp retired used old_sha tracked extra
+  # Include configured CWDs of stopped services, such as a pinned worker.
+  used=$(clean_env pm2 jlist | clean_env node -e '
+    const fs = require("node:fs");
+    const apps = JSON.parse(fs.readFileSync(0));
+    for (const { pm2_env } of apps) {
+      for (const target of [pm2_env.pm_cwd, pm2_env.pm_exec_path]) {
+        if (target && fs.existsSync(target)) console.log(fs.realpathSync(target));
+      }
+    }
+  ') || return 1
+  for stamp in "$ROOT"/state/auto-built-*; do
+    [[ -f "$stamp" && ! -L "$stamp" && -O "$stamp" ]] || continue
+    old_sha=${stamp##*/auto-built-}
+    [[ "$old_sha" =~ ^[a-f0-9]{40}$ && "$old_sha" != "$SHA" ]] || continue
+    retired="$ROOT/releases/$old_sha"
+    [[ "$retired" != "$CURRENT" && "$retired" != "$PREVIOUS" && "$retired" != "$ACCEPTED_RELEASE" ]] || continue
+    [[ $'\n'$used$'\n' != *$'\n'"$retired"$'\n'* &&
+       $'\n'$used != *$'\n'"$retired/"* ]] || continue
+    [[ -d "$retired" && ! -L "$retired" &&
+       "$(git -C "$retired" rev-parse --show-toplevel)" == "$retired" &&
+       "$(git -C "$retired" rev-parse HEAD)" == "$old_sha" ]] || continue
+    # Keep any release with unexpected local data.
+    [[ ! -e "$retired/public/uploads" || -L "$retired/public/uploads" ]] || continue
+    tracked=$(git -C "$retired" status --porcelain --untracked-files=no) || return 1
+    extra=$(git -C "$retired" clean -ndx -- . ':(exclude).env' ':(exclude).next' \
+      ':(exclude)node_modules' ':(exclude)next-env.d.ts' ':(exclude)tsconfig.tsbuildinfo' \
+      ':(exclude)public/uploads') || return 1
+    [[ -z "$tracked" && -z "$extra" ]] || continue
+    git worktree remove --force -- "$retired" || return 1
+    rm -- "$stamp" || return 1
+  done
+}
+if [[ -z "$MODE" ]]; then
+  ROOT="$(readlink -e -- "$ROOT")"
+  ENV_FILE="$(readlink -e -- "$ENV_FILE")"
+  AUTO="$ROOT/state/enable-auto-deploy"
+  JOURNAL="$ROOT/state/auto-transition"
+  [[ -f "$AUTO" && ! -L "$AUTO" && -O "$AUTO" && "$(stat -c '%a' "$AUTO")" == 600 ]] ||
+    fail "Automatic deployment requires the approved acceptance handoff"
+  [[ "$(readlink -e -- "$ROOT/state")" == "$ROOT/state" &&
+     "$(readlink -e -- "$ROOT/releases")" == "$ROOT/releases" ]] || fail "Invalid deployment directory"
+  RECORD=$(<"$AUTO")
+  [[ "$(dirname -- "$RECORD")" == "$HOME/.config/kermanatari" &&
+     "${RECORD##*/}" == profile-release.* && -d "$RECORD" && ! -L "$RECORD" &&
+     -O "$RECORD" && "$(stat -c '%a' "$RECORD")" == 700 ]] || fail "Invalid acceptance record"
+  ACCEPTED_APPROVAL="$RECORD/pinned-fallback.json"
+  [[ -s "$RECORD/acceptance-ref" && -f "$RECORD/deployed" ]] || fail "Missing acceptance evidence"
+  ACCEPTED_SHA=$(<"$RECORD/deployed")
+  [[ "$ACCEPTED_SHA" =~ ^[a-f0-9]{40}$ ]] || fail "Invalid accepted baseline"
+  ACCEPTED_RELEASE="$ROOT/releases/$ACCEPTED_SHA"
+  OLD_SHA=$(<"$ROOT/state/deployed")
+  [[ "$OLD_SHA" =~ ^[a-f0-9]{40}$ && "$CURRENT" == "$ROOT/releases/$OLD_SHA" &&
+     "$(git -C "$CURRENT" rev-parse HEAD)" == "$OLD_SHA" &&
+     -s "$CURRENT/.next/BUILD_ID" && -f "$CURRENT/ecosystem.config.cjs" &&
+     -f "$CURRENT/node_modules/next/dist/bin/next" ]] || fail "Current release cannot be used for rollback"
+  [[ -L "$ROOT/previous" ]] && PREVIOUS="$(readlink -e -- "$ROOT/previous")" ||
+    fail "Previous release pointer requires review"
+  [[ "$PREVIOUS" != "$ROOT/releases/$SHA" ]] || fail "Candidate is the retained rollback release"
+  for scratch in "$ROOT/current.next" "$ROOT/previous.next" "$ROOT/state/deployed.tmp"; do
+    [[ ! -e "$scratch" && ! -L "$scratch" ]] || fail "Unresolved deployment state at $scratch"
+  done
+  git merge-base --is-ancestor "$ACCEPTED_SHA" "$OLD_SHA" &&
+    git merge-base --is-ancestor "$OLD_SHA" "$SHA" || fail "Candidate diverges from accepted release history"
+  git diff --quiet "$OLD_SHA" "$SHA" -- model lib/mongodb.ts lib/loyalty lib/pos \
+    lib/historical-payment-review.mjs lib/checkout-pricing.ts lib/appointments \
+    ':(glob)lib/hybrid-checkout*.ts' ':(glob)app/api/**/payment*/**' \
+    app/api/wallet app/api/orders app/api/admin/loyalty app/api/admin/order app/api/admin/orders \
+    ':(glob)scripts/migrate-*' ':(glob)scripts/reconcile-*' ':(glob)scripts/*payment*' \
+    ops/vps-manual-approval ':(glob)ops/systemd/kermanatari-payment-cleanup*' ||
+    fail "Candidate changes protected database or financial paths; explicit approval and supervised rollout required"
+  pm2_web "$CURRENT" true dotenv || fail "Live PM2 process disagrees with the accepted release"
+  extract_verifier
+  auto_runtime "$CURRENT"
+  PROTECTED_BACKUP_ARCHIVE=$(clean_env node -e '
+    const approval = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+    if (!/^mongo-\d{8}T\d{6}Z\.archive\.gz$/.test(approval.backupArchive)) process.exit(1);
+    console.log(approval.backupArchive);
+  ' "$ACCEPTED_APPROVAL")
+  prune_auto_releases || fail "Release retention failed"
+  disk_headroom 4194304
+fi
+
 # Reuse the approved fresh archive for a supervised release. Automatic
 # deployment still takes its own verified backup before installing or building.
 if [[ "$MODE" == --pinned-fallback ]]; then
@@ -117,10 +223,20 @@ if [[ "$MODE" == --pinned-fallback ]]; then
 elif [[ -z "$MODE" ]]; then
   BACKUP_SCRIPT="$(mktemp)"
   git show "$SHA:scripts/backup-vps.sh" > "$BACKUP_SCRIPT"
-  bash "$BACKUP_SCRIPT" predeploy
+  clean_env env DEPLOY_ROOT="$ROOT" PRODUCTION_ENV_FILE="$ENV_FILE" \
+    PROTECTED_BACKUP_ARCHIVE="$PROTECTED_BACKUP_ARCHIVE" bash "$BACKUP_SCRIPT" predeploy
 fi
 RELEASE="$ROOT/releases/$SHA"
 STAMP="$ROOT/state/prepared-$SHA"
+if [[ -z "$MODE" ]]; then
+  [[ ! -L "$RELEASE" && "$RELEASE" != "$CURRENT" ]] || fail "Invalid automatic release path"
+  MANAGED="$ROOT/state/auto-built-$SHA"
+  if [[ ! -e "$MANAGED" && ! -L "$MANAGED" ]]; then
+    [[ ! -e "$RELEASE" ]] || fail "Existing unowned release requires review"
+    (set -o noclobber; : > "$MANAGED")
+  fi
+  [[ -f "$MANAGED" && ! -L "$MANAGED" && -O "$MANAGED" ]] || fail "Invalid automatic release marker"
+fi
 if [[ -n "$MODE" ]]; then
   [[ "$(readlink -e -- "$ROOT/releases")" == "$ROOT/releases" && ! -L "$RELEASE" && "$PRE_SWITCH" != "$RELEASE" ]] || {
     echo "Invalid or currently running candidate release path" >&2; exit 1;
@@ -140,6 +256,18 @@ if [[ -n "$MODE" ]]; then
   done
 fi
 cd "$RELEASE"
+if [[ -z "$MODE" ]]; then
+  [[ -z "$(git status --porcelain --untracked-files=no)" ]] || fail "Candidate worktree has tracked changes"
+  if [[ -e "$CURRENT/public/uploads" || -L "$CURRENT/public/uploads" ]]; then
+    uploads=$(readlink -e -- "$CURRENT/public/uploads")
+    [[ "$uploads" == "$ROOT/shared/uploads" && -d "$uploads" ]] ||
+      fail "Local production uploads must be bound to the shared uploads directory"
+    [[ ! -e public/uploads && ! -L public/uploads ]] ||
+      [[ -L public/uploads && "$(readlink -e public/uploads)" == "$uploads" ]] ||
+      fail "Candidate upload path conflicts with shared uploads"
+    ln -sfnT -- "$uploads" public/uploads
+  fi
+fi
 release_digest() { clean_env node "$VERIFIER" release-digest "$RELEASE"; }
 if [[ -n "$PREPARED" || ( "$MODE" == --prepare && -e "$STAMP" ) ]]; then
   [[ -f "$STAMP" && ! -L "$STAMP" && -O "$STAMP" && "$(stat -c '%a' "$STAMP")" == 600 &&
@@ -153,16 +281,22 @@ else
       echo "An unverified build is present; preserve it and inspect before continuing" >&2; exit 1;
     }
   else
-    rm -rf "$RELEASE/.next"
+    [[ ! -L .next && ! -L node_modules ]] || fail "Invalid candidate build paths"
+    rm -rf -- "$RELEASE/.next"
   fi
-  ln -sfn "$ENV_FILE" "$RELEASE/.env"
+  ln -sfnT "$ENV_FILE" "$RELEASE/.env"
   if [[ -n "$MODE" ]]; then
     clean_env env -u NODE_ENV npm ci --no-audit --no-fund
     clean_env env NODE_OPTIONS="--max-old-space-size=1536" NEXT_DEPLOY_VALIDATED_SHA="$SHA" npm run build ||
       { echo "Candidate build failed" >&2; exit 1; }
   else
-    npm ci --no-audit --no-fund
-    NODE_OPTIONS="--max-old-space-size=1536" NEXT_DEPLOY_VALIDATED_SHA="$SHA" npm run build
+    for layer in .env.local .env.production .env.production.local; do
+      [[ ! -e "$layer" && ! -L "$layer" ]] || fail "Unexpected production dotenv override"
+    done
+    clean_env env -u NODE_ENV npm ci --no-audit --no-fund
+    auto_runtime "$RELEASE"
+    clean_env env NODE_OPTIONS="--max-old-space-size=1536" NEXT_DEPLOY_VALIDATED_SHA="$SHA" npm run build
+    disk_headroom 1048576
   fi
 fi
 [[ -s "$RELEASE/.next/BUILD_ID" ]] || { echo "Missing BUILD_ID" >&2; exit 1; }
@@ -192,29 +326,26 @@ fi
 OLD_SHA="$(cat "$ROOT/state/deployed" 2>/dev/null || true)"
 restart_at() {
   local target="$1"
-  if [[ "$MODE" == --pinned-fallback ]]; then
-    clean_env pm2 delete kermanatari >/dev/null 2>&1 || true
-    pm2_web absent || return 1
-    clean_env env PORT="$PORT" HYBRID_CHECKOUT_ENABLED=false \
-      pm2 start "$target/ecosystem.config.cjs" --only kermanatari --update-env >/dev/null 2>&1
-    return
-  fi
-  pm2 delete kermanatari >/dev/null 2>&1 || true
-  pm2 start "$target/ecosystem.config.cjs" --only kermanatari --update-env
+  local hybrid=true
+  if [[ "$MODE" == --pinned-fallback ]]; then hybrid=false; fi
+  clean_env pm2 delete kermanatari >/dev/null 2>&1 || true
+  pm2_web absent || return 1
+  clean_env env PORT="$PORT" HYBRID_CHECKOUT_ENABLED="$hybrid" \
+    pm2 start "$target/ecosystem.config.cjs" --only kermanatari --update-env >/dev/null 2>&1
 }
 health() {
   local target="$1"
   local i status chunk
-  local -a curl_options=()
-  if [[ "$MODE" == --pinned-fallback ]]; then curl_options=(-q --noproxy '*'); fi
+  local -a curl_options=(-q --noproxy '*')
   [[ -s "$target/.next/BUILD_ID" ]] || { echo "Missing build for health target: $target" >&2; return 1; }
   chunk="$(find "$target/.next/static/chunks" -maxdepth 1 -name 'webpack-*.js' -type f -printf '%f\n' -quit)"
   [[ -n "$chunk" ]] || { echo "Missing webpack chunk for health target: $target" >&2; return 1; }
   for i in {1..15}; do
-    status="$(curl "${curl_options[@]}" -sS -L --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/auth/login" 2>/dev/null || true)"
-    if [[ "$status" == 200 ]]; then
-      status="$(curl "${curl_options[@]}" -sS --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/_next/static/chunks/$chunk" 2>/dev/null || true)"
-      [[ "$status" == 200 ]] && return 0
+    if status="$(curl "${curl_options[@]}" -sS --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/auth/login" 2>/dev/null)" &&
+       [[ "$status" == 200 ]] &&
+       status="$(curl "${curl_options[@]}" -sS --max-time 8 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/_next/static/chunks/$chunk" 2>/dev/null)" &&
+       [[ "$status" == 200 ]]; then
+      return 0
     fi
     sleep 3
   done
@@ -225,7 +356,7 @@ set_link() {
 }
 record_running() {
   local running="$1" previous="$2" commit="$3"
-  pm2_web "$running" configured &&
+  pm2_web "$running" false &&
     set_link current "$running" &&
     set_link previous "$previous" &&
     printf '%s\n' "$commit" > "$ROOT/state/deployed.tmp" &&
@@ -245,13 +376,13 @@ if [[ "$MODE" == --pinned-fallback ]]; then
   printf 'candidate=%s\nfallback=%s\npreSwitch=%s\n' "$RELEASE" "$OLD" "$PRE_SWITCH" > "$TRANSITION.tmp"
   mv -fT -- "$TRANSITION.tmp" "$TRANSITION"
   echo "Activating validated candidate with pinned fallback"
-  if restart_at "$RELEASE" && health "$RELEASE" && pm2_web "$RELEASE" configured; then
+  if restart_at "$RELEASE" && health "$RELEASE" && pm2_web "$RELEASE" false; then
     if record_running "$RELEASE" "$OLD" "$SHA"; then echo "Healthy release: $SHA"; exit 0; fi
     echo "CRITICAL: Candidate healthy but release state persistence failed; keep traffic closed" >&2
     exit 1
   fi
   echo "Candidate unhealthy; restoring pinned fallback" >&2
-  if restart_at "$OLD" && health "$OLD" && pm2_web "$OLD" configured; then
+  if restart_at "$OLD" && health "$OLD" && pm2_web "$OLD" false; then
     if record_running "$OLD" "$PRE_SWITCH" "$PINNED_SHA"; then
       echo "Pinned fallback healthy: $PINNED_SHA" >&2
       exit 1
@@ -271,22 +402,44 @@ if [[ "$MODE" == --pinned-fallback ]]; then
   # Keep the transition marker to block unattended retries after an outage.
   exit 1
 fi
-echo "Activating $SHA"
-if ! restart_at "$RELEASE" || ! health "$RELEASE"; then
-  echo "Candidate unhealthy; restoring $OLD" >&2
-  if restart_at "$OLD" && health "$OLD"; then
-    pm2 save >/dev/null
-    echo "Rollback healthy: $OLD" >&2
+public_health() {
+  local path status
+  for path in / /auth/login; do
+    status=$(curl -q --noproxy '*' -fsS --max-time 10 -o /dev/null -w '%{http_code}' "https://kermanatari.ir$path") || return 1
+    [[ "$status" == 200 ]] || return 1
+  done
+}
+persist_auto() {
+  local running="$1" previous="$2" commit="$3"
+  clean_env pm2 save >/dev/null &&
+    set_link current "$running" &&
+    set_link previous "$previous" &&
+    printf '%s\n' "$commit" > "$ROOT/state/deployed.tmp" &&
+    mv -fT -- "$ROOT/state/deployed.tmp" "$ROOT/state/deployed" &&
+    rm -- "$JOURNAL"
+}
+rollback_auto() {
+  trap '' HUP INT TERM
+  echo "Activation failed; restoring $OLD_SHA" >&2
+  if restart_at "$OLD" && health "$OLD" && pm2_web "$OLD" true && persist_auto "$OLD" "$PREVIOUS" "$OLD_SHA"; then
+    echo "Rollback healthy locally: $OLD_SHA" >&2
+    public_health || echo "Production ingress still fails after rollback" >&2
   else
-    echo "CRITICAL: Rollback start or health check failed; investigate PM2 immediately" >&2
+    echo "CRITICAL: Rollback or state recovery failed; further deployments blocked by $JOURNAL" >&2
   fi
   exit 1
+}
+# The web service and state must still match after the isolated build.
+auto_runtime "$OLD"
+auto_runtime "$RELEASE"
+pm2_web "$OLD" true dotenv || fail "Production process changed during the build"
+health "$OLD" || fail "Current release failed pre-switch health checks"
+trap '[[ ! -f "$JOURNAL" ]] || rollback_auto; exit 1' HUP INT TERM
+(set -o noclobber; printf 'candidate=%s\ncurrent=%s\nprevious=%s\n' "$SHA" "$OLD" "$PREVIOUS" > "$JOURNAL")
+echo "Activating $SHA"
+if restart_at "$RELEASE" && health "$RELEASE" && pm2_web "$RELEASE" true && public_health &&
+   persist_auto "$RELEASE" "$OLD" "$SHA"; then
+  echo "Healthy release: $SHA; previous was $OLD_SHA"
+  exit 0
 fi
-ln -sfn "$RELEASE" "$ROOT/current.next"
-mv -Tf "$ROOT/current.next" "$ROOT/current"
-ln -sfn "$OLD" "$ROOT/previous.next"
-mv -Tf "$ROOT/previous.next" "$ROOT/previous"
-printf '%s\n' "$SHA" > "$ROOT/state/deployed.tmp"
-mv "$ROOT/state/deployed.tmp" "$ROOT/state/deployed"
-pm2 save >/dev/null
-echo "Healthy release: $SHA; previous was ${OLD_SHA:-legacy}"
+rollback_auto

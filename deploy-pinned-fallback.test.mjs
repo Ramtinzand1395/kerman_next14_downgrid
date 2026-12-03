@@ -8,8 +8,8 @@ import { compiledPublicSettings, fingerprint, validatePaymentDrain, validateRunt
 
 const windows = process.platform === "win32";
 const bash = windows ? join(process.env.ProgramFiles || "C:/Program Files", "Git", "bin", "bash.exe") : "bash";
-test("pinned deployment switches, recovers and fails closed using isolated mocks", {
-  skip: windows && !existsSync(bash), timeout: 120_000,
+test("pinned and automatic deployment, rollback, and backup retention use isolated fixtures", {
+  skip: windows && !existsSync(bash), timeout: 180_000,
 }, () => {
   const result = spawnSync(bash, ["scripts/tests/deploy-pinned-fallback.sh"], {
     encoding: "utf8", env: { ...process.env, ...(windows ? { MSYS: "winsymlinks:sys" } : {}) },
@@ -48,6 +48,8 @@ test("protected runtime and public inputs fail closed without including their va
     NEXTAUTH_SECRET: "private-secret", ZARINPAL_MERCHANT_ID: "private-merchant",
   };
   validateRuntimeValues(env, approval, "3000");
+  assert.throws(() => validateRuntimeValues(env, approval, "3000", "true"), /protected production runtime values/);
+  validateRuntimeValues({ ...env, HYBRID_CHECKOUT_ENABLED: "true" }, approval, "3000", "true");
   for (const changes of [{ HYBRID_CHECKOUT_ENABLED: "true" }, { MONGODB_URI: "private-credential" },
     { NEXTAUTH_URL: "https://unapproved.example.test" }, { NEXT_PUBLIC_GA_MEASUREMENT_ID: "G-STALE" }, { PORT: "3100" }]) {
     assert.throws(() => validateRuntimeValues({ ...env, ...changes }, approval, "3000"), (error) => {
@@ -65,4 +67,8 @@ test("protected runtime and public inputs fail closed without including their va
   }
   assert.throws(() => validateRuntimeValues(env, held, "3000"), /approved historical review scope/);
   validateRuntimeValues({ ...env, HISTORICAL_PAYMENT_REVIEW: JSON.stringify(historicalPaymentReview) }, held, "3000");
+  assert.throws(() => validateRuntimeValues({ ...env, HYBRID_CHECKOUT_ENABLED: "true" }, held, "3000", "true"),
+    /approved historical review scope/);
+  validateRuntimeValues({ ...env, HYBRID_CHECKOUT_ENABLED: "true", HISTORICAL_PAYMENT_REVIEW: JSON.stringify(historicalPaymentReview) },
+    held, "3000", "true");
 });
