@@ -1,6 +1,61 @@
 # VPS release process (outbound polling)
 
-GitHub validates the exact main commit (tests, TypeScript, Next.js build), then advances `vps-release`. GitHub does **not** connect to the VPS. On the VPS, `scripts/poll-vps-release.sh` fetches this ref outbound via `ssh.github.com:443`, logs new release SHA, and **does not deploy by default**. Once explicitly enabled, the poller invokes the exact commit's `scripts/deploy-vps.sh`; the latter creates a MongoDB predeploy backup and a separate Git worktree, builds it, restarts only the web PM2 app, checks health and rolls back on failed health.
+GitHub validates every push to `main` (tests, TypeScript, Next.js build). The validation workflow requests publication from the protected `vps-publisher-control` branch. The publisher checks the exact successful validation attempt, the reviewed workflow definitions, and the current tip of `main` before advancing `vps-release`. The VPS fetches both refs outbound via `ssh.github.com:443` and verifies ancestry before running the published commit's deployment script.
+
+## Provision the GitHub release publisher
+
+- Register **KermanAtari Release Publisher** as a private GitHub App. Give it repository **Contents: Read and write** and the automatic **Metadata: Read** permission. Disable webhooks and leave other permissions unset. Install it on **only** the Kerman Atari repository.
+- Protect `refs/heads/vps-publisher-control` from updates, deletion, and force pushes with no bypass actors. Seed it from the reviewed PR commit. Keep this branch limited to reviewed publisher changes. If a reviewed publishing or validation workflow definition changes, advance the protected branch to the reviewed revision through an explicit owner-managed ruleset update. Ordinary application releases do not change this branch.
+- Configure the `vps-release-publisher` Actions environment with a single exact **branch** policy for `vps-publisher-control` and no tag policies. Put the App client ID in the environment variable `RELEASE_PUBLISHER_CLIENT_ID` and put its private key in the environment secret `RELEASE_PUBLISHER_PRIVATE_KEY`. The validation job and other branches use GitHub's built-in token without access to the App key.
+- Use a separate `vps-release` ruleset for **Restrict updates** with the publisher App as the sole bypass actor. Keep deletion and force-push protection in the existing no-bypass integrity ruleset. Scope these rulesets to their exact branches so direct pushes to `main` remain available.
+
+## Enable automatic deployment from the accepted hybrid release
+
+The commands below are for the existing PM2 owner on the VPS after the owner has approved the changes, merged them to `main`, and verified that Actions published the reviewed commit to `vps-release`. Supply the genuine private `profile-release.*` directory for the live release and the owner-approved production acceptance reference. The live release must have documented merchant acceptance with hybrid checkout enabled, a checked historical payment review scope, and evidence that it can restart against the current database. Keep the supervised release evidence and pinned rollback artifact. If the private deployment record, pinned approval, rollback evidence, or merchant acceptance is missing, complete that acceptance before running the handoff.
+
+```bash
+set +x
+set -euo pipefail
+repo="${REPO_DIR:-$HOME/projects/kerman_next14_downgrid}"
+root="${DEPLOY_ROOT:-$HOME/projects/kermanatari-deploy}"
+accepted=a3eeffd69a016916b012c05b08a2821917a2c1af
+read -r -p 'Reviewed SHA published to vps-release: ' workflow
+read -r -p 'Absolute path to the existing private release record: ' record
+read -r -p 'Approved hybrid-enabled production acceptance reference: ' acceptance
+[[ "$workflow" =~ ^[0-9a-f]{40}$ ]]
+test "$(<"$root/state/deployed")" = "$accepted"
+test ! -e "$root/state/enable-auto-deploy"
+export GIT_TERMINAL_PROMPT=0
+git -C "$repo" -c core.sshCommand='ssh -o HostName=ssh.github.com -p 443 -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes' \
+  fetch --atomic --no-tags origin refs/heads/main:refs/remotes/origin/main \
+  refs/heads/vps-release:refs/remotes/origin/vps-release
+test "$(git -C "$repo" rev-parse refs/remotes/origin/vps-release)" = "$workflow"
+git -C "$repo" merge-base --is-ancestor "$workflow" refs/remotes/origin/main
+git -C "$repo" merge-base --is-ancestor "$accepted" "$workflow"
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+git -C "$repo" archive "$workflow" scripts/release-profile-support-email-wallet.sh \
+  scripts/verify-pinned-fallback.mjs lib/historical-payment-review.mjs | tar -xf - -C "$stage"
+RELEASE_CANDIDATE_SHA="$accepted" AUTO_WORKFLOW_SHA="$workflow" \
+  bash "$stage/scripts/release-profile-support-email-wallet.sh" enable-auto "$record" "$acceptance"
+systemctl --user is-active kermanatari-release-poll.timer
+journalctl --user -u kermanatari-release-poll.service -n 40 --no-pager
+```
+
+The handoff checks the live SHA, PM2 working directory, private record, shared dotenv, historical review scope, and production HTTP before archiving the pin controls and atomically enabling polling. It installs the reviewed poller and monthly backup script in the shared directory. The active timer handles the first automatic release on its next tick. To pause automation while the poller is idle, move `$root/state/enable-auto-deploy` aside as the PM2 owner. Restore that same file to resume after a routine pause. Leave the private record in place.
+
+## Automatic release and recovery
+
+- The deployment lock serializes deployment. Each SHA gets an attempt marker before execution. Investigate `state/failed-auto-deploy-<sha>` before clearing it for an explicit retry. The legacy `state/failed-auto-deploy` marker also blocks its recorded SHA. Lock contention and a superseded pointer defer the attempt.
+- Verified backup precedes the isolated build. The build uses the validated-SHA memory settings for the 2 GB VPS. PM2 keeps serving the current build until activation. The single web process has a short interruption at restart. Health checks verify the process, loopback login and the release's webpack chunk, plus public home and login.
+- Failed activation restores the previous running release with hybrid checkout enabled and restores its recorded state. The automatic rollback target starts as the accepted hybrid-enabled release. The older supervised artifact remains separate. If the candidate and rollback both fail, or the switch is interrupted abruptly, inspect `state/auto-transition`, the web process, and the pointers before resuming.
+- Production settings stay in the shared dotenv. Cloudinary assets remain external. If the VPS also has local files at `public/uploads`, the live path must already link to `$root/shared/uploads` before deploying. Move any existing local uploads there in an owner-approved maintenance step. Leave the notification worker and payment cleanup timer in their existing locations.
+- The deployer retains current, previous, the accepted baseline, the pinned artifact, and worktrees in use by PM2. It prunes older worktrees created by automation when they contain only known build output. Inventory old manually prepared worktrees and any other local data separately. Deployment checks for 4 GiB free before backup/build and 1 GiB before switching.
+- The backup script retains five verified predeploy pairs plus the archive named in the pinned approval, and twelve verified monthly pairs. Keep encrypted offsite copies and verify them with an isolated restore drill. A dry run verifies archive readability and restore planning.
+
+## Releases requiring owner approval
+
+Database models, migration and reconciliation scripts, and protected payment code changes block unattended activation. The owner must also review database and financial changes outside those paths. When such a change needs approval, include a change to `ops/vps-manual-approval` in the same commit, recording the change and its approval reference. Use a supervised release plan for that change, with its approved database procedure, fresh backup, rollback compatibility evidence, and acceptance record. Re-establish the accepted hybrid-enabled baseline before resuming polling. Routine non-financial updates use the existing accepted baseline and skip historical migration and reconciliation.
 
 ## Testing without modifying production
 
@@ -8,7 +63,7 @@ Use the read-only ref check below. Running the poller creates state files and ca
 
 ## Timer installation (later, only after full deployment and restore drill)
 
-Use a dedicated *user* systemd unit/timer to call the poller. The timer should run every 5 minutes with `Persistent=true`. It must use the correct Node/npm/PM2 PATH under nvm, and retain the production user's HOME. Verify manually before enabling automatic deploy. To allow actual deployments, explicitly create `$HOME/projects/kermanatari-deploy/state/enable-auto-deploy` after first successful manual rollout and tested rollback. To disable, remove that file; polling continues reporting only. The `enable-auto-deploy` switch is the safety gate.
+The existing *user* systemd timer polls every 5 minutes with `Persistent=true`, using Node/npm/PM2 under nvm and the production user's HOME. Use the approved handoff above to create the enable marker.
 
 ## Backups
 
@@ -16,7 +71,7 @@ MongoDB Database Tools must be available. `scripts/backup-vps.sh predeploy` runs
 
 ## Important operational safety
 
-Do not enable the deployment timer until the first manual release succeeds and rollback has been tested. Before updating GitHub's release ref, ensure branch permissions prevent unvalidated direct writes to `vps-release`. The main workflow requires full validation. The first PM2 switch entails a short interruption. Do not touch the notification worker.
+Before enabling automatic activation, verify that GitHub branch permissions restrict `vps-release` writes to the validated publisher. Keep `main` protected so database and financial changes receive owner review. The live notification worker and payment cleanup timer retain their existing installation.
 
 ## Verify the pinned rollback artifact
 
@@ -288,7 +343,7 @@ Record the owner’s statement in the private reconciliation case as owner evide
 2. In the shared production env file, set `HISTORICAL_PAYMENT_REVIEW='{"tempPaymentIds":["<24-hex-id>"],"walletChargeIds":["<24-hex-id>"]}'` with the exact IDs. Empty arrays are allowed for a group with no cases. In the pinned approval omit `unresolvedPayments` and add `historicalPaymentReview` with the same object, `liveUnresolvedPayments: 0`, `legacyPaymentWritersFenced: true` and `reviewReference` pointing to the private reconciliation case. Keep `paymentIngressControlled: true` and the existing candidate, fallback, runtime and expiry fields. These attestations require a real fence and a live drain. The operator must also confirm that the backup was taken against this production database and passed its dry-run restore check.
 3. Before activating, keep payment initiation and callbacks fenced from the old build and stop payment cleanup and any other legacy payment writers. Let already running writer requests and jobs finish before preflight. Maintain the fence if the pinned fallback starts. The old callback can delete evidence and does not understand the hold. After the candidate passes health checks, reopen payment traffic to the new build and resume its cleanup job. Keep the scope in the production env through later compatible deployments. Every callback for a held authority goes to pending review and cleanup skips its row. A held retry cannot return the gateway payment URL. New payments follow ordinary gateway verification.
 4. Publish the reviewed compatibility commit through the main validation workflow and wait for `vps-release` to point to that exact SHA. Extract `scripts/deploy-vps.sh` from that SHA and run `bash deploy-vps.sh <sha> --prepare` before closing payment ingress. This builds in a detached release worktree while the current site stays online and records the artifact digest. Then run `RELEASE_CANDIDATE_SHA=<sha> bash scripts/release-profile-support-email-wallet.sh deploy <approved-index-change> <approved-atlas-srv-host>` using the wrapper from the same commit. It uses the existing credentials and backup, applies only the nine additive indexes with a postflight, verifies the prepared artifact and switches the web process. The completed `00e23b3` build and pinned artifact stay in place.
-5. After supervised production acceptance against the real merchant, use `RELEASE_CANDIDATE_SHA=<sha> bash scripts/release-profile-support-email-wallet.sh enable-auto <private-release-record-dir> <approved-acceptance-reference>`. Verify that the user timer is active and the poller sees the accepted release as deployed. Hybrid checkout has a separate merchant acceptance gate and starts disabled. Subsequent automatic backups keep existing archives.
+5. After supervised production acceptance and the separate hybrid merchant acceptance, follow [the automatic deployment handoff](#enable-automatic-deployment-from-the-accepted-hybrid-release) using the accepted live SHA and private release record.
 
 Run the shell regression suite in a disposable Linux checkout before production approval. It uses temporary directories and mocks for Git, PM2, backups, npm and HTTP. On Linux the lock-contention case uses real `flock`.
 

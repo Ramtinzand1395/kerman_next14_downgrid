@@ -7,30 +7,24 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: production-release-pointer
-  cancel-in-progress: false
-
 jobs:
   validate:
+    if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/validate.yml
 
-  publish:
+  request-publish:
     needs: validate
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      actions: write
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Publish validated main SHA to vps-release
+      - name: Request publishing from the protected publisher branch
         env:
-          VALIDATED_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$VALIDATED_SHA" =~ ^[a-f0-9]{40}$ ]]
-          git fetch origin main
-          [[ "$(git rev-parse origin/main)" == "$VALIDATED_SHA" ]] || { echo 'main advanced; newer run will publish'; exit 0; }
-          git push origin "${VALIDATED_SHA}:refs/heads/vps-release"
+          gh workflow run publish-vps-release.yml --repo "$GITHUB_REPOSITORY" \
+            --ref vps-publisher-control -f validation_run_id="$GITHUB_RUN_ID" \
+            -f validation_attempt="$GITHUB_RUN_ATTEMPT"

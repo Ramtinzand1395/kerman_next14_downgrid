@@ -107,7 +107,7 @@ export function validatePaymentDrain(approval) {
   return parseHistoricalPaymentReview(JSON.stringify(review));
 }
 
-function runtimeAt(release, envFile, approval, port) {
+function runtimeAt(release, envFile, approval, port, hybrid = "false") {
   protectedFile(envFile);
   const bound = path.join(release, ".env");
   requireCheck(fs.lstatSync(bound).isSymbolicLink() && real(bound) === envFile, "protected runtime environment binding");
@@ -117,10 +117,10 @@ function runtimeAt(release, envFile, approval, port) {
   const moduleRequire = createRequire(path.join(release, "package.json"));
   const silent = { info() {}, error() { throw new FailedCheck("dotenv parse failure"); } };
   moduleRequire("@next/env").loadEnvConfig(release, false, silent);
-  validateRuntimeValues(process.env, approval, port);
+  validateRuntimeValues(process.env, approval, port, hybrid);
 }
 
-export function validateRuntimeValues(env, approval, port) {
+export function validateRuntimeValues(env, approval, port, hybrid = "false") {
   const approvedReview = validatePaymentDrain(approval);
   const runtimeReview = parseHistoricalPaymentReview(env.HISTORICAL_PAYMENT_REVIEW);
   const scope = (review) => review && [review.tempPaymentIds.toSorted(), review.walletChargeIds.toSorted()];
@@ -133,7 +133,7 @@ export function validateRuntimeValues(env, approval, port) {
     && (!base || canonical(base)) && (!analytics || /^G-[A-Z0-9]+$/.test(analytics)), "public runtime configuration");
   requireCheck(publicBuild?.siteOrigin === origin && publicBuild.baseUrl === base
     && publicBuild.analyticsId === analytics, "approved public build inputs");
-  requireCheck(env.HYBRID_CHECKOUT_ENABLED === "false"
+  requireCheck(env.HYBRID_CHECKOUT_ENABLED === hybrid
     && /^mongodb(?:\+srv)?:\/\//.test(env.MONGODB_URI || "") && env.NEXTAUTH_SECRET?.trim()
     && env.ZARINPAL_MERCHANT_ID?.trim(), "protected production runtime values");
   requireCheck(!env.PORT || env.PORT === port, "production listener port");
@@ -177,6 +177,14 @@ export function compiledPublicSettings(artifact, approval) {
 
 function main() {
   const [mode, root, envFileArg, approvalFile, candidate, port, release] = process.argv.slice(2);
+  if (mode === "auto-runtime") {
+    protectedFile(approvalFile);
+    const approval = JSON.parse(fs.readFileSync(approvalFile, "utf8"));
+    // The pinned approval's short expiry governs switching with live payment
+    // ingress fenced. Here it supplies the retained runtime and review scope.
+    runtimeAt(real(release), real(envFileArg), approval, port, "true");
+    return;
+  }
   if (mode === "release-digest") {
     console.log(fingerprint(real(root)));
     return;

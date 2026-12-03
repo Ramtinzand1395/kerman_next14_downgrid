@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [feature/category-seo-pages]
+    branches: [feature/category-seo-pages, codex/automated-vps-deployment]
 permissions:
   contents: read
 jobs:
@@ -20,6 +20,9 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci --no-audit --no-fund
+      - name: Validate deployment shell syntax
+        shell: bash
+        run: git ls-files -z 'scripts/*.sh' 'ops/*.sh' | xargs -0 -r -n1 bash -n
       - run: npm run audit:assets
       - run: npm test
         env:

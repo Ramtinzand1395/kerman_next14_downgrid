@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
 script="$PWD/scripts/deploy-vps.sh"
 base=$(mktemp -d)
 trap 'rm -rf -- "$base"' EXIT
+trap 'echo "Deployment fixture failed at line $LINENO" >&2; [[ ! -f "$HOME/result" ]] || cat "$HOME/result" >&2' ERR
 candidate=1111111111111111111111111111111111111111
 rollback=abd93c22f3ec5ddab6c7683e6cdc9fd07243dd54
 original=2222222222222222222222222222222222222222
@@ -29,16 +30,17 @@ fixture() {
 #!/usr/bin/env bash
 case " $* " in
   *" fetch "*|*" merge-base "*) exit 0 ;;
+  *" diff "*) test ! -f "$HOME/protected-change" ;;
   *" status "*) exit 0 ;;
   *" cat-file "*) echo commit ;;
   *" rev-parse refs/remotes/"*) printf '%040d\n' 0 | tr 0 1 ;;
   *" rev-parse HEAD "*) case "$2" in
-    */repo) printf '%040d\n' 0 | tr 0 2 ;;
+    */repo|*/2222222222222222222222222222222222222222) printf '%040d\n' 0 | tr 0 2 ;;
     *) printf '%040d\n' 0 | tr 0 1 ;;
   esac ;;
   *" show "*verify-pinned-fallback.mjs*) echo '# mock verifier' ;;
   *" show "*historical-payment-review.mjs*) echo '# mock review helper' ;;
-  *" show "*backup-vps.sh*) printf 'echo backup >> "$HOME/events"\n' ;;
+  *" show "*backup-vps.sh*) printf 'echo backup >> "$HOME/events"\ntest ! -f "$HOME/backup-error"\n' ;;
   *" worktree add "*) mkdir -p "$4" ;;
   *) exit 99 ;;
 esac
@@ -48,6 +50,7 @@ GIT
 case "$1" in
   ci) mkdir -p node_modules/next/dist/bin; touch node_modules/next/dist/bin/next ;;
   run) echo build >> "$HOME/events"
+    test ! -f "$HOME/build-error" || exit 1
     mkdir -p .next/server/pages .next/static/chunks
     printf build > .next/BUILD_ID
     printf error > .next/server/pages/_error.js
@@ -57,11 +60,16 @@ NPM
   cat > "$HOME/bin/node" <<'NODE'
 #!/usr/bin/env bash
 if [[ "$1" == -e ]]; then
+  case "$2" in
+    *approval.backupArchive*) echo 'mongo-20261201T000000Z.archive.gz'; exit 0 ;;
+    *pm_cwd*) cat >/dev/null; cat "$HOME/running"; exit 0 ;;
+  esac
   cat >/dev/null
   if [[ "$3" == absent ]]; then test ! -f "$HOME/running"; else test "$(cat "$HOME/running")" = "$3"; fi
   exit
 fi
 case "$2" in
+  auto-runtime) test ! -f "$HOME/runtime-error" ;;
   release-digest)
     sha256sum "$3/.next/BUILD_ID" | cut -d ' ' -f 1 ;;
   backup)
@@ -80,7 +88,12 @@ NODE
 #!/usr/bin/env bash
 case "$1" in
   delete) rm -f "$HOME/running"; echo delete >> "$HOME/events" ;;
-  start) test "${HYBRID_CHECKOUT_ENABLED:-}" = false || [[ ! -f "$HOME/.config/kermanatari/pinned-fallback.json" ]] || exit 99
+  start)
+    if [[ -f "$HOME/auto-fixture" ]]; then
+      test "${HYBRID_CHECKOUT_ENABLED:-}" = true || exit 99
+    else
+      test "${HYBRID_CHECKOUT_ENABLED:-}" = false || exit 99
+    fi
     printf '%s\n' "${2%/ecosystem.config.cjs}" > "$HOME/running"
     printf 'start %s\n' "${2%/ecosystem.config.cjs}" >> "$HOME/events" ;;
   jlist) echo '[]' ;;
@@ -95,11 +108,14 @@ PM2
 running=$(cat "$HOME/running")
 case "$running" in
   */rollback-artifacts/*) test ! -f "$HOME/bad-fallback" || { printf 503; exit 0; } ;;
-  */releases/*) test ! -f "$HOME/bad-candidate" || { printf 503; exit 0; } ;;
+  */releases/1111111111111111111111111111111111111111)
+    test ! -f "$HOME/bad-candidate" || { printf 503; exit 0; }
+    if [[ "$*" == *https://* && -f "$HOME/bad-ingress" ]]; then printf 503; exit 0; fi ;;
 esac
 printf 200
 CURL
   printf '#!/usr/bin/env bash\nexit 0\n' > "$HOME/bin/sleep"
+  printf '#!/usr/bin/env bash\nprintf "filesystem 0 0 9000000 0 /\\n"\n' > "$HOME/bin/df"
   if ! command -v flock >/dev/null; then
     printf '#!/usr/bin/env bash\ntest ! -f "$HOME/lock-held"\n' > "$HOME/bin/flock"
   fi
@@ -220,6 +236,97 @@ unchanged
 
 fixture legacy
 rm "$HOME/.config/kermanatari/pinned-fallback.json"
-run
-state "$release" "$REPO_DIR" "$candidate"
-printf 'Pinned and unconfigured deployment scenarios passed\n'
+failed
+has "approved acceptance handoff"
+unchanged
+
+automatic_fixture() {
+  fixture "$1"
+  accepted="$root/releases/$original"
+  record="$HOME/.config/kermanatari/profile-release.fixture"
+  mkdir -p "$accepted" "$record"
+  chmod 700 "$record"
+  mv "$REPO_DIR/.next" "$REPO_DIR/node_modules" "$REPO_DIR/ecosystem.config.cjs" "$accepted/"
+  mv "$HOME/.config/kermanatari/pinned-fallback.json" "$record/"
+  printf 'acceptance/case-1\n' > "$record/acceptance-ref"
+  printf '%s\n' "$original" > "$record/deployed"
+  printf '%s\n' "$record" > "$root/state/enable-auto-deploy"
+  chmod 600 "$root/state/enable-auto-deploy"
+  ln -sfn "$accepted" "$root/current"
+  ln -s "$artifact" "$root/previous"
+  printf '%s\n' "$accepted" > "$HOME/running"
+  touch "$HOME/auto-fixture"
+}
+automatic_fixture auto_success
+run || { cat "$HOME/result"; exit 1; }
+state "$release" "$accepted" "$candidate"
+[[ "$(head -n2 "$HOME/events")" == $'backup\nbuild' ]]
+[[ ! -e "$root/state/auto-transition" ]]
+
+for fault in backup-error build-error protected-change runtime-error; do
+  automatic_fixture "auto-$fault"
+  touch "$HOME/$fault"
+  failed
+  [[ "$(cat "$HOME/running")" == "$accepted" && "$(cat "$root/state/deployed")" == "$original" ]]
+  [[ ! -f "$HOME/events" ]] || ! grep -Eq '^delete|^start' "$HOME/events"
+done
+
+for fault in bad-candidate bad-ingress; do
+  automatic_fixture "auto-$fault"
+  touch "$HOME/$fault"
+  failed
+  has "Rollback healthy locally"
+  state "$accepted" "$artifact" "$original"
+  [[ ! -e "$root/state/auto-transition" ]]
+done
+
+automatic_fixture auto_state_failure
+touch "$HOME/save-error"
+failed
+has "Rollback or state recovery failed"
+[[ -f "$root/state/auto-transition" ]]
+failed
+has "Interrupted automatic activation"
+
+fixture backup_retention
+backup_script="$PWD/scripts/backup-vps.sh"
+archives="$root/backups/predeploy"
+mkdir -p "$archives"
+for day in 01 02 03 04 05 06 07; do
+  archive="$archives/mongo-200001${day}T000000Z.archive.gz"
+  printf data > "$archive"
+  sha256sum -- "$archive" > "$archive.sha256"
+done
+printf 'MONGODB_URI=mongodb://private-fixture\n' > "$REPO_DIR/.env"
+cat > "$HOME/bin/mongodump" <<'DUMP'
+#!/usr/bin/env bash
+test "${1%%=*}" = --config && printf fixture > "${2#--archive=}"
+DUMP
+cat > "$HOME/bin/mongorestore" <<'RESTORE'
+#!/usr/bin/env bash
+[[ "$*" == *--dryRun* && ! -f "$HOME/bad-archive" ]]
+RESTORE
+cat > "$HOME/bin/node" <<'NODE'
+#!/usr/bin/env bash
+printf 'uri: "mongodb://private-fixture"\n' > "${@: -1}"
+NODE
+chmod +x "$HOME/bin/"*
+if [[ "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* ]]; then
+  # Git Bash does not support setting RLIMIT_FSIZE.
+  printf 'ulimit() { [[ "$1" == -f ]]; }\n' > "$HOME/bash-env"
+  export BASH_ENV="$HOME/bash-env"
+fi
+run_backup() {
+  PROTECTED_BACKUP_ARCHIVE=mongo-20000101T000000Z.archive.gz PATH="$HOME/bin:$PATH" \
+    bash "$backup_script" predeploy > "$HOME/result" 2>&1
+}
+touch "$HOME/bad-archive"
+if run_backup; then echo "Unverified backup reported success" >&2; exit 1; fi
+[[ -z "$(find "$archives" -type f -name '.mongo-*')" ]]
+rm "$HOME/bad-archive"
+run_backup
+has "Backup archive verified"
+[[ -f "$archives/mongo-20000101T000000Z.archive.gz" ]]
+[[ ! -e "$archives/mongo-20000102T000000Z.archive.gz" ]]
+[[ "$(find "$archives" -name '*.archive.gz' | wc -l)" -eq 6 ]]
+printf 'Pinned and automatic deployment and backup scenarios passed\n'
