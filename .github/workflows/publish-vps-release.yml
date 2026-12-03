@@ -1,0 +1,69 @@
+name: Update VPS release ref
+on:
+  workflow_dispatch:
+    inputs:
+      validation_run_id:
+        description: Main validation run ID
+        required: true
+        type: string
+      validation_attempt:
+        description: Validation run attempt
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/vps-publisher-control'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      sha: ${{ steps.verify.outputs.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify the exact main validation
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VALIDATION_RUN_ID: ${{ inputs.validation_run_id }}
+          VALIDATION_ATTEMPT: ${{ inputs.validation_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha=$(bash scripts/check-vps-publisher-run.sh)
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: verify
+    if: github.ref == 'refs/heads/vps-publisher-control' && needs.verify.outputs.sha != ''
+    environment: vps-release-publisher
+    runs-on: ubuntu-latest
+    concurrency:
+      group: production-release-pointer
+      cancel-in-progress: false
+    steps:
+      - name: Create a scoped publisher token
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_PUBLISHER_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PUBLISHER_PRIVATE_KEY }}
+          permission-contents: write
+      - name: Advance vps-release without force
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          VALIDATED_SHA: ${{ needs.verify.outputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$VALIDATED_SHA" =~ ^[a-f0-9]{40}$ ]]
+          api="repos/$GITHUB_REPOSITORY/git"
+          [[ "$(gh api "$api/ref/heads/main" --jq .object.sha)" == "$VALIDATED_SHA" ]] ||
+            { echo 'main advanced; newer run will publish'; exit 0; }
+          gh api --method PATCH "$api/refs/heads/vps-release" \
+            -f sha="$VALIDATED_SHA" -F force=false --jq .object.sha

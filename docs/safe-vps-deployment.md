@@ -1,6 +1,13 @@
 # VPS release process (outbound polling)
 
-GitHub validates every push to `main` (tests, TypeScript, Next.js build). The publish job advances `vps-release` only for a validated commit that is still the tip of `main`. The VPS fetches both refs outbound via `ssh.github.com:443` and verifies ancestry before running the published commit's deployment script.
+GitHub validates every push to `main` (tests, TypeScript, Next.js build). The validation workflow requests publication from the protected `vps-publisher-control` branch. The publisher checks the exact successful validation attempt, the reviewed workflow definitions, and the current tip of `main` before advancing `vps-release`. The VPS fetches both refs outbound via `ssh.github.com:443` and verifies ancestry before running the published commit's deployment script.
+
+## Provision the GitHub release publisher
+
+- Register **KermanAtari Release Publisher** as a private GitHub App. Give it repository **Contents: Read and write** and the automatic **Metadata: Read** permission. Disable webhooks and leave other permissions unset. Install it on **only** the Kerman Atari repository.
+- Protect `refs/heads/vps-publisher-control` from updates, deletion, and force pushes with no bypass actors. Seed it from the reviewed PR commit. Keep this branch limited to reviewed publisher changes. If a reviewed publishing or validation workflow definition changes, advance the protected branch to the reviewed revision through an explicit owner-managed ruleset update. Ordinary application releases do not change this branch.
+- Configure the `vps-release-publisher` Actions environment with a single exact **branch** policy for `vps-publisher-control` and no tag policies. Put the App client ID in the environment variable `RELEASE_PUBLISHER_CLIENT_ID` and put its private key in the environment secret `RELEASE_PUBLISHER_PRIVATE_KEY`. The validation job and other branches use GitHub's built-in token without access to the App key.
+- Use a separate `vps-release` ruleset for **Restrict updates** with the publisher App as the sole bypass actor. Keep deletion and force-push protection in the existing no-bypass integrity ruleset. Scope these rulesets to their exact branches so direct pushes to `main` remain available.
 
 ## Enable automatic deployment from the accepted hybrid release
 
