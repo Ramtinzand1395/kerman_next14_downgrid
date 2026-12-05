@@ -66,7 +66,7 @@ PINNED_SHA=abd93c22f3ec5ddab6c7683e6cdc9fd07243dd54
 BACKUP_SCRIPT=""
 VERIFIER=""
 VERIFY_DIR=""
-trap '[[ -z "$BACKUP_SCRIPT" ]] || rm -f -- "$BACKUP_SCRIPT"; if [[ -n "$VERIFY_DIR" ]]; then rm -f -- "$VERIFIER" "$VERIFY_DIR/lib/historical-payment-review.mjs"; rmdir -- "$VERIFY_DIR/scripts" "$VERIFY_DIR/lib" "$VERIFY_DIR"; fi' EXIT
+trap '[[ -z "$BACKUP_SCRIPT" ]] || rm -f -- "$BACKUP_SCRIPT"; if [[ -n "$VERIFY_DIR" ]]; then rm -f -- "$VERIFIER" "$VERIFY_DIR/scripts/verify-auto-compatibility.mjs" "$VERIFY_DIR/lib/historical-payment-review.mjs"; rmdir -- "$VERIFY_DIR/scripts" "$VERIFY_DIR/lib" "$VERIFY_DIR"; fi' EXIT
 clean_env() {
   env -i HOME="$HOME" PATH="$PATH" USER="$(id -un)" LOGNAME="$(id -un)" \
     PM2_HOME="${PM2_HOME:-$HOME/.pm2}" NODE_ENV=production "$@" 8>&- 9>&-
@@ -175,7 +175,10 @@ if [[ -z "$MODE" ]]; then
     fail "Automatic deployment requires the approved acceptance handoff"
   [[ "$(readlink -e -- "$ROOT/state")" == "$ROOT/state" &&
      "$(readlink -e -- "$ROOT/releases")" == "$ROOT/releases" ]] || fail "Invalid deployment directory"
-  RECORD=$(<"$AUTO")
+  mapfile -t HANDOFF < "$AUTO"
+  [[ "${#HANDOFF[@]}" == 1 || "${#HANDOFF[@]}" == 2 ]] || fail "Invalid acceptance handoff"
+  RECORD="${HANDOFF[0]}"
+  POLICY_SHA="${HANDOFF[1]:-}"
   [[ "$(dirname -- "$RECORD")" == "$HOME/.config/kermanatari" &&
      "${RECORD##*/}" == profile-release.* && -d "$RECORD" && ! -L "$RECORD" &&
      -O "$RECORD" && "$(stat -c '%a' "$RECORD")" == 700 ]] || fail "Invalid acceptance record"
@@ -197,6 +200,22 @@ if [[ -z "$MODE" ]]; then
   done
   git merge-base --is-ancestor "$ACCEPTED_SHA" "$OLD_SHA" &&
     git merge-base --is-ancestor "$OLD_SHA" "$SHA" || fail "Candidate diverges from accepted release history"
+  if (( ${#HANDOFF[@]} == 2 )); then
+    [[ "$POLICY_SHA" =~ ^[a-f0-9]{40}$ ]] || fail "Invalid accepted compatibility policy"
+    git merge-base --is-ancestor "$ACCEPTED_SHA" "$POLICY_SHA" ||
+      fail "Compatibility policy diverges from accepted baseline"
+    extract_verifier
+    COMPATIBILITY="$VERIFY_DIR/scripts/verify-auto-compatibility.mjs"
+    git show "$POLICY_SHA:scripts/verify-auto-compatibility.mjs" > "$COMPATIBILITY"
+    clean_env node "$COMPATIBILITY" approval "$RECORD/auto-compatibility.json" "$ACCEPTED_RELEASE" "$ACCEPTED_SHA" "$(<"$RECORD/acceptance-ref")"
+    clean_env node "$COMPATIBILITY" bootstrap "$REPO" "$ACCEPTED_SHA" "$POLICY_SHA" "$ACCEPTED_RELEASE"
+    if [[ "$OLD_SHA" != "$ACCEPTED_SHA" ]]; then
+      clean_env node "$COMPATIBILITY" release "$REPO" "$POLICY_SHA" "$OLD_SHA" "$ACCEPTED_RELEASE"
+    fi
+    clean_env node "$COMPATIBILITY" release "$REPO" "$POLICY_SHA" "$SHA" "$ACCEPTED_RELEASE"
+  elif [[ -e "$RECORD/auto-compatibility.json" || -L "$RECORD/auto-compatibility.json" ]]; then
+    fail "Compatibility acceptance must use its pinned deployment policy"
+  fi
   git diff --quiet "$OLD_SHA" "$SHA" -- model lib/mongodb.ts lib/loyalty lib/pos \
     lib/historical-payment-review.mjs lib/checkout-pricing.ts lib/appointments \
     ':(glob)lib/hybrid-checkout*.ts' ':(glob)app/api/**/payment*/**' \
@@ -205,7 +224,7 @@ if [[ -z "$MODE" ]]; then
     ops/vps-manual-approval ':(glob)ops/systemd/kermanatari-payment-cleanup*' ||
     fail "Candidate changes protected database or financial paths; explicit approval and supervised rollout required"
   pm2_web "$CURRENT" true dotenv || fail "Live PM2 process disagrees with the accepted release"
-  extract_verifier
+  [[ -n "$VERIFY_DIR" ]] || extract_verifier
   auto_runtime "$CURRENT"
   PROTECTED_BACKUP_ARCHIVE=$(clean_env node -e '
     const approval = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));

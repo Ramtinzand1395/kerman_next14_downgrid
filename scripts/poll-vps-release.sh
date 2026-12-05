@@ -41,7 +41,15 @@ if [[ -e "$FAILED" || -L "$FAILED" || ( -f "$LEGACY_FAILED" && "$(<"$LEGACY_FAIL
 fi
 TMP="$(mktemp)"
 trap 'rm -f "$TMP"' EXIT
-git show "$SHA:scripts/deploy-vps.sh" > "$TMP"
+mapfile -t handoff < "$ROOT/state/enable-auto-deploy"
+# Compatibility handoffs pin the deployer to the owner-reviewed policy commit.
+# The deployer checks the published candidate before running its build or scripts.
+deployer="$SHA"
+if (( ${#handoff[@]} > 1 )); then
+  [[ "${#handoff[@]}" == 2 && "${handoff[1]}" =~ ^[a-f0-9]{40}$ ]] || exit 1
+  deployer="${handoff[1]}"
+fi
+git show "$deployer:scripts/deploy-vps.sh" > "$TMP"
 # Persist the attempt before running it so an interrupted poll cannot loop.
 (set -o noclobber; printf '%s\n' "$SHA" > "$FAILED")
 if bash "$TMP" "$SHA" 8>&-; then
