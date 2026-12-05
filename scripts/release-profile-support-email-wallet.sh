@@ -2,6 +2,7 @@
 # Run on the production VPS as the existing PM2 owner.
 # deploy INDEX_CHANGE APPROVED_ATLAS_SRV_HOST
 # enable-auto RELEASE_RECORD_DIR APPROVED_ACCEPTANCE_REFERENCE
+# enable-auto-compatible RELEASE_RECORD_DIR APPROVED_ACCEPTANCE_REFERENCE
 set +x
 set -Eeuo pipefail
 umask 077
@@ -72,8 +73,8 @@ candidate_health() {
     http_200 "$origin/" && http_200 "$origin/auth/login" || die 'Production HTTP acceptance checks failed.'
 }
 
-[[ "$#" == 3 && ( "$1" == deploy || "$1" == enable-auto ) ]] ||
-  die 'Usage: release-profile-support-email-wallet.sh deploy INDEX_CHANGE ATLAS_SRV_HOST | enable-auto RELEASE_RECORD_DIR ACCEPTANCE_REFERENCE'
+[[ "$#" == 3 && ( "$1" == deploy || "$1" == enable-auto || "$1" == enable-auto-compatible ) ]] ||
+  die 'Use deploy INDEX_CHANGE ATLAS_SRV_HOST or enable-auto[-compatible] RELEASE_RECORD_DIR ACCEPTANCE_REFERENCE'
 [[ "$candidate" =~ ^[0-9a-f]{40}$ ]] || die 'Set RELEASE_CANDIDATE_SHA to the full reviewed compatibility release SHA.'
 [[ "$(uname -s)" == Linux ]] || die 'Run this script on the production Linux VPS.'
 [[ "$port" =~ ^[0-9]{2,5}$ ]] || die 'Invalid production port.'
@@ -110,7 +111,7 @@ published=$(git -C "$repo" rev-parse refs/remotes/origin/vps-release)
 git -C "$repo" merge-base --is-ancestor "$published" refs/remotes/origin/main ||
   die 'Published release must come from main.'
 
-if [[ "$1" == enable-auto ]]; then
+if [[ "$1" == enable-auto || "$1" == enable-auto-compatible ]]; then
   [[ "${AUTO_WORKFLOW_SHA:-}" == "$published" ]] &&
     git -C "$repo" merge-base --is-ancestor "$candidate" "$published" ||
     die 'Set AUTO_WORKFLOW_SHA to the reviewed, published main SHA descended from the accepted live release.'
@@ -138,6 +139,14 @@ if [[ "$1" == enable-auto ]]; then
   verifier="$(dirname -- "${BASH_SOURCE[0]}")/verify-pinned-fallback.mjs"
   clean node "$verifier" auto-runtime "$root" "$shared" "$approval_source" "$candidate" "$port" "$release" ||
     die 'Hybrid-enabled production runtime or historical review binding failed verification.'
+  if [[ "$1" == enable-auto-compatible ]]; then
+    compatibility="$(dirname -- "${BASH_SOURCE[0]}")/verify-auto-compatibility.mjs"
+    clean node "$compatibility" approval "$record/auto-compatibility.json" "$release" "$candidate" "$3" &&
+      clean node "$compatibility" bootstrap "$repo" "$candidate" "$published" "$release" ||
+      die 'Linked-payment compatibility acceptance is incomplete.'
+  else
+    absent "$record/auto-compatibility.json" || die 'Use the reviewed compatibility handoff for this record.'
+  fi
   [[ -s "$artifact/.next/BUILD_ID" && "$(git -C "$artifact" rev-parse HEAD)" == "$rollback" ]] ||
     die 'Retained pinned fallback artifact is missing or invalid.'
   systemctl --user is-active --quiet kermanatari-release-poll.timer
@@ -170,6 +179,9 @@ if [[ "$1" == enable-auto ]]; then
     die 'Archived pin controls are missing.'
   temp=$(mktemp "$state/.enable-auto.XXXXXX")
   printf '%s\n' "$record" > "$temp"
+  if [[ "$1" == enable-auto-compatible ]]; then
+    printf '%s\n' "$published" >> "$temp"
+  fi
   mv -fT -- "$temp" "$auto"
   printf 'Automatic deployment enabled for accepted release %s\n' "$candidate"
   exit 0

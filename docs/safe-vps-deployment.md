@@ -44,6 +44,59 @@ journalctl --user -u kermanatari-release-poll.service -n 40 --no-pager
 
 The handoff checks the live SHA, PM2 working directory, private record, shared dotenv, historical review scope, and production HTTP before archiving the pin controls and atomically enabling polling. It installs the reviewed poller and monthly backup script in the shared directory. The active timer handles the first automatic release on its next tick. To pause automation while the poller is idle, move `$root/state/enable-auto-deploy` aside as the PM2 owner. Restore that same file to resume after a routine pause. Leave the private record in place.
 
+### Compatibility handoff with linked payments still open
+
+Use this path when linked gateway attempts remain under financial reconciliation and the owner approves release automation for a compatible baseline. Keep the existing pinned approval and its historical hold exactly as recorded. Keep the pending charges and their linked payments in a separate private reconciliation case, with their IDs, linkage, current state, owner confirmation and available merchant evidence. Leave their normal callbacks and cleanup in service. This handoff does not authorize any financial disposition.
+
+Reuse the accepted production artifact and existing supervised hybrid merchant evidence. To gather restart evidence, run the exact baseline build in a private copy of its release directory. Bind its configuration to a current isolated database copy, keep hybrid enabled and the existing historical hold, and block payment and notification traffic. Verify the isolated database target before launching. Use Node 24 and run `node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3100` from that directory. Exercise a database-backed read and confirm it is served by this new process. Record the SHA, `.next/BUILD_ID`, startup result, read result, and database snapshot reference, then stop the isolated process. Do not run checkout, refund or cleanup against production to obtain this evidence. Stop if that artifact or evidence is unavailable.
+
+After review, place an owner-created, mode-0600 `auto-compatibility.json` in the existing mode-0700 release record. Fill these values from the private records. The two booleans are attestations supported by the restart evidence.
+
+```json
+{
+  "baselineSha": "<existing production SHA>",
+  "buildId": "<existing production BUILD_ID>",
+  "acceptanceReference": "<approved hybrid production acceptance reference>",
+  "reconciliationReference": "<private linked-payment reconciliation case>",
+  "restartEvidenceReference": "<private restart evidence>",
+  "hybridEnabled": true,
+  "currentDatabaseReadVerified": true
+}
+```
+
+Once GitHub publishes the reviewed policy from `main`, run this as the existing VPS PM2 owner. Use the actual newly published policy SHA, the existing private release record, and the approved reference from that record. The wrapper checks the live release, historical scope, and pinned evidence. The compatibility handoff does not rerun payment drain, migrations, or reconciliation.
+
+```bash
+(
+  set +x
+  set -euo pipefail
+  umask 077
+  repo="${REPO_DIR:-$HOME/projects/kerman_next14_downgrid}"
+  read -r -p 'Reviewed SHA published to vps-release: ' workflow
+  read -r -p 'Existing private release record path: ' record
+  read -r -p 'Approved hybrid production acceptance reference: ' acceptance
+  [[ "$workflow" =~ ^[0-9a-f]{40}$ ]]
+  accepted=$(<"$record/deployed")
+  export GIT_TERMINAL_PROMPT=0
+  git -C "$repo" -c core.sshCommand='ssh -o HostName=ssh.github.com -p 443 -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes' \
+    fetch --atomic --no-tags origin refs/heads/main:refs/remotes/origin/main \
+    refs/heads/vps-release:refs/remotes/origin/vps-release
+  test "$(git -C "$repo" rev-parse refs/remotes/origin/vps-release)" = "$workflow"
+  stage=$(mktemp -d)
+  trap 'rm -rf -- "$stage"' EXIT
+  git -C "$repo" archive "$workflow" scripts/release-profile-support-email-wallet.sh \
+    scripts/verify-pinned-fallback.mjs scripts/verify-auto-compatibility.mjs \
+    lib/historical-payment-review.mjs | tar -xf - -C "$stage"
+  RELEASE_CANDIDATE_SHA="$accepted" AUTO_WORKFLOW_SHA="$workflow" \
+    bash "$stage/scripts/release-profile-support-email-wallet.sh" \
+      enable-auto-compatible "$record" "$acceptance"
+)
+```
+
+In this mode, ordinary backward-compatible changes to React components, Next.js pages, SEO, admin features, and non-financial APIs can deploy after validation on `main`. The pinned deployer checks both the candidate and the rollback against the approved policy revision. The risk check routes payment and wallet changes, runtime dependencies of financial code, schema and migration changes, deployment and security configuration, and dependency changes to supervised review. It checks new runtime connections to financial code, direct accounting imports, access to financial collections, and schema operations such as renaming a collection. The initial policy publication can include the explicitly listed deployment tooling. Review changes that affect payment integrity or storage compatibility even when automated classification cannot infer their effects.
+
+Automatic deployment still verifies the backup, builds in isolation, checks health, and rolls back on activation failure. The linked-payment case remains a separate financial task. An ordinary release requires no per-release reconciliation or migration approval.
+
 ## Automatic release and recovery
 
 - The deployment lock serializes deployment. Each SHA gets an attempt marker before execution. Investigate `state/failed-auto-deploy-<sha>` before clearing it for an explicit retry. The legacy `state/failed-auto-deploy` marker also blocks its recorded SHA. Lock contention and a superseded pointer defer the attempt.

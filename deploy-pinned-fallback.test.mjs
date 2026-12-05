@@ -1,13 +1,102 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { compiledPublicSettings, fingerprint, validatePaymentDrain, validateRuntimeValues } from "./scripts/verify-pinned-fallback.mjs";
+import { checkCompatibilityApproval, validateCompatibilityEvidence, verifyCompatibilityDiff } from "./scripts/verify-auto-compatibility.mjs";
 
 const windows = process.platform === "win32";
 const bash = windows ? join(process.env.ProgramFiles || "C:/Program Files", "Git", "bin", "bash.exe") : "bash";
+test("linked-payment compatibility admits ordinary application changes and flags sensitive changes", (t) => {
+  const repo = mkdtempSync(join(tmpdir(), "compatibility-diff-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  const commit = () => {
+    git("add", ".");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "fixture");
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-q");
+  const write = (file, source) => {
+    const target = join(repo, file);
+    mkdirSync(join(target, ".."), { recursive: true });
+    writeFileSync(target, source);
+  };
+  const compilerRoot = process.cwd();
+  const classify = (from, to, initial = false) => verifyCompatibilityDiff(repo, from, to, { initial, compilerRoot });
+  write("app/api/payment-zarinpal/verify/route.ts", 'export { settle } from "@/lib/settlement-helper";');
+  write("lib/settlement-helper.ts", "export const settle = () => true;");
+  write("model/Loyalty Club/Wallet.ts", "export default {};");
+  write("lib/appointments/availability.ts", "export const available = () => true;");
+  write("app/page.tsx", 'import { available } from "@/lib/appointments/availability"; export default function Page() { return <div>{available()}</div>; }');
+  write("app/api/admin/catalog/route.ts", "export const GET = () => Response.json([]);");
+  const baseline = commit();
+  write("scripts/deploy-vps.sh", "reviewed bootstrap");
+  const policy = commit();
+  classify(baseline, policy, true);
+  assert.throws(() => classify(baseline, policy), /supervised/);
+  write("components/Catalog.tsx", "export const Catalog = () => <div>Catalog</div>;");
+  write("app/page.tsx", 'import { available } from "@/lib/appointments/availability"; import { Catalog } from "@/components/Catalog"; export default function Page() { return available() ? <Catalog/> : null; }');
+  write("app/sitemap.ts", "export default function sitemap() { return []; }");
+  write("app/api/admin/catalog/route.ts", 'export const GET = () => Response.json(["catalog"]);');
+  write("app/api/catalog/route.ts", "export const GET = () => Response.json([]);");
+  write("app/globals.css", "body { color: black; }");
+  write("docs/guide.md", "docs");
+  write("public/banner.webp", "asset");
+  const ordinary = commit();
+  classify(policy, ordinary);
+  for (const [file, source] of [
+    ["app/api/payment-zarinpal/verify/route.ts", "export const GET = () => Response.json(false);"],
+    ["lib/settlement-helper.ts", "export const settle = () => false;"],
+    ["app/api/catalog/route.ts", 'export const POST = () => import("@/model/Loyalty Club/Wallet");'],
+    ["app/api/catalog/route.ts", 'export const POST = (db) => db.collection("wallettransactions").deleteMany({});'],
+    ["app/api/catalog/route.ts", 'export const POST = (db) => db.renameCollection("products", "oldProducts");'],
+    ["model/Loyalty Club/Wallet.ts", "export default { changed: true };"],
+    ["scripts/migrate-wallet.mjs", "export {};"],
+    ["middleware.ts", "export {};"],
+    ["package-lock.json", "{}"],
+    ["scripts/deploy-vps.sh", "unreviewed"],
+  ]) {
+    write(file, source);
+    assert.throws(() => classify(policy, commit()), /supervised/, file);
+    git("reset", "--hard", ordinary);
+  }
+  const blob = git("rev-parse", "HEAD:public/banner.webp");
+  git("update-index", "--add", "--cacheinfo", `120000,${blob},public/linked.webp`);
+  git("-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "symlink");
+  assert.throws(() => classify(policy, git("rev-parse", "HEAD")), /supervised/);
+});
+
+test("compatibility approval is bound to the existing build and restart evidence", (t) => {
+  const baseline = "a".repeat(40);
+  const acceptance = "acceptance/approved";
+  const approval = {
+    baselineSha: baseline,
+    buildId: "existing-build",
+    acceptanceReference: acceptance,
+    reconciliationReference: "payment/open-case",
+    restartEvidenceReference: "restart/evidence",
+    hybridEnabled: true,
+    currentDatabaseReadVerified: true,
+  };
+  validateCompatibilityEvidence(approval, "existing-build", baseline, acceptance);
+  assert.throws(() => validateCompatibilityEvidence(approval, "another-build", baseline, acceptance), /Incomplete/);
+  assert.throws(() => validateCompatibilityEvidence(approval, "existing-build", baseline, "acceptance/other"), /Incomplete/);
+  assert.throws(() => validateCompatibilityEvidence({ ...approval, currentDatabaseReadVerified: false },
+    "existing-build", baseline, acceptance), /Incomplete/);
+  if (!windows) {
+    const dir = mkdtempSync(join(tmpdir(), "compatibility-approval-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    mkdirSync(join(dir, ".next"));
+    writeFileSync(join(dir, ".next", "BUILD_ID"), "existing-build\n");
+    const file = join(dir, "auto-compatibility.json");
+    writeFileSync(file, JSON.stringify(approval), { mode: 0o600 });
+    checkCompatibilityApproval(file, dir, baseline, acceptance);
+  }
+});
+
 test("pinned and automatic deployment, rollback, and backup retention use isolated fixtures", {
   skip: windows && !existsSync(bash), timeout: 180_000,
 }, () => {

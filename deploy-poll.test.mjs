@@ -27,7 +27,9 @@ case " $* " in
   *" fetch "*) exit 0 ;;
   *" merge-base "*) exit "$MOCK_ANCESTRY_EXIT" ;;
   *" rev-parse "*) printf '%s\\n' "$MOCK_SHA"; exit 0 ;;
-  *" show "*) printf '#!/bin/bash\\nexit %s\\n' "$MOCK_DEPLOY_EXIT"; exit 0 ;;
+  *" show "*)
+    if [[ -n "$MOCK_POLICY" && "$2" != "$MOCK_POLICY:scripts/deploy-vps.sh" ]]; then exit 13; fi
+    printf '#!/bin/bash\\nexit %s\\n' "$MOCK_DEPLOY_EXIT"; exit 0 ;;
 esac
 echo "unexpected git command: $*" >&2
 exit 11
@@ -36,7 +38,7 @@ exit 11
   const script = join(process.cwd(), "scripts/poll-vps-release.sh");
   writeFileSync(join(bin, "flock"), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
   const shellPath = (path) => path.replaceAll("\\", "/");
-  const run = (sha, exitCode = 42, ancestryExit = 0) => spawnSync(bash, [
+  const run = (sha, exitCode = 42, ancestryExit = 0, policy = "") => spawnSync(bash, [
     "-c", 'export PATH="$(cd -- "$MOCK_BIN" && pwd):$PATH"; exec bash "$1"', "poll-test", shellPath(script),
   ], {
     cwd: repo,
@@ -49,6 +51,7 @@ exit 11
       MOCK_SHA: sha,
       MOCK_DEPLOY_EXIT: String(exitCode),
       MOCK_ANCESTRY_EXIT: String(ancestryExit),
+      MOCK_POLICY: policy,
     },
   });
 
@@ -77,4 +80,11 @@ exit 11
   assert.equal(newer.status, 0, newer.stderr);
   assert.equal(existsSync(join(state, `failed-auto-deploy-${second}`)), false);
   assert.equal(existsSync(join(state, `failed-auto-deploy-${first}`)), true);
+
+  writeFileSync(join(state, "enable-auto-deploy"), `/private/record\n${first}\n`);
+  const compatible = run(second, 0, 0, first);
+  assert.equal(compatible.status, 0, compatible.stderr);
+  writeFileSync(join(state, "enable-auto-deploy"), "/private/record\ninvalid-policy\n");
+  assert.equal(run(second, 0).status, 1);
+  assert.equal(existsSync(join(state, `failed-auto-deploy-${second}`)), false);
 });

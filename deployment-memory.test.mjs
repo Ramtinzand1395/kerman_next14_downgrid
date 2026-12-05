@@ -55,7 +55,8 @@ test('CI publishes a validated main commit and VPS polls outbound without automa
   const backup = readFileSync(new URL('./scripts/backup-vps.sh', import.meta.url), 'utf8');
   assert.match(poll, /HostName=ssh.github.com -p 443/);
   assert.match(poll, /enable-auto-deploy/);
-  assert.match(poll, /git show "\$SHA:scripts\/deploy-vps\.sh"/);
+  assert.match(poll, /deployer="\$SHA"/);
+  assert.match(poll, /git show "\$deployer:scripts\/deploy-vps\.sh"/);
   assert.match(release, /git worktree add --detach/);
   assert.match(release, /refs\/remotes\/origin\/vps-release/);
   assert.match(release, /NEXT_DEPLOY_VALIDATED_SHA="\$SHA" npm run build/);
