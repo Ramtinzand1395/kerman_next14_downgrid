@@ -28,6 +28,7 @@ const controlledPath = /^(?:\.|ops\/|scripts\/|model\/|migrations\/|app\/api\/au
 const applicationModule = /\.[cm]?[jt]sx?$/;
 const applicationPath = /^(?:app\/|components\/|lib\/|helpers\/|server\/)/;
 const presentationHelper = /^lib\/loyalty\/(?:ui|coupon-form|dateKeys)\.[jt]s$/;
+const directAccountingPath = /^(?:model\/|lib\/(?:loyalty\/|historical-payment-review\.mjs$|checkout-pricing\.ts$|hybrid-checkout)|app\/api\/)/;
 const financialCollection = /^(?:wallet|wallettransaction|walletlog|temppayment|hybridcheckout|walletpaymentattempt|order|couponusage)s?$/i;
 const schemaOperation = /^(?:dropDatabase|dropCollection|renameCollection|dropIndexes?|syncIndexes|collMod)$/;
 
@@ -84,18 +85,16 @@ function moduleDependencies(git, ts, revision) {
   return { paths, direct };
 }
 
-function financialImports(graph, roots, qualifies) {
+function reachableModules(graph, roots) {
   const visited = new Set();
   const pending = [...roots];
   while (pending.length) {
     const file = pending.pop();
     if (visited.has(file)) continue;
     visited.add(file);
-    const { dependencies, sensitiveStorage } = graph.direct(file);
-    if (qualifies?.(file, sensitiveStorage)) return true;
-    pending.push(...dependencies);
+    pending.push(...graph.direct(file).dependencies);
   }
-  return qualifies ? false : visited;
+  return visited;
 }
 
 export function verifyCompatibilityDiff(repo, from, to, { initial = false, compilerRoot = repo } = {}) {
@@ -123,13 +122,20 @@ export function verifyCompatibilityDiff(repo, from, to, { initial = false, compi
   const baseline = moduleDependencies(git, ts, from);
   const candidate = moduleDependencies(git, ts, to);
   const protectedDependencies = [baseline, candidate].map((graph) =>
-    financialImports(graph, [...graph.paths].filter((file) => applicationModule.test(file) && financialPath.test(file))));
+    reachableModules(graph, [...graph.paths].filter((file) => applicationModule.test(file) && financialPath.test(file))));
+  const financialDependency = (file) => financialPath.test(file) && !presentationHelper.test(file);
   for (const file of ordinaryFiles) {
-    if (protectedDependencies.some((dependencies) => dependencies.has(file))
-      || (applicationPath.test(file) && candidate.paths.has(file) && applicationModule.test(file)
-      && financialImports(candidate, [file], (target, sensitiveStorage) =>
-        sensitiveStorage || (financialPath.test(target) && !presentationHelper.test(target))))) {
+    if (protectedDependencies.some((dependencies) => dependencies.has(file))) {
       throw new Error(`Change requires supervised financial compatibility review: ${file}`);
+    }
+    if (!applicationPath.test(file) || !candidate.paths.has(file) || !applicationModule.test(file)) continue;
+    const { dependencies, sensitiveStorage } = candidate.direct(file);
+    const previous = baseline.paths.has(file) ? reachableModules(baseline, [file]) : new Set();
+    const introducedRisk = [...reachableModules(candidate, [file])].some((target) =>
+      !previous.has(target) && (financialDependency(target) || candidate.direct(target).sensitiveStorage));
+    if (sensitiveStorage || introducedRisk
+      || dependencies.some((target) => directAccountingPath.test(target) && financialDependency(target))) {
+      throw new Error(`Change requires supervised payment or storage compatibility review: ${file}`);
     }
   }
 }

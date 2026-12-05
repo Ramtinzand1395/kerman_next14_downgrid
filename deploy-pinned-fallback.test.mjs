@@ -29,7 +29,8 @@ test("linked-payment compatibility admits ordinary application changes and flags
   write("app/api/payment-zarinpal/verify/route.ts", 'export { settle } from "@/lib/settlement-helper";');
   write("lib/settlement-helper.ts", "export const settle = () => true;");
   write("model/Loyalty Club/Wallet.ts", "export default {};");
-  write("app/page.tsx", "export default function Page() { return <div>Before</div>; }");
+  write("lib/appointments/availability.ts", "export const available = () => true;");
+  write("app/page.tsx", 'import { available } from "@/lib/appointments/availability"; export default function Page() { return <div>{available()}</div>; }');
   write("app/api/admin/catalog/route.ts", "export const GET = () => Response.json([]);");
   const baseline = commit();
   write("scripts/deploy-vps.sh", "reviewed bootstrap");
@@ -37,7 +38,7 @@ test("linked-payment compatibility admits ordinary application changes and flags
   classify(baseline, policy, true);
   assert.throws(() => classify(baseline, policy), /supervised/);
   write("components/Catalog.tsx", "export const Catalog = () => <div>Catalog</div>;");
-  write("app/page.tsx", 'export { Catalog as default } from "@/components/Catalog";');
+  write("app/page.tsx", 'import { available } from "@/lib/appointments/availability"; import { Catalog } from "@/components/Catalog"; export default function Page() { return available() ? <Catalog/> : null; }');
   write("app/sitemap.ts", "export default function sitemap() { return []; }");
   write("app/api/admin/catalog/route.ts", 'export const GET = () => Response.json(["catalog"]);');
   write("app/api/catalog/route.ts", "export const GET = () => Response.json([]);");
