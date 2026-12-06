@@ -167,8 +167,13 @@ export default function LandingHome({
     <div className="overflow-x-clip bg-[#f3f8ff] text-[#0b1d48]">
       <div className="mx-auto w-full max-w-[1320px] px-4 py-4 sm:px-6 lg:px-8">
         {hero}
-        {/* Keep the footer below the viewport until the landing content streams in. */}
-        <Suspense fallback={<div aria-hidden="true" className="min-h-screen" />}>
+        <Suspense
+          fallback={
+            <div className="landing-content-pending min-h-screen pt-6 text-center text-sm text-slate-600" role="status">
+              در حال بارگذاری محتوای صفحه…
+            </div>
+          }
+        >
           <LandingHomeContent dataPromise={data} courierEnabledPromise={courierEnabled} />
         </Suspense>
       </div>

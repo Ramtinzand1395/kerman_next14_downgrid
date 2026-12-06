@@ -19,13 +19,15 @@ export default function NavigationScroll() {
   }, []);
 
   useLayoutEffect(() => {
+    const initialHome = previous.current === undefined && pathname === "/";
     const changed = previous.current !== key;
     previous.current = key;
     const restore = restoring.current;
     restoring.current = false;
     // Checkout history also opens the destination step at its start rather
     // than restoring a position from a different-sized checkout panel.
-    if (!changed || (restore && pathname !== "/cart") || window.location.hash) return;
+    // The streamed homepage can already have been scrolled before this mounts.
+    if (initialHome || !changed || (restore && pathname !== "/cart") || window.location.hash) return;
     // Dashboard pages scroll inside main rather than the window.
     const container = document.querySelector<HTMLElement>(".dashboard-main") || document.documentElement;
     const scroll = () => {

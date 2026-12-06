@@ -4,17 +4,28 @@ import Image from "next/image";
 import Link from "@/app/components/navigation/NavigationFeedback";
 import { ArrowLeft, ChevronLeft, ChevronRight, Pause, Play } from "lucide-react";
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from "react";
 import type { HeroSlide } from "./home-hero-slides";
 
 const AUTOPLAY_DELAY = 6000;
 const SWIPE_THRESHOLD = 48;
+const CourierSlideContext = createContext<(() => void) | null>(null);
+
+export function EnableCourierHeroSlide() {
+  const enable = useContext(CourierSlideContext);
+  useEffect(() => enable?.(), [enable]);
+  return null;
+}
 
 function HeroImage({ slide }: { slide: HeroSlide }) {
   return (
@@ -31,12 +42,25 @@ function HeroImage({ slide }: { slide: HeroSlide }) {
   );
 }
 
-export default function HomeHeroSlider({ slides }: { slides: HeroSlide[] }) {
+export default function HomeHeroSlider({
+  allSlides,
+  children,
+}: {
+  allSlides: HeroSlide[];
+  children: ReactNode;
+}) {
+  const [courierEnabled, setCourierEnabled] = useState(false);
+  const enableCourierSlide = useCallback(() => setCourierEnabled(true), []);
+  const slides = useMemo(
+    () => allSlides.filter((slide) => !slide.courierOnly || courierEnabled),
+    [allSlides, courierEnabled],
+  );
   const slideCount = slides.length;
-  const [{ activeIndex, visitedSlides }, setCarousel] = useState({
-    activeIndex: 0,
-    visitedSlides: [0],
+  const [{ activeSlideId, visitedSlides }, setCarousel] = useState({
+    activeSlideId: slides[0].id,
+    visitedSlides: [slides[0].id],
   });
+  const activeIndex = slides.findIndex((slide) => slide.id === activeSlideId);
   const [isHovered, setIsHovered] = useState(false);
   const [isFocusWithin, setIsFocusWithin] = useState(false);
   const [isPageVisible, setIsPageVisible] = useState(true);
@@ -46,15 +70,17 @@ export default function HomeHeroSlider({ slides }: { slides: HeroSlide[] }) {
 
   const goToSlide = useCallback((getIndex: (current: number) => number) => {
     setCarousel((current) => {
-      const activeIndex = (getIndex(current.activeIndex) + slideCount) % slideCount;
+      const currentIndex = slides.findIndex((slide) => slide.id === current.activeSlideId);
+      const nextIndex = (getIndex(currentIndex) + slideCount) % slideCount;
+      const activeSlideId = slides[nextIndex].id;
       return {
-        activeIndex,
-        visitedSlides: current.visitedSlides.includes(activeIndex)
+        activeSlideId,
+        visitedSlides: current.visitedSlides.includes(activeSlideId)
           ? current.visitedSlides
-          : [...current.visitedSlides, activeIndex],
+          : [...current.visitedSlides, activeSlideId],
       };
     });
-  }, [slideCount]);
+  }, [slideCount, slides]);
 
   const goToNext = useCallback(() => goToSlide((current) => current + 1), [goToSlide]);
   const goToPrevious = useCallback(() => goToSlide((current) => current - 1), [goToSlide]);
@@ -147,9 +173,12 @@ export default function HomeHeroSlider({ slides }: { slides: HeroSlide[] }) {
         pointerStart.current = null;
       }}
     >
+      <CourierSlideContext.Provider value={enableCourierSlide}>
+        {children}
+      </CourierSlideContext.Provider>
       <div className="absolute inset-0">
         {slides.map((slide, index) => {
-          const isActive = index === activeIndex;
+          const isActive = slide.id === activeSlideId;
           const Heading = index === 0 ? "h1" : "h2";
 
           return (
@@ -171,7 +200,7 @@ export default function HomeHeroSlider({ slides }: { slides: HeroSlide[] }) {
                 } as CSSProperties
               }
             >
-              {visitedSlides.includes(index) && <HeroImage slide={slide} />}
+              {visitedSlides.includes(slide.id) && <HeroImage slide={slide} />}
               <div className="relative z-10 flex flex-1 items-start bg-[var(--hero-panel)] px-5 pb-20 pt-5 text-[var(--hero-text)] sm:h-full sm:items-center sm:bg-transparent sm:px-7 sm:pb-10 sm:pt-8 lg:px-12 lg:pb-12 lg:pt-10 xl:px-16">
                 <div className="home-hero-content w-full max-w-[660px] sm:w-[52%] lg:w-[50%]">
                   <span className="mb-2 inline-flex rounded-full border border-current/20 px-3 py-1 text-[11px] font-black text-[var(--hero-accent)] sm:mb-2.5">
