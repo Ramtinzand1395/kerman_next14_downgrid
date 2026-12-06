@@ -1,4 +1,5 @@
 import Image from "next/image";
+import { Suspense, type ReactNode } from "react";
 import Link from "@/app/components/navigation/NavigationFeedback";
 import {
   ArrowLeft,
@@ -27,8 +28,7 @@ import { stripHtmlTags } from "@/helpers/stripHtmlTags";
 import ProductImage from "@/app/components/ProductImage";
 import Motion from "../Motion";
 import Faq from "./Faq";
-import HomeHeroSlider from "./HomeHeroSlider";
-import { HOME_HERO_SLIDES } from "./home-hero-slides";
+import LandingMap from "./LandingMap";
 import LandingCatalog from "./LandingCatalog";
 import LandingSpecialOffers from "./LandingSpecialOffers";
 import ServiceOrderSection from "./ServiceOrderSection";
@@ -157,23 +157,39 @@ function conditionLabel(product: Product) {
 export default function LandingHome({
   data,
   courierEnabled,
+  hero,
 }: {
-  data: LandingData;
-  courierEnabled: boolean;
+  data: Promise<LandingData>;
+  courierEnabled: Promise<boolean>;
+  hero: ReactNode;
 }) {
+  return (
+    <div className="overflow-x-clip bg-[#f3f8ff] text-[#0b1d48]">
+      <div className="mx-auto w-full max-w-[1320px] px-4 py-4 sm:px-6 lg:px-8">
+        {hero}
+        {/* Keep the footer below the viewport until the landing content streams in. */}
+        <Suspense fallback={<div aria-hidden="true" className="min-h-screen" />}>
+          <LandingHomeContent dataPromise={data} courierEnabledPromise={courierEnabled} />
+        </Suspense>
+      </div>
+    </div>
+  );
+}
+
+async function LandingHomeContent({
+  dataPromise,
+  courierEnabledPromise,
+}: {
+  dataPromise: Promise<LandingData>;
+  courierEnabledPromise: Promise<boolean>;
+}) {
+  const [data, courierEnabled] = await Promise.all([dataPromise, courierEnabledPromise]);
   const featuredUsedConsole = data.usedConsoles?.find((product) =>
     product.condition === "used" && product.stock > 0 && Boolean(product.mainImage) &&
     ["playstation-2", "playstation-3", "playstation-4", "playstation-5"].includes(product.category?.slug || ""),
   );
-  const heroSlides = HOME_HERO_SLIDES.filter(
-    (slide) => !slide.courierOnly || courierEnabled,
-  );
-
   return (
-    <div className="overflow-x-clip bg-[#f3f8ff] text-[#0b1d48]">
-      <div className="mx-auto w-full max-w-[1320px] px-4 py-4 sm:px-6 lg:px-8">
-        <HomeHeroSlider slides={heroSlides} />
-
+    <>
         <section
           className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4"
           aria-label="دسترسی سریع"
@@ -730,13 +746,7 @@ export default function LandingHome({
           dir="ltr"
           aria-labelledby="visit-heading"
         >
-          <iframe
-            title="نقشه فروشگاه کرمان آتاری"
-            src={STORE_CONTACT.mapEmbedUrl}
-            loading="eager"
-            referrerPolicy="no-referrer-when-downgrade"
-            className="min-h-[260px] w-full border-0 sm:min-h-full"
-          />
+          <LandingMap src={STORE_CONTACT.mapEmbedUrl} />
           <div
             className="flex flex-col justify-center p-5 text-right sm:p-6"
             dir="rtl"
@@ -778,7 +788,6 @@ export default function LandingHome({
             </div>
           </div>
         </section>
-      </div>
-    </div>
+    </>
   );
 }

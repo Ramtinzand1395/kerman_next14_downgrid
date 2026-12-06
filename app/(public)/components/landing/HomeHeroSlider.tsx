@@ -33,7 +33,10 @@ function HeroImage({ slide }: { slide: HeroSlide }) {
 
 export default function HomeHeroSlider({ slides }: { slides: HeroSlide[] }) {
   const slideCount = slides.length;
-  const [activeIndex, setActiveIndex] = useState(0);
+  const [{ activeIndex, visitedSlides }, setCarousel] = useState({
+    activeIndex: 0,
+    visitedSlides: [0],
+  });
   const [isHovered, setIsHovered] = useState(false);
   const [isFocusWithin, setIsFocusWithin] = useState(false);
   const [isPageVisible, setIsPageVisible] = useState(true);
@@ -41,20 +44,20 @@ export default function HomeHeroSlider({ slides }: { slides: HeroSlide[] }) {
   const [isAutoplayEnabled, setIsAutoplayEnabled] = useState(true);
   const pointerStart = useRef<{ x: number; y: number } | null>(null);
 
-  const goToSlide = useCallback((index: number) => {
-    setActiveIndex((index + slideCount) % slideCount);
+  const goToSlide = useCallback((getIndex: (current: number) => number) => {
+    setCarousel((current) => {
+      const activeIndex = (getIndex(current.activeIndex) + slideCount) % slideCount;
+      return {
+        activeIndex,
+        visitedSlides: current.visitedSlides.includes(activeIndex)
+          ? current.visitedSlides
+          : [...current.visitedSlides, activeIndex],
+      };
+    });
   }, [slideCount]);
 
-  const goToNext = useCallback(() => {
-    setActiveIndex((current) => (current + 1) % slideCount);
-  }, [slideCount]);
-
-  const goToPrevious = useCallback(() => {
-    setActiveIndex(
-      (current) =>
-        (current - 1 + slideCount) % slideCount,
-    );
-  }, [slideCount]);
+  const goToNext = useCallback(() => goToSlide((current) => current + 1), [goToSlide]);
+  const goToPrevious = useCallback(() => goToSlide((current) => current - 1), [goToSlide]);
 
   useEffect(() => {
     const mediaQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -168,7 +171,7 @@ export default function HomeHeroSlider({ slides }: { slides: HeroSlide[] }) {
                 } as CSSProperties
               }
             >
-              <HeroImage slide={slide} />
+              {visitedSlides.includes(index) && <HeroImage slide={slide} />}
               <div className="relative z-10 flex flex-1 items-start bg-[var(--hero-panel)] px-5 pb-20 pt-5 text-[var(--hero-text)] sm:h-full sm:items-center sm:bg-transparent sm:px-7 sm:pb-10 sm:pt-8 lg:px-12 lg:pb-12 lg:pt-10 xl:px-16">
                 <div className="home-hero-content w-full max-w-[660px] sm:w-[52%] lg:w-[50%]">
                   <span className="mb-2 inline-flex rounded-full border border-current/20 px-3 py-1 text-[11px] font-black text-[var(--hero-accent)] sm:mb-2.5">
@@ -216,7 +219,7 @@ export default function HomeHeroSlider({ slides }: { slides: HeroSlide[] }) {
             <button
               key={slide.id}
               type="button"
-              onClick={() => goToSlide(index)}
+              onClick={() => goToSlide(() => index)}
               className={`h-2.5 rounded-full transition-all focus:outline-none focus:ring-2 focus:ring-white focus:ring-offset-2 focus:ring-offset-[#082e6c] ${
                 activeIndex === index
                   ? "w-8"
