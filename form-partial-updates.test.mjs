@@ -121,6 +121,7 @@ test("category SEO schema and real update handler preserve omitted SEO fields", 
   assert.deepEqual(validation.categorySeoInput.parse({ seoTitle: "عنوان" }), { seoTitle: "عنوان" });
   let update;
   const route = load("./app/api/admin/category/[id]/route.ts", {
+    "@/lib/landing-taxonomy-cache": { invalidateLandingTaxonomy() { assert.fail("An SEO-only update does not affect the homepage taxonomy"); } },
     "@/lib/catalog/category-input": validation,
     "next-auth": { getServerSession: async () => ({ user: { role: "superadmin" } }) },
     "@/app/api/auth/[...nextauth]/options": { authOptions: {} }, "@/lib/mongodb": async () => {},
