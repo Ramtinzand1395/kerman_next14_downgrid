@@ -96,3 +96,10 @@ test("explicit anchor destinations retain their own scroll target", () => {
   h.render("/cart?step=2");
   assert.equal(h.render("/cart?step=3#payment-actions").length, 0);
 });
+
+test("initial homepage hydration keeps the scroll position while route changes reset it", () => {
+  const h = harness();
+  assert.equal(h.render("/").length, 0);
+  assert.ok(h.render("/products").length > 0);
+  assert.ok(h.render("/").length > 0);
+});

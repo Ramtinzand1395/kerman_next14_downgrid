@@ -91,6 +91,11 @@ body {
   }
 }
 
+/* Keep the footer out of view even if visitors scroll while the homepage streams. */
+body:has(.landing-content-pending) > footer {
+  display: none;
+}
+
 .home-hero {
   touch-action: pan-y;
 }

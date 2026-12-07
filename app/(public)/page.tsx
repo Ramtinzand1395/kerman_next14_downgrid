@@ -1,4 +1,7 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
+import HomeHeroSlider, { EnableCourierHeroSlide } from "./components/landing/HomeHeroSlider";
+import { HOME_HERO_SLIDES } from "./components/landing/home-hero-slides";
 import LandingHome from "./components/landing/LandingHome";
 import { getLandingData } from "@/lib/landing-data";
 import { getAppointmentSettings } from "@/lib/appointments/settings";
@@ -11,16 +14,30 @@ export const metadata: Metadata = {
 
 export const dynamic = "force-dynamic";
 
-export default async function Home() {
-  const [data, appointmentSettings] = await Promise.all([
-    getLandingData(),
-    getAppointmentSettings(),
-  ]);
+async function CourierHeroSlide({ enabled }: { enabled: Promise<boolean> }) {
+  return (await enabled) ? <EnableCourierHeroSlide /> : null;
+}
+
+export default function Home() {
+  const data = getLandingData();
+  const courierEnabled = getAppointmentSettings()
+    .then((settings) => Boolean(settings.courierEnabled))
+    .catch((error: unknown) => {
+      console.error("Homepage appointment settings error:", error);
+      return false;
+    });
 
   return (
     <LandingHome
       data={data}
-      courierEnabled={Boolean(appointmentSettings.courierEnabled)}
+      courierEnabled={courierEnabled}
+      hero={
+        <HomeHeroSlider allSlides={HOME_HERO_SLIDES}>
+          <Suspense fallback={null}>
+            <CourierHeroSlide enabled={courierEnabled} />
+          </Suspense>
+        </HomeHeroSlider>
+      }
     />
   );
 }
