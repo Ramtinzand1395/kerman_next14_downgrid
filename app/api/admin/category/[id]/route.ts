@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/app/api/auth/[...nextauth]/options";
 import dbConnect from "@/lib/mongodb";
+import { invalidateLandingTaxonomy } from "@/lib/landing-taxonomy-cache";
 import Category from "@/model/Category";
 import Product from "@/model/Product";
 import Coupon from "@/model/Loyalty Club/Coupon";
@@ -56,6 +57,7 @@ export async function DELETE(
     }
 
     await Category.deleteOne({ _id: id });
+    invalidateLandingTaxonomy();
 
     return NextResponse.json({ success: true });
   } catch (err) {

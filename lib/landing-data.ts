@@ -8,18 +8,7 @@ import type { BlogPost, Product } from "@/types";
 import { isConsoleGeneration } from "./used-console";
 import { getLandingOffer, type LandingOffer, type LandingOfferProduct } from "./landing-offers";
 
-type CategoryRecord = {
-  _id: { toString(): string };
-  name: string;
-  slug: string;
-  parent?: { toString(): string } | null;
-};
-
-type TagRecord = {
-  _id: { toString(): string };
-  name: string;
-  slug: string;
-};
+import { readLandingTaxonomy, type CategoryRecord, type TagRecord } from "./landing-taxonomy-cache";
 
 export type LandingProductTab = {
   id: string;
@@ -213,10 +202,14 @@ export async function getLandingData(): Promise<LandingData> {
   try {
     await dbConnect();
 
-    const [categories, tags] = await Promise.all([
-      Category.find({}).select("_id name slug parent").lean<CategoryRecord[]>(),
-      Tag.find({}).select("_id name slug").lean<TagRecord[]>(),
-    ]);
+    const { categories, tags } = await readLandingTaxonomy(async () => {
+      const [categories, tags] = await Promise.all([
+        Category.find({}).select("_id name slug parent").lean<CategoryRecord[]>(),
+        Tag.find({}).select("_id name slug").lean<TagRecord[]>(),
+      ]);
+
+      return { categories, tags };
+    });
 
     const gameCategoryIds = descendantsFor(categories, "games");
     const consoleCategoryIds = descendantsFor(categories, "consoles");
