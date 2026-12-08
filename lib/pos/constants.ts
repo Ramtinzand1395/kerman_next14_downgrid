@@ -1,5 +1,6 @@
 export const POS_SCOPES = [
   "catalog",
+  "barcodes:write",
   "inventory",
   "sales",
   "orders",

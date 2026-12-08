@@ -22,6 +22,8 @@ const CATALOG_SNAPSHOT_PROJECTION = [
   "slug",
   "sku",
   "barcode",
+  "isDigital",
+  "isOnlineGame",
   "productType",
   "condition",
   "category",

@@ -1,3 +1,4 @@
+import { isBarcodeEligible } from "./barcode-format.ts";
 import type { CatalogSnapshotItem } from "./catalog.ts";
 
 const CATALOG_CHANGES_DEFAULT_LIMIT = 100;
@@ -201,6 +202,7 @@ function catalogState(value: Record<string, any> | null | undefined) {
     mainImage: value.mainImage ?? null,
     productType: value.productType ?? null,
     condition: value.condition ?? null,
+    barcodeEligible: isBarcodeEligible(value),
   };
 }
 

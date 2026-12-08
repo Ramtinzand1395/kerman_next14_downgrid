@@ -4,6 +4,7 @@ import Product from "../../model/Product.ts";
 import "../../model/Category.ts";
 import PosCatalogChange from "../../model/PosCatalogChange.ts";
 import PosCatalogCounter from "../../model/PosCatalogCounter.ts";
+import { prepareProductBarcodes, type BarcodeProduct } from "./barcode-registry.ts";
 import { isCatalogProductVisible, mapCatalogProduct } from "./catalog.ts";
 import {
   detectCatalogChangeKinds,
@@ -19,6 +20,8 @@ const PRODUCT_EVENT_PROJECTION = [
   "slug",
   "sku",
   "barcode",
+  "isDigital",
+  "isOnlineGame",
   "productType",
   "condition",
   "category",
@@ -151,8 +154,9 @@ export async function createProductWithCatalogChange(
   return executeAtomicCatalogMutation<ProductDocument, ClientSession>({
     transaction: runCatalogTransaction,
     mutate: async (session) => {
-      const [product] = await Product.create([productData], { session });
-      return product;
+      const product = new Product(productData);
+      await prepareProductBarcodes(product, null, session);
+      return product.save({ session });
     },
     append: async (product, session) => {
       await appendCatalogChange(
@@ -176,8 +180,22 @@ export async function saveProductWithCatalogChange(input: {
   return executeAtomicCatalogMutation<ProductDocument, ClientSession>({
     transaction: runCatalogTransaction,
     mutate: async (session) => {
-      input.product.$session(session);
-      return input.product.save({ session });
+      // Build a fresh working document for each MongoDB transaction attempt.
+      const product = input.product.$clone() as ProductDocument;
+      product.$locals = { ...input.product.$locals };
+      product.$where = {
+        ...input.product.$where,
+        catalogRevision: nonNegativeInteger(input.previous.catalogRevision) === 0
+          ? { $in: [0, null] }
+          : input.previous.catalogRevision,
+      };
+      product.$session(session);
+      await prepareProductBarcodes(
+        product as unknown as BarcodeProduct,
+        input.previous as BarcodeProduct,
+        session,
+      );
+      return product.save({ session });
     },
     append: async (updated, session) => {
       await appendCatalogChange(

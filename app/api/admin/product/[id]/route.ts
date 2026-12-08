@@ -18,6 +18,7 @@ import {
   saveProductWithCatalogChange,
   softDeleteProductWithCatalogChange,
 } from "@/lib/pos/catalog-outbox";
+import { BarcodeError } from "@/lib/pos/barcode-registry";
 import { hasInventoryStateChanged } from "@/lib/pos/catalog-changes";
 export async function PUT(
   req: NextRequest,
@@ -156,6 +157,9 @@ export async function PUT(
     }
     return NextResponse.json(Update);
   } catch (err: any) {
+    if (err instanceof BarcodeError) {
+      return NextResponse.json({ error: "ثبت بارکد محصول امکان‌پذیر نیست.", code: err.code }, { status: err.status });
+    }
     console.error("❌ Product Update Error:", err);
 
     if (err?.name === "DocumentNotFoundError" || err?.name === "VersionError") {

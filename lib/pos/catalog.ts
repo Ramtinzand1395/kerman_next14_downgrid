@@ -1,3 +1,5 @@
+import { isBarcodeEligible } from "./barcode-format.ts";
+
 const CATALOG_SNAPSHOT_DEFAULT_LIMIT = 100;
 const CATALOG_SNAPSHOT_MAX_LIMIT = 200;
 export const CATALOG_VISIBLE_MATCH = Object.freeze({
@@ -45,6 +47,7 @@ export type CatalogSnapshotItem = {
   slug: string;
   sku: string | null;
   barcode: string | null;
+  barcodeEligible: boolean;
   productType: "single" | "multi";
   category: {
     categoryId: string;
@@ -66,6 +69,8 @@ export type CatalogSnapshotItem = {
 
 export type CatalogProductSource = Record<string, unknown> & {
   _id: unknown;
+  isDigital?: unknown;
+  isOnlineGame?: unknown;
 };
 
 export type CatalogSnapshotPage = {
@@ -258,6 +263,7 @@ export function mapCatalogProduct(
     slug: requiredLegacyString(source.slug),
     sku: optionalString(source.sku),
     barcode: productType === "single" ? optionalString(source.barcode) : null,
+    barcodeEligible: isBarcodeEligible(source),
     productType,
     category: mapCategory(source.category),
     imageUrl: optionalString(source.mainImage),

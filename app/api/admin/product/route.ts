@@ -21,6 +21,7 @@ import {
 } from "@/lib/productInput";
 import { findCatalogIdentityConflict } from "@/lib/catalogIdentity";
 import { collectCatalogIdentities } from "@/lib/pos/catalog-identities";
+import { BarcodeError } from "@/lib/pos/barcode-registry";
 import { createProductWithCatalogChange } from "@/lib/pos/catalog-outbox";
 
 export async function GET(req: Request) {
@@ -262,6 +263,9 @@ export async function POST(req: Request) {
     }
     return NextResponse.json({ message: "محصول جدید ساخته شد.", product });
   } catch (err: any) {
+    if (err instanceof BarcodeError) {
+      return NextResponse.json({ error: "ثبت بارکد محصول امکان‌پذیر نیست.", code: err.code }, { status: err.status });
+    }
     console.error("❌ Product Create Error:", err);
 
     if (err instanceof ProductInputValidationError) {
