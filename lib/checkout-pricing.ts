@@ -74,7 +74,7 @@ export async function priceCheckout(userId: string, payload: CheckoutPayload, se
     status: "published",
     deletedAt: null,
   })
-    .select("isDigital isOnlineGame title sku mainImage price discountPrice stock onlineStock productType variants variantSelector category")
+    .select("isDigital isOnlineGame title sku mainImage price discountPrice stock productType variants variantSelector category")
     .session(session ?? null).lean();
 
   const digitalOnly = products.length > 0 && products.every((product) => product.isDigital === true);

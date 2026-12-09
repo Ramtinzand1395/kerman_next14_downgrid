@@ -111,7 +111,7 @@ test("admin product search filters the catalog before paginating in MongoDB", {
     product("special", {
       title: "کارت [ویژه]",
       productType: "multi",
-      variants: [{ title: "مدل اول", sku: "MODEL-007", barcode: "01234567" }],
+      variants: [{ title: "مدل اول", sku: "MODEL-007", barcode: "01234567", stock: 2 }],
       stock: 2,
       status: "draft",
     }),

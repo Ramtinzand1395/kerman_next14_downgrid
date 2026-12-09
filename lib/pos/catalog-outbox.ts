@@ -4,7 +4,7 @@ import Product from "../../model/Product.ts";
 import "../../model/Category.ts";
 import PosCatalogChange from "../../model/PosCatalogChange.ts";
 import PosCatalogCounter from "../../model/PosCatalogCounter.ts";
-import { adjustInventory, type Stock } from "../product-inventory.ts";
+import { adjustInventory, getStoreStock, type Stock } from "../product-inventory.ts";
 import { prepareProductBarcodes, type BarcodeProduct } from "./barcode-registry.ts";
 import { isCatalogProductVisible, mapCatalogProduct } from "./catalog.ts";
 import {
@@ -31,6 +31,7 @@ const PRODUCT_EVENT_PROJECTION = [
   "price",
   "discountPrice",
   "stock",
+  "storeStock",
   "variants",
   "defaultVariantId",
   "variantSelector",
@@ -318,13 +319,6 @@ export async function adjustProductInventoriesWithCatalogChange(
           filter.status = "published";
           filter.deletedAt = null;
         }
-        if (input.quantityDelta > 0) {
-          filter.$or = [
-            { condition: { $ne: "used" } },
-            { stock: { $lte: 1 - input.quantityDelta } },
-          ];
-        }
-
         if (input.variantId) {
           filter.productType = "multi";
         } else {
@@ -334,12 +328,16 @@ export async function adjustProductInventoriesWithCatalogChange(
         const product = (await Product.findOne(filter).session(session)) as ProductDocument | null;
         if (!product) throw new InventoryAdjustmentUnavailableError();
         const item = input.variantId ? product.variants?.id(input.variantId) : product;
+        const channel = input.channel ?? "online";
+        if (product.condition === "used" && getStoreStock(product) + (product.stock ?? 0) + input.quantityDelta > 1) {
+          throw new InventoryAdjustmentUnavailableError();
+        }
         if (!item || (input.quantityDelta < 0 && item.isActive === false) ||
-            !adjustInventory(product, item, input.quantityDelta, input.channel ?? "online", input.requireAvailable)) {
+            !adjustInventory(product, item, input.quantityDelta, channel, input.requireAvailable)) {
           throw new InventoryAdjustmentUnavailableError();
         }
         product.inventoryVersion = nonNegativeInteger(product.inventoryVersion) + 1;
-        if (product.condition === "used") {
+        if (product.condition === "used" && channel === "online") {
           if (input.quantityDelta < 0 && (input.source === "wallet" || input.source === "zarinpal")) {
             product.usedUnitSoldAt = new Date();
           } else if (input.quantityDelta > 0) {

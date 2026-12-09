@@ -182,6 +182,7 @@ function variantAttributes(
 function mapVariant(
   value: unknown,
   selectorValue: unknown,
+  separateStoreStock: boolean,
 ): CatalogVariant | null {
   if (!value || typeof value !== "object") return null;
   const variant = value as Record<string, unknown>;
@@ -198,7 +199,7 @@ function mapVariant(
       variant.discountPrice,
       basePriceToman,
     ),
-    stock: nonNegativeSafeInteger(variant.stock),
+    stock: nonNegativeSafeInteger((separateStoreStock ? variant.storeStock : undefined) ?? variant.stock),
     isActive: variant.isActive !== false,
     attributes: variantAttributes(selectorValue, variantId),
   };
@@ -222,9 +223,10 @@ export function mapCatalogProduct(
   source: CatalogProductSource,
 ): CatalogSnapshotItem {
   const productType = source.productType === "multi" ? "multi" : "single";
+  const separateStoreStock = source.isDigital !== true && source.isOnlineGame !== true;
   const variants = Array.isArray(source.variants)
     ? source.variants
-        .map((variant) => mapVariant(variant, source.variantSelector))
+        .map((variant) => mapVariant(variant, source.variantSelector, separateStoreStock))
         .filter((variant): variant is CatalogVariant => variant !== null)
     : [];
 
@@ -246,7 +248,9 @@ export function mapCatalogProduct(
       ? selectedVariant.discountedPriceToman
       : discountPrice(source.discountPrice, singleBasePrice);
 
-  let centralStock = nonNegativeSafeInteger(source.stock);
+  let centralStock = nonNegativeSafeInteger(separateStoreStock
+    ? source.storeStock ?? (source.condition === "used" ? 0 : source.stock)
+    : source.stock);
   if (productType === "multi") {
     centralStock = variants
       .filter((variant) => variant.isActive)

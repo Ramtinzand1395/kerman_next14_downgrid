@@ -118,7 +118,7 @@ const BasicInfoFields = ({
       price: 0,
       discountPrice: null,
       stock: 0,
-      onlineStock: 0,
+      storeStock: 0,
       isActive: true,
     };
     updateField("variants", [...variants, newVariant]);
@@ -340,12 +340,12 @@ const BasicInfoFields = ({
           </div>
 
           <div className="sm:col-span-2">
-            <InventoryFields stock={form.stock} onlineStock={form.onlineStock} showOnline={!form.isDigital && !form.isOnlineGame}
+            <InventoryFields stock={form.stock} storeStock={form.storeStock} showStore={!form.isDigital && !form.isOnlineGame}
               maxStock={form.condition === "used" ? 1 : undefined}
               available={form.status === "published"}
-              onChange={(stock, onlineStock) => {
+              onChange={(stock, storeStock) => {
                 updateField("stock", stock);
-                updateField("onlineStock", onlineStock);
+                updateField("storeStock", storeStock);
               }} />
           </div>
 
@@ -562,10 +562,10 @@ const BasicInfoFields = ({
                     </div>
 
                     <div className="col-span-full">
-                      <InventoryFields stock={variant.stock} onlineStock={variant.onlineStock} showOnline={!form.isDigital && !form.isOnlineGame}
+                      <InventoryFields stock={variant.stock} storeStock={variant.storeStock} showStore={!form.isDigital && !form.isOnlineGame}
                         available={form.status === "published" && variant.isActive !== false}
-                        onChange={(stock, onlineStock) => updateField("variants", variants.map((item, itemIndex) =>
-                          itemIndex === index ? { ...item, stock, onlineStock } : item))} />
+                        onChange={(stock, storeStock) => updateField("variants", variants.map((item, itemIndex) =>
+                          itemIndex === index ? { ...item, stock, storeStock } : item))} />
                     </div>
                   </div>
 

@@ -3,7 +3,7 @@ import dbConnect from "../mongodb.ts";
 import Product from "../../model/Product.ts";
 import { posPurchasePriceSnapshot } from "../product-profit.ts";
 import PosInventoryMovement from "../../model/PosInventoryMovement.ts";
-import { adjustInventory } from "../product-inventory.ts";
+import { adjustInventory, getProductWarehouseStock, getStoreStock } from "../product-inventory.ts";
 import PosSale from "../../model/PosSale.ts";
 import { appendCatalogChange, runCatalogTransaction } from "./catalog-outbox.ts";
 import {
@@ -32,7 +32,7 @@ const PRODUCT_FIELDS = [
   "price",
   "discountPrice",
   "stock",
-  "onlineStock",
+  "storeStock",
   "isDigital",
   "isOnlineGame",
   "variants",
@@ -235,8 +235,8 @@ async function createSaleInTransaction(input: {
   for (const item of input.request.items) {
     const product: any = productsById.get(item.productId);
     const target = getSellableTarget(product, item);
-    const itemStock = safeCatalogInteger(target.stock);
-    const parentStock = safeCatalogInteger(product.stock);
+    const itemStock = safeCatalogInteger(getStoreStock(product, target));
+    const parentStock = safeCatalogInteger(getProductWarehouseStock(product));
     const inventoryVersion = safeCatalogInteger(product.inventoryVersion);
     const catalogRevision = safeCatalogInteger(product.catalogRevision);
     if (
@@ -295,7 +295,6 @@ async function createSaleInTransaction(input: {
       throw catalogConflict(item, "invalid_catalog_data");
     }
     (product as any).inventoryVersion = beforeVersion + 1;
-    if (product.condition === "used") product.usedUnitSoldAt = new Date(input.request.soldAtUtc);
     await product.save({ session: input.session });
     await appendCatalogChange(
       {
@@ -317,8 +316,8 @@ async function createSaleInTransaction(input: {
     referenceId: `${input.deviceId}:${input.request.saleId}`,
   };
   const saleItems = lineStates.map((state) => {
-    const parentStockAfter = safeCatalogInteger(state.product.stock);
-    const itemStockAfter = safeCatalogInteger(state.target.stock);
+    const parentStockAfter = safeCatalogInteger(getProductWarehouseStock(state.product));
+    const itemStockAfter = safeCatalogInteger(getStoreStock(state.product, state.target));
     const inventoryVersionAfter = safeCatalogInteger(state.product.inventoryVersion);
     if (parentStockAfter === null || itemStockAfter === null || inventoryVersionAfter === null) {
       throw catalogConflict(state.item, "invalid_catalog_data");

@@ -146,7 +146,7 @@ async function getGuideProducts({
 
     const products = await Product.find(filter)
       .select(
-        "title slug mainImage mainImageAlt price discountPrice stock onlineStock isDigital isOnlineGame productType variants createdAt",
+        "title slug mainImage mainImageAlt price discountPrice stock isDigital isOnlineGame productType variants createdAt",
       )
       .sort({ stock: -1, createdAt: -1 })
       .limit(4)

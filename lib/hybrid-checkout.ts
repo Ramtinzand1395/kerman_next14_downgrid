@@ -15,7 +15,7 @@ import { onSuccessfulPurchase } from "@/lib/loyalty/purchase.hooks";
 import { snapshotOrderPurchasePrices } from "@/lib/order-purchase-prices";
 import { buildOrderIdentifiers } from "@/lib/orderIdentifiers";
 import { summarizeOrderMoney } from "@/lib/orderSummary";
-import { usesOnlineStock } from "@/lib/product-inventory";
+import { tracksStoreStock } from "@/lib/product-inventory";
 import { adjustProductInventoriesWithCatalogChange, InventoryAdjustmentUnavailableError, runCatalogTransaction } from "@/lib/pos/catalog-outbox";
 import { smsProductOrderPaid } from "@/lib/sms/order-patterns";
 import HybridCheckout from "@/model/HybridCheckout";
@@ -105,7 +105,7 @@ async function createPaidOrder(attempt: Attempt, session: ClientSession) {
   await Order.create([{
     ...snapshot, _id: orderId, user: attempt.user,
     paymentStatus: "paid", paymentGateway: gateway, paymentVerifiedAt: verifiedAt,
-    inventoryDebitedPhysicalProducts: [...new Set(adjusted?.filter(usesOnlineStock).map(product => String(product._id)))],
+    inventoryDebitedPhysicalProducts: [...new Set(adjusted?.filter(tracksStoreStock).map(product => String(product._id)))],
     paymentAuthority: attempt.authority, paymentRefId: attempt.paymentRefId,
     walletPaidAmount: attempt.walletAmount, gatewayPaidAmount: attempt.gatewayAmount,
     walletReservationId: attempt._id,

@@ -142,7 +142,7 @@ function inventoryState(value: Record<string, any> | null | undefined) {
         .map((variant: Record<string, unknown>) => ({
           variantId: objectId(variant?._id),
           stock: safeSequence(variant?.stock),
-          onlineStock: value.isDigital || value.isOnlineGame ? null : safeSequence(variant?.onlineStock ?? variant?.stock),
+          storeStock: value.isDigital || value.isOnlineGame ? null : safeSequence(variant?.storeStock ?? variant?.stock),
           isActive: variant?.isActive !== false,
         }))
         .sort((left, right) => left.variantId.localeCompare(right.variantId))
@@ -151,8 +151,8 @@ function inventoryState(value: Record<string, any> | null | undefined) {
   return {
     productType: value.productType === "multi" ? "multi" : "single",
     stock: safeSequence(value.stock),
-    onlineStock: value.isDigital || value.isOnlineGame || value.productType === "multi"
-      ? null : safeSequence(value.onlineStock ?? value.stock),
+    storeStock: value.isDigital || value.isOnlineGame || value.productType === "multi"
+      ? null : safeSequence(value.storeStock ?? (value.condition === "used" ? 0 : value.stock)),
     variants,
   };
 }

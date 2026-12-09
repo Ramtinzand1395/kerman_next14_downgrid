@@ -13,7 +13,7 @@ export async function POST(req: Request) {
   }
   await dbConnect();
   const products = await Product.find({ _id: { $in: ids }, status: "published", deletedAt: null })
-    .select("stock onlineStock isDigital isOnlineGame productType variants._id variants.stock variants.onlineStock variants.isActive")
+    .select("stock isDigital isOnlineGame productType variants._id variants.stock variants.isActive")
     .lean();
   return NextResponse.json({
     digitalOnly: products.length === new Set(ids).size && products.every(product => product.isDigital),

@@ -1,13 +1,13 @@
 import { parseArgs } from "node:util";
 import { MongoClient } from "mongodb";
-import { productOnlineStockExpression } from "../lib/product-inventory.ts";
+import { productWarehouseStockExpression } from "../lib/product-inventory.ts";
 
 const { values } = parseArgs({
   options: { db: { type: "string" }, "dry-run": { type: "boolean" }, apply: { type: "boolean" } },
 });
 const uri = process.env.MONGODB_URI?.trim();
 if (!uri || !values.db || (values.apply && values["dry-run"])) {
-  throw new Error("Usage: set MONGODB_URI and run node scripts/migrate-online-stock.mjs --db DATABASE [--dry-run | --apply]");
+  throw new Error("Usage: set MONGODB_URI and run node scripts/migrate-store-stock.mjs --db DATABASE [--dry-run | --apply]");
 }
 
 const client = new MongoClient(uri, { serverSelectionTimeoutMS: 5000 });
@@ -15,8 +15,8 @@ const missingStock = {
   isDigital: { $ne: true },
   isOnlineGame: { $ne: true },
   $or: [
-    { onlineStock: { $exists: false } },
-    { productType: "multi", variants: { $elemMatch: { onlineStock: { $exists: false } } } },
+    { storeStock: { $exists: false } },
+    { productType: "multi", variants: { $elemMatch: { storeStock: { $exists: false } } } },
   ],
 };
 
@@ -35,8 +35,8 @@ try {
               input: { $ifNull: ["$variants", []] },
               as: "variant",
               in: { $cond: [
-                { $eq: [{ $type: "$$variant.onlineStock" }, "missing"] },
-                { $mergeObjects: ["$$variant", { onlineStock: { $ifNull: ["$$variant.stock", 0] } }] },
+                { $eq: [{ $type: "$$variant.storeStock" }, "missing"] },
+                { $mergeObjects: ["$$variant", { storeStock: { $ifNull: ["$$variant.stock", 0] } }] },
                 "$$variant",
               ] },
             } },
@@ -45,10 +45,10 @@ try {
         },
       } },
       { $set: {
-        onlineStock: { $cond: [
-          { $eq: [{ $type: "$onlineStock" }, "missing"] },
-          productOnlineStockExpression(),
-          "$onlineStock",
+        storeStock: { $cond: [
+          { $eq: [{ $type: "$storeStock" }, "missing"] },
+          productWarehouseStockExpression(),
+          "$storeStock",
         ] },
       } },
     ]);

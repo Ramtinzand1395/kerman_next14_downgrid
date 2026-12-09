@@ -106,14 +106,16 @@ test('actual product offers and website link to the server-rendered store and re
   }
 });
 
-test('merchant availability is out of stock when the warehouse still has units', async () => {
-  for (const inventory of [
-    { stock: 5, onlineStock: 0 },
-    { productType: 'multi', stock: 5, variants: [{ _id: 'closed', price: 200000, stock: 5, onlineStock: 0 }] },
+test('merchant availability follows website stock regardless of store stock', async () => {
+  for (const [inventory, availability] of [
+    [{ stock: 0, storeStock: 5 }, 'OutOfStock'],
+    [{ stock: 5, storeStock: 0 }, 'InStock'],
+    [{ productType: 'multi', stock: 0, variants: [{ _id: 'closed', price: 200000, stock: 0, storeStock: 5 }] }, 'OutOfStock'],
+    [{ productType: 'multi', stock: 5, variants: [{ _id: 'open', price: 200000, stock: 5, storeStock: 0 }] }, 'InStock'],
   ]) {
     const value = toPublicInventory({ ...product, ...inventory });
     const Page = await loadPage('./app/(public)/product/[slug]/page.tsx', value);
     const data = jsonLd(await Page({ params: { slug: product.slug } }));
-    assert.equal(data.offers.availability, 'https://schema.org/OutOfStock');
+    assert.equal(data.offers.availability, 'https://schema.org/' + availability);
   }
 });

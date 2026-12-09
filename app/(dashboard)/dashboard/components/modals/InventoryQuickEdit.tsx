@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { getOnlineStock, usesOnlineStock } from "@/lib/product-inventory";
+import { getStoreStock, tracksStoreStock } from "@/lib/product-inventory";
 import type { Product } from "@/types";
 import InventoryFields from "./InventoryFields";
 
@@ -14,12 +14,12 @@ export default function InventoryQuickEdit({ product, onClose, onSave }: {
   const [lines, setLines] = useState(() => product.productType === "multi"
     ? (product.variants ?? []).map(variant => ({
         variantId: variant._id, title: variant.title, stock: variant.stock,
-        onlineStock: getOnlineStock(product, variant), active: variant.isActive !== false,
+        storeStock: getStoreStock(product, variant), active: variant.isActive !== false,
       }))
-    : [{ variantId: undefined, title: product.title, stock: product.stock, onlineStock: getOnlineStock(product), active: true }]);
+    : [{ variantId: undefined, title: product.title, stock: product.stock, storeStock: getStoreStock(product), active: true }]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const showOnline = usesOnlineStock(product);
+  const showStore = tracksStoreStock(product);
 
   useEffect(() => {
     const element = dialog.current;
@@ -38,8 +38,8 @@ export default function InventoryQuickEdit({ product, onClose, onSave }: {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           expectedInventoryVersion: product.inventoryVersion ?? 0,
-          items: lines.map(({ variantId, stock, onlineStock }) => ({
-            variantId, stock, ...(showOnline ? { onlineStock } : {}),
+          items: lines.map(({ variantId, stock, storeStock }) => ({
+            variantId, stock, ...(showStore ? { storeStock } : {}),
           })),
         }),
       });
@@ -71,11 +71,11 @@ export default function InventoryQuickEdit({ product, onClose, onSave }: {
           {lines.map((line, index) => (
             <fieldset key={line.variantId ?? "single"} disabled={saving}>
               {line.variantId && <legend className="mb-1 text-sm font-semibold">{line.title}</legend>}
-              <InventoryFields stock={line.stock} onlineStock={line.onlineStock} showOnline={showOnline}
+              <InventoryFields stock={line.stock} storeStock={line.storeStock} showStore={showStore}
                 available={product.status === "published" && line.active}
                 maxStock={product.condition === "used" ? 1 : undefined}
-                onChange={(stock, onlineStock) => setLines(previous => previous.map((item, itemIndex) =>
-                  itemIndex === index ? { ...item, stock, onlineStock } : item))} />
+                onChange={(stock, storeStock) => setLines(previous => previous.map((item, itemIndex) =>
+                  itemIndex === index ? { ...item, stock, storeStock } : item))} />
             </fieldset>
           ))}
         </div>

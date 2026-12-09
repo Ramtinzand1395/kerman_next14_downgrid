@@ -22,7 +22,7 @@ export async function GET(_req: NextRequest) {
       .populate({
         path: "productId",
         select:
-          "title slug price discountPrice mainImage mainImageAlt shortDesc sku brand stock onlineStock isDigital isOnlineGame productType variants comments",
+          "title slug price discountPrice mainImage mainImageAlt shortDesc sku brand stock isDigital isOnlineGame productType variants comments",
         populate: {
           path: "comments",
           match: { verified: true },

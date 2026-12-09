@@ -19,7 +19,7 @@ export type BuildProductInputOptions = {
   existingVariantIds?: readonly string[];
   existingDefaultVariantId?: string | null;
   existingPurchasePrices?: ReadonlyMap<string, number>;
-  existingOnlineStock?: ReadonlyMap<string, number>;
+  existingStoreStock?: ReadonlyMap<string, number>;
 };
 
 export type ProductVariantWriteInput = {
@@ -30,7 +30,7 @@ export type ProductVariantWriteInput = {
   price: number;
   discountPrice: number | null;
   stock: number;
-  onlineStock: number;
+  storeStock: number;
   isActive: boolean;
 };
 
@@ -105,14 +105,8 @@ function optionalDiscount(
   return discount;
 }
 
-export function resolveOnlineStock(value: unknown, stock: number, previous: number | undefined, field = "onlineStock") {
-  const online = value === undefined
-    ? Math.min(stock, previous ?? stock)
-    : requireNonNegativeSafeInteger(value, field);
-  if (online > stock) {
-    throw new ProductInputValidationError(field, "موجودی فروش آنلاین نمی‌تواند بیشتر از موجودی انبار باشد.");
-  }
-  return online;
+export function resolveStoreStock(value: unknown, stock: number, previous: number | undefined, field = "storeStock") {
+  return value === undefined ? previous ?? stock : requireNonNegativeSafeInteger(value, field);
 }
 
 export function optionalString(value: unknown): string | undefined {
@@ -275,7 +269,7 @@ function normalizeVariants(
       price,
       discountPrice,
       stock,
-      onlineStock: resolveOnlineStock(variant.onlineStock, stock, options.existingOnlineStock?.get(variantId), `variants.${index}.onlineStock`),
+      storeStock: resolveStoreStock(variant.storeStock, stock, options.existingStoreStock?.get(variantId), `variants.${index}.storeStock`),
       isActive,
     };
   });
@@ -522,12 +516,15 @@ export function buildProductWriteInput(
   }
 
   const condition = body.condition === undefined ? options.previousCondition : body.condition;
+  const storeStock = productType === "multi"
+    ? requireNonNegativeSafeInteger(variants.reduce((total, variant) => total + variant.storeStock, 0), "storeStock")
+    : resolveStoreStock(body.storeStock, condition === "used" ? 0 : stock, options.existingStoreStock?.get("single"));
   let usedConsole: ConsoleReport | null = null;
   if (condition != null && condition !== "new" && condition !== "used") {
     throw new ProductInputValidationError("condition", "وضعیت کالا نامعتبر است.");
   }
   if (condition === "used") {
-    if (!isConsoleGeneration(options.categorySlug) || productType !== "single" || stock > 1 ||
+    if (!isConsoleGeneration(options.categorySlug) || productType !== "single" || stock + storeStock > 1 ||
         (body.isDigital ?? options.previousDigital) || body.isOnlineGame) {
       throw new ProductInputValidationError("condition", "کنسول کارکرده باید در دستهٔ نسل دستگاه، فیزیکی و تک‌مدلی با موجودی صفر یا یک باشد.");
     }
@@ -555,9 +552,7 @@ export function buildProductWriteInput(
     price,
     discountPrice,
     stock,
-    onlineStock: productType === "multi"
-      ? variants.reduce((total, variant) => variant.isActive ? total + variant.onlineStock : total, 0)
-      : resolveOnlineStock(body.onlineStock, stock, options.existingOnlineStock?.get("single")),
+    storeStock,
     brand: optionalString(body.brand),
     seoTitle: optionalString(body.seoTitle),
     metaDescription: optionalString(body.metaDescription),

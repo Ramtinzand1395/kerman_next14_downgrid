@@ -63,7 +63,7 @@ async function getLandingOffers(): Promise<LandingOffer[]> {
         },
       ],
     })
-      .select("title slug mainImage mainImageAlt price discountPrice stock onlineStock isDigital isOnlineGame productType variantSelector variants._id variants.title variants.price variants.discountPrice variants.isActive variants.stock variants.onlineStock")
+      .select("title slug mainImage mainImageAlt price discountPrice stock isDigital isOnlineGame productType variantSelector variants._id variants.title variants.price variants.discountPrice variants.isActive variants.stock")
       .sort({ createdAt: -1, _id: -1 })
       .lean<LandingOfferProduct[]>();
 
@@ -78,7 +78,7 @@ async function getLandingOffers(): Promise<LandingOffer[]> {
 }
 
 const PRODUCT_FIELDS =
-  "condition sku title slug description shortDesc price discountPrice stock onlineStock isDigital isOnlineGame brand mainImage mainImageAlt productType variants variantSelector category tags comments createdAt updatedAt seoTitle metaDescription";
+  "condition sku title slug description shortDesc price discountPrice stock isDigital isOnlineGame brand mainImage mainImageAlt productType variants variantSelector category tags comments createdAt updatedAt seoTitle metaDescription";
 
 function serializeProduct(document: any): Product {
   return {

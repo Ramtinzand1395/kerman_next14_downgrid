@@ -1,18 +1,23 @@
-export type Stock = { stock?: number | null; onlineStock?: number | null };
+export type Stock = { stock?: number | null; storeStock?: number | null };
 type ProductInventory = Stock & {
   productType?: string | null;
   isDigital?: boolean;
   isOnlineGame?: boolean;
+  condition?: string | null;
   variants?: readonly (Stock & { isActive?: boolean })[] | null;
 };
 
-export function usesOnlineStock(product: ProductInventory) {
+export function tracksStoreStock(product: ProductInventory) {
   return !product.isDigital && !product.isOnlineGame;
 }
 
 export function getOnlineStock(product: ProductInventory, item: Stock = product) {
-  const warehouse = item.stock ?? 0;
-  return usesOnlineStock(product) ? Math.min(warehouse, item.onlineStock ?? warehouse) : warehouse;
+  return item.stock ?? 0;
+}
+
+export function getStoreStock(product: ProductInventory, item: Stock = product) {
+  if (!tracksStoreStock(product)) return item.stock ?? 0;
+  return item.storeStock ?? (product.condition === "used" ? 0 : item.stock ?? 0);
 }
 
 export function getProductOnlineStock(product: ProductInventory) {
@@ -24,21 +29,20 @@ export function getProductOnlineStock(product: ProductInventory) {
 
 export function getProductWarehouseStock(product: ProductInventory) {
   return product.productType === "multi"
-    ? (product.variants ?? []).reduce((total, item) => total + (item.stock ?? 0), 0)
-    : product.stock ?? 0;
+    ? (product.variants ?? []).reduce((total, item) => total + getStoreStock(product, item), 0)
+    : getStoreStock(product);
 }
 
 // Keep the public stock contract while removing the warehouse count from each record.
-export function toPublicInventory<T extends ProductInventory>(product: T) {
-  const { onlineStock: _onlineStock, variants, ...data } = product;
+export function toPublicInventory<T extends ProductInventory>(product: T & { onlineStock?: unknown }) {
+  const { onlineStock: _oldOnlineStock, storeStock: _storeStock, variants, ...data } = product;
   return {
     ...data,
     stock: getProductOnlineStock(product),
     ...(variants == null ? {} : {
-      variants: variants.map(({ onlineStock, ...variant }) => ({
-        ...variant,
-        stock: getOnlineStock(product, { stock: variant.stock, onlineStock }),
-      })),
+      variants: variants.map(({
+        storeStock: _variantStoreStock, onlineStock: _oldVariantOnlineStock, ...variant
+      }: Stock & { onlineStock?: unknown }) => variant),
     }),
   };
 }
@@ -51,26 +55,30 @@ export function adjustInventory(
   channel: "online" | "warehouse",
   required = Math.max(0, -delta),
 ) {
-  const warehouse = item.stock ?? 0;
-  const online = getOnlineStock(product, item);
-  const nextWarehouse = warehouse + delta;
-  if (!Number.isSafeInteger(nextWarehouse) || nextWarehouse < 0 ||
-      (channel === "online" ? online : warehouse) < Math.max(required, -delta)) return false;
+  const store = getStoreStock(product, item);
+  const separate = tracksStoreStock(product);
+  const field = separate && channel === "warehouse" ? "storeStock" : "stock";
+  const previous = field === "storeStock" ? store : item.stock ?? 0;
+  const next = previous + delta;
+  if (!Number.isSafeInteger(next) || next < 0 || previous < Math.max(required, -delta)) return false;
 
-  if (usesOnlineStock(product)) {
-    item.onlineStock = channel === "online" ? online + delta : Math.min(online, nextWarehouse);
-  }
-  item.stock = nextWarehouse;
+  // Freeze the legacy fallback before changing the website count.
+  if (separate && field === "stock" && item.storeStock == null) item.storeStock = store;
+  item[field] = next;
   return true;
 }
 
 export function onlineStockExpression(path = "$") {
-  const stock = { $ifNull: [`${path}stock`, 0] };
+  return { $ifNull: [`${path}stock`, 0] };
+}
+
+function storeStockExpression(path = "$") {
+  const stock = onlineStockExpression(path);
   return {
     $cond: [
       { $or: [{ $eq: ["$isDigital", true] }, { $eq: ["$isOnlineGame", true] }] },
       stock,
-      { $min: [stock, { $ifNull: [`${path}onlineStock`, stock] }] },
+      { $ifNull: [`${path}storeStock`, { $cond: [{ $eq: ["$condition", "used"] }, 0, stock] }] },
     ],
   };
 }
@@ -92,7 +100,7 @@ export function productOnlineStockExpression() {
 export function productWarehouseStockExpression() {
   return { $cond: [
     { $eq: ["$productType", "multi"] },
-    { $sum: "$variants.stock" },
-    { $ifNull: ["$stock", 0] },
+    { $sum: { $map: { input: { $ifNull: ["$variants", []] }, as: "variant", in: storeStockExpression("$$variant.") } } },
+    storeStockExpression(),
   ] };
 }

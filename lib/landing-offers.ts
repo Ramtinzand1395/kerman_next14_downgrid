@@ -6,7 +6,6 @@ type OfferPrice = {
   price: number;
   discountPrice?: number | null;
   stock?: number;
-  onlineStock?: number;
 };
 
 type OfferVariant = OfferPrice & {

@@ -384,11 +384,11 @@ export default function ProductsPage() {
                   className={filterClass}
                 >
                   <option value="all">همه موجودی‌ها</option>
-                  <option value="in">موجود (حداقل ۱ عدد)</option>
-                  <option value="low">موجودی کم (۱ تا ۹ عدد)</option>
-                  <option value="out">ناموجود در انبار</option>
+                  <option value="in">موجود در فروشگاه</option>
+                  <option value="low">موجودی کم در فروشگاه (۱ تا ۹ عدد)</option>
+                  <option value="out">ناموجود در فروشگاه</option>
                   <option value="online-out">ناموجود آنلاین</option>
-                  <option value="warehouse-only">موجود در انبار، ناموجود آنلاین</option>
+                  <option value="warehouse-only">موجود در فروشگاه، ناموجود آنلاین</option>
                 </select>
               </div>
 
@@ -453,8 +453,8 @@ export default function ProductsPage() {
                   <th className="px-4 py-3 font-semibold">قیمت</th>
                   <th className="px-4 py-3 font-semibold">قیمت خرید</th>
                   <th className="px-4 py-3 font-semibold">سود بالقوه موجودی</th>
-                  <th className="px-4 py-3 font-semibold">موجودی انبار</th>
-                  <th className="px-4 py-3 font-semibold">موجودی فروش آنلاین</th>
+                  <th className="px-4 py-3 font-semibold">موجودی فروشگاه</th>
+                  <th className="px-4 py-3 font-semibold">موجودی سایت</th>
                   <th className="px-4 py-3 font-semibold">آخرین بروزرسانی</th>
                   <th className="px-4 py-3 font-semibold">عملیات</th>
                 </tr>

@@ -32,6 +32,7 @@ const CATALOG_SNAPSHOT_PROJECTION = [
   "price",
   "discountPrice",
   "stock",
+  "storeStock",
   "variants",
   "defaultVariantId",
   "variantSelector",

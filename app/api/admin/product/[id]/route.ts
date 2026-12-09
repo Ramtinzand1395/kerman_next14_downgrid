@@ -9,7 +9,7 @@ import {
   buildProductWriteInput,
   isNonNegativeSafeInteger,
   ProductInputValidationError,
-  resolveOnlineStock,
+  resolveStoreStock,
 } from "@/lib/productInput";
 import { findCatalogIdentityConflict } from "@/lib/catalogIdentity";
 import {
@@ -24,10 +24,10 @@ import {
 } from "@/lib/pos/catalog-outbox";
 import { BarcodeError } from "@/lib/pos/barcode-registry";
 import { hasInventoryStateChanged } from "@/lib/pos/catalog-changes";
-import { getOnlineStock, usesOnlineStock, type Stock } from "@/lib/product-inventory";
+import { getStoreStock, tracksStoreStock, type Stock } from "@/lib/product-inventory";
 import { accountMutationIsSameOrigin } from "@/lib/account-email";
 
-type InventoryLineInput = { variantId?: string; stock?: unknown; onlineStock?: unknown };
+type InventoryLineInput = { variantId?: string; stock?: unknown; storeStock?: unknown };
 
 export async function PATCH(
   req: NextRequest,
@@ -64,8 +64,8 @@ export async function PATCH(
           throw new ProductInputValidationError("stock", "کالا یا مدل انتخاب‌شده معتبر نیست.");
         }
         seen.add(String(item._id));
-        if (usesOnlineStock(product)) {
-          item.onlineStock = resolveOnlineStock(line.onlineStock, line.stock, getOnlineStock(product, item));
+        if (tracksStoreStock(product)) {
+          item.storeStock = resolveStoreStock(line.storeStock, line.stock, getStoreStock(product, item));
         }
         item.stock = line.stock;
       }
@@ -79,7 +79,7 @@ export async function PATCH(
     });
   } catch (error) {
     if (error instanceof ProductInputValidationError || (error as Error).name === "ValidationError") {
-      return NextResponse.json({ error: "موجودی‌ها باید عدد صحیح نامنفی باشند و موجودی آنلاین از انبار بیشتر نباشد." }, { status: 400 });
+      return NextResponse.json({ error: "موجودی سایت و فروشگاه باید عدد صحیح نامنفی و در محدوده مجاز محصول باشند." }, { status: 400 });
     }
     console.error("[inventory] quick update failed", error);
     return NextResponse.json({ error: "ویرایش موجودی انجام نشد." }, { status: 500 });
@@ -135,9 +135,9 @@ export async function PUT(
       productId: id,
       existingVariantIds,
       existingPurchasePrices: product.purchasePrices,
-      existingOnlineStock: new Map([
-        ["single", getOnlineStock(product)],
-        ...(product.variants ?? []).map((variant: Stock & { _id: unknown }) => [String(variant._id), getOnlineStock(product, variant)] as const),
+      existingStoreStock: new Map([
+        ["single", getStoreStock(product)],
+        ...(product.variants ?? []).map((variant: Stock & { _id: unknown }) => [String(variant._id), getStoreStock(product, variant)] as const),
       ]),
       existingDefaultVariantId: product.defaultVariantId
         ? String(product.defaultVariantId)

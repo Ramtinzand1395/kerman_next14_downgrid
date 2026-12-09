@@ -59,11 +59,6 @@ export async function GET(req: Request) {
   if (status === "published") filter.status = "published";
   // Older products without a status are not published in the public catalog.
   if (status === "draft") filter.status = { $ne: "published" };
-  if (stock === "in") filter.stock = { $gt: 0 };
-  if (stock === "low") filter.stock = { $gt: 0, $lt: 10 };
-  if (stock === "out") {
-    filter.$nor = [{ stock: { $gt: 0 } }];
-  }
   const onlineOut = stock === "online-out" || stock === "warehouse-only";
 
   if (query || categoryId) {
@@ -93,9 +88,12 @@ export async function GET(req: Request) {
     }
   }
 
+  const storeStock = productWarehouseStockExpression();
   const conditions = [
+    ...(stock === "in" || stock === "low" || stock === "warehouse-only" ? [{ $gt: [storeStock, 0] }] : []),
+    ...(stock === "low" ? [{ $lt: [storeStock, 10] }] : []),
+    ...(stock === "out" ? [{ $lte: [storeStock, 0] }] : []),
     ...(onlineOut ? [{ $lte: [productOnlineStockExpression(), 0] }] : []),
-    ...(stock === "warehouse-only" ? [{ $gt: [productWarehouseStockExpression(), 0] }] : []),
     ...(searchParams.get("missingPurchasePrice") === "true" ? [missingPurchasePriceExpression] : []),
   ];
   if (conditions.length) filter.$expr = { $and: conditions };

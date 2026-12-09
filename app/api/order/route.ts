@@ -92,7 +92,7 @@ export async function POST(req: Request) {
     status: "published",
     deletedAt: null,
   })
-    .select("isDigital isOnlineGame title sku mainImage price discountPrice stock onlineStock productType variants variantSelector status deletedAt")
+    .select("isDigital isOnlineGame title sku mainImage price discountPrice stock productType variants variantSelector status deletedAt")
     .lean();
 
   const digitalOnly = products.length > 0 && products.every((product) => product.isDigital === true);

@@ -1,5 +1,5 @@
 import mongoose, { Schema, model } from "mongoose";
-import { getProductOnlineStock, usesOnlineStock } from "../lib/product-inventory.ts";
+import { getProductWarehouseStock, tracksStoreStock } from "../lib/product-inventory.ts";
 
 const nonNegativeSafeIntegerField = (required = false) => ({
   type: Number,
@@ -103,7 +103,7 @@ const VariantSchema = new Schema({
   price: nonNegativeSafeIntegerField(true),
   discountPrice: nullableMoneyField(),
   stock: nonNegativeSafeIntegerField(),
-  onlineStock: { ...nonNegativeSafeIntegerField(), default: undefined },
+  storeStock: { ...nonNegativeSafeIntegerField(), default: undefined },
   isActive: { type: Boolean, default: true },
 });
 
@@ -190,7 +190,7 @@ const productSchema = new Schema(
     discountPrice: nullableMoneyField(),
 
     stock: nonNegativeSafeIntegerField(),
-    onlineStock: { ...nonNegativeSafeIntegerField(), default: undefined },
+    storeStock: { ...nonNegativeSafeIntegerField(), default: undefined },
 
     catalogRevision: nonNegativeSafeIntegerField(),
     inventoryVersion: nonNegativeSafeIntegerField(),
@@ -266,8 +266,8 @@ productSchema.index({ catalogRevision: 1, _id: 1 });
 productSchema.pre("validate", function validateMoneyAndDerivedStock() {
   const product = this as any;
 
-  if (product.condition === "used" && (product.stock > 1 || product.productType !== "single" || product.isDigital || product.isOnlineGame)) {
-    product.invalidate("stock", "کنسول کارکرده باید فیزیکی و تک‌مدلی با موجودی صفر یا یک باشد.");
+  if (product.condition === "used" && (product.stock + (product.storeStock ?? 0) > 1 || product.productType !== "single" || product.isDigital || product.isOnlineGame)) {
+    product.invalidate("stock", "هر کنسول کارکرده فقط می‌تواند در یکی از دو موجودی سایت یا فروشگاه ثبت شود.");
   }
   if (product.isNew) {
     const requiredKeys = product.productType === "multi"
@@ -293,9 +293,6 @@ productSchema.pre("validate", function validateMoneyAndDerivedStock() {
   }
 
   for (const [index, variant] of (product.variants ?? []).entries()) {
-    if (usesOnlineStock(product) && variant.onlineStock != null && variant.onlineStock > variant.stock) {
-      product.invalidate(`variants.${index}.onlineStock`, "موجودی آنلاین نمی‌تواند بیشتر از موجودی انبار باشد.");
-    }
     if (
       variant.discountPrice !== null &&
       variant.discountPrice !== undefined &&
@@ -324,8 +321,11 @@ productSchema.pre("validate", function validateMoneyAndDerivedStock() {
       }
     }
     product.stock = totalStock;
-    if (usesOnlineStock(product) && activeVariants.some((variant: any) => variant.onlineStock != null)) {
-      product.onlineStock = getProductOnlineStock(product);
+    if (tracksStoreStock(product) && variants.some((variant: any) => variant.storeStock != null)) {
+      product.storeStock = getProductWarehouseStock(product);
+      if (!Number.isSafeInteger(product.storeStock)) {
+        product.invalidate("storeStock", "مجموع موجودی فروشگاه از محدوده عدد صحیح امن خارج است.");
+      }
     }
 
     if (activeVariants.length > 0) {
@@ -338,8 +338,6 @@ productSchema.pre("validate", function validateMoneyAndDerivedStock() {
       product.discountPrice =
         minEffectivePrice < minBasePrice ? minEffectivePrice : null;
     }
-  } else if (usesOnlineStock(product) && product.onlineStock != null && product.onlineStock > product.stock) {
-    product.invalidate("onlineStock", "موجودی آنلاین نمی‌تواند بیشتر از موجودی انبار باشد.");
   }
 });
 
