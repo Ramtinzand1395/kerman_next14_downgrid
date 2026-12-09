@@ -2,6 +2,7 @@ import { getServerSession } from "next-auth";
 import { NextResponse } from "next/server";
 import { authOptions } from "../../auth/[...nextauth]/options";
 import dbConnect from "@/lib/mongodb";
+import { invalidateLandingTaxonomy } from "@/lib/landing-taxonomy-cache";
 import Category from "@/model/Category";
 import mongoose from "mongoose";
 
@@ -71,6 +72,7 @@ export async function POST(req: Request) {
       parent: parentId,
     });
 
+    invalidateLandingTaxonomy();
     return NextResponse.json(newCategory);
   } catch (err) {
     console.error(err);

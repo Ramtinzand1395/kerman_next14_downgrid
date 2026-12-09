@@ -128,6 +128,7 @@ test('admin SEO endpoint checks role, validates whitelist and changes only the r
   const { categorySeoInput } = await load('./lib/catalog/category-input.ts');
   let role = null, writes = [];
   const route = await load('./app/api/admin/category/[id]/route.ts', {
+    "@/lib/landing-taxonomy-cache": { invalidateLandingTaxonomy() { assert.fail("An SEO-only update does not affect the homepage taxonomy"); } },
     '@/lib/catalog/category-input': { categorySeoInput },
     'next-auth': { getServerSession: async () => role ? { user: { role } } : null },
     '@/app/api/auth/[...nextauth]/options': { authOptions: {} }, '@/lib/mongodb': async () => {},
