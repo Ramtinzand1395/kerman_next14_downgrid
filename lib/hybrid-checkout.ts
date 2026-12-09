@@ -15,6 +15,7 @@ import { onSuccessfulPurchase } from "@/lib/loyalty/purchase.hooks";
 import { snapshotOrderPurchasePrices } from "@/lib/order-purchase-prices";
 import { buildOrderIdentifiers } from "@/lib/orderIdentifiers";
 import { summarizeOrderMoney } from "@/lib/orderSummary";
+import { usesOnlineStock } from "@/lib/product-inventory";
 import { adjustProductInventoriesWithCatalogChange, InventoryAdjustmentUnavailableError, runCatalogTransaction } from "@/lib/pos/catalog-outbox";
 import { smsProductOrderPaid } from "@/lib/sms/order-patterns";
 import HybridCheckout from "@/model/HybridCheckout";
@@ -23,6 +24,8 @@ import WalletLog from "@/model/Loyalty Club/WalletLog";
 import { recoverCashbackFromRefund, reverseOrderLoyalty, type LoyaltyReviewItem } from "@/lib/loyalty/cancellation.service";
 import WalletTransaction from "@/model/Loyalty Club/WalletTransaction";
 import Order from "@/model/Order";
+import Product from "@/model/Product";
+import PosCatalogChange from "@/model/PosCatalogChange";
 import TempPayment from "@/model/TempPayment";
 import User from "@/model/User";
 
@@ -69,6 +72,18 @@ export async function quoteHybridCheckout(userId: string, payload: CheckoutPaylo
   };
 }
 
+function orderInventoryLines(items: readonly { product: unknown; variantId?: unknown; quantity: number }[]) {
+  const quantities = new Map<string, { productId: string; variantId?: string; quantity: number }>();
+  for (const item of items) {
+    const productId = String(item.product);
+    const variantId = item.variantId ? String(item.variantId) : undefined;
+    const key = productId + ":" + (variantId ?? "single");
+    const quantity = (quantities.get(key)?.quantity ?? 0) + item.quantity;
+    quantities.set(key, { productId, variantId, quantity });
+  }
+  return quantities;
+}
+
 async function createPaidOrder(attempt: Attempt, session: ClientSession) {
   const { couponItems: _couponItems, ...snapshot } = attempt.snapshot;
   const verifiedAt = new Date();
@@ -80,15 +95,7 @@ async function createPaidOrder(attempt: Attempt, session: ClientSession) {
   }
 
   const orderId = attempt._id;
-  const quantities = new Map<string, { productId: string; variantId?: string; quantity: number }>();
-  for (const item of snapshot.items) {
-    const productId = String(item.product);
-    const variantId = item.variantId ? String(item.variantId) : undefined;
-    const key = productId + ":" + (variantId ?? "single");
-    const quantity = (quantities.get(key)?.quantity ?? 0) + item.quantity;
-    quantities.set(key, { productId, variantId, quantity });
-  }
-  await adjustProductInventoriesWithCatalogChange([...quantities].map(([key, item]) => ({
+  const adjusted = await adjustProductInventoriesWithCatalogChange([...orderInventoryLines(snapshot.items)].map(([key, item]) => ({
     productId: item.productId, variantId: item.variantId, quantityDelta: -item.quantity,
     requireAvailable: item.quantity, source: "wallet", idempotencyKey: "hybrid:" + orderId + ":" + key,
   })), { session });
@@ -98,6 +105,7 @@ async function createPaidOrder(attempt: Attempt, session: ClientSession) {
   await Order.create([{
     ...snapshot, _id: orderId, user: attempt.user,
     paymentStatus: "paid", paymentGateway: gateway, paymentVerifiedAt: verifiedAt,
+    inventoryDebitedPhysicalProducts: [...new Set(adjusted?.filter(usesOnlineStock).map(product => String(product._id)))],
     paymentAuthority: attempt.authority, paymentRefId: attempt.paymentRefId,
     walletPaidAmount: attempt.walletAmount, gatewayPaidAmount: attempt.gatewayAmount,
     walletReservationId: attempt._id,
@@ -472,6 +480,24 @@ export async function refundCancelledOrder(orderId: string, performedBy: string,
       || attempt.walletAmount !== order.walletPaidAmount || attempt.gatewayAmount !== order.gatewayPaidAmount
       || attempt.walletAmount + attempt.gatewayAmount !== order.finalPrice
     )) throw new Error("HYBRID_REFUND_ATTEMPT_MISSING");
+
+    const inventory = [...orderInventoryLines(order.items)];
+    const recorded = order.inventoryDebitedPhysicalProducts;
+    const legacyGatewayDebit = !recorded && order.paymentGateway === "zarinpal" && order.paymentAuthority && inventory.length > 0
+      && await PosCatalogChange.countDocuments({
+        idempotencyKey: { $in: inventory.map(([key]) => `zarinpal:${order.paymentAuthority}:decrement:${key}`) },
+      }).session(session) === inventory.length;
+    if (recorded || attempt || legacyGatewayDebit) {
+      const physicalIds = new Set((recorded ?? await Product.find({
+        _id: { $in: inventory.map(([, item]) => item.productId) },
+        isDigital: { $ne: true }, isOnlineGame: { $ne: true },
+      }).distinct("_id").session(session)).map(String));
+      await adjustProductInventoriesWithCatalogChange(inventory.flatMap(([key, item]) =>
+        physicalIds.has(item.productId) ? [{
+          productId: item.productId, variantId: item.variantId, quantityDelta: item.quantity,
+          source: "system" as const, idempotencyKey: "order-restock:" + orderId + ":" + key,
+        }] : []), { session });
+    }
 
     const debits = !attempt ? await WalletTransaction.find({
       user: userId, "ref.kind": "Order", "ref.item": order._id, type: "payment", status: "completed",

@@ -20,14 +20,15 @@ function request(port, pathname) {
 }
 
 test('production category HTTP serves real routes, metadata, filters and deep links; failures are not soft 404s', { timeout: 180000 }, async t => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'kerman-category-http-'));
+  const isWindows = process.platform === 'win32';
+  const dir = await mkdtemp(path.join(isWindows ? root : os.tmpdir(), '.kerman-category-http-'));
   let server;
   t.after(async () => {
     if (server && server.exitCode === null) { const exit = once(server, 'exit'); server.kill('SIGTERM'); await exit; }
     await rm(dir, { recursive: true, force: true });
   });
   for (const part of ['app/category/[slug]', 'app/categories', 'app/products/components', 'app/components/loading', 'lib/catalog']) await mkdir(path.join(dir, part), { recursive: true });
-  await symlink(path.join(root, 'node_modules'), path.join(dir, 'node_modules'), 'dir');
+  if (!isWindows) await symlink(path.join(root, 'node_modules'), path.join(dir, 'node_modules'), 'dir');
   await writeFile(path.join(dir, 'package.json'), '{"private":true}');
   await writeFile(path.join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@/*': ['./*'] }, jsx: 'preserve' } }));
   await writeFile(path.join(dir, 'next.config.js'), 'module.exports = { experimental: { cpus: 1 }, typescript: { ignoreBuildErrors: true }, eslint: { ignoreDuringBuilds: true } };');
@@ -35,6 +36,7 @@ test('production category HTTP serves real routes, metadata, filters and deep li
   await writeFile(path.join(dir, 'app/page.tsx'), 'export default function Home() { return <p>Home</p>; }');
   for (const [from,to] of [
     ['app/(public)/category/[slug]/page.tsx','app/category/[slug]/page.tsx'],
+    ['app/components/ProductSearchInput.tsx','app/components/ProductSearchInput.tsx'],
     ['app/(public)/categories/page.tsx','app/categories/page.tsx'],
     ['lib/catalog/category-seo.ts','lib/catalog/category-seo.ts'], ['lib/site.ts','lib/site.ts'],
     ['app/(public)/products/components/Pagination.tsx','app/products/components/Pagination.tsx'],

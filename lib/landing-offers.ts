@@ -1,3 +1,4 @@
+import { getOnlineStock } from "./product-inventory";
 import { isVariantMappedForSale } from "./variantSelector";
 import type { VariantSelectorConfig } from "@/types";
 
@@ -5,6 +6,7 @@ type OfferPrice = {
   price: number;
   discountPrice?: number | null;
   stock?: number;
+  onlineStock?: number;
 };
 
 type OfferVariant = OfferPrice & {
@@ -19,6 +21,8 @@ export type LandingOfferProduct = OfferPrice & {
   mainImage: string;
   mainImageAlt?: string;
   productType?: string;
+  isDigital?: boolean;
+  isOnlineGame?: boolean;
   variants?: OfferVariant[];
   variantSelector?: VariantSelectorConfig;
 };
@@ -60,7 +64,7 @@ export function getLandingOffer(product: LandingOfferProduct): LandingOffer | nu
           )
           .sort(
             (a, b) =>
-              Number((b.stock ?? 0) > 0) - Number((a.stock ?? 0) > 0) ||
+              Number(getOnlineStock(product, b) > 0) - Number(getOnlineStock(product, a) > 0) ||
               (a.discountPrice ?? a.price) - (b.discountPrice ?? b.price),
           )[0]
       : undefined;
@@ -78,6 +82,6 @@ export function getLandingOffer(product: LandingOfferProduct): LandingOffer | nu
     variantTitle: variant?.title,
     price: item.price,
     discountPrice: item.discountPrice,
-    inStock: (item.stock ?? 0) > 0,
+    inStock: getOnlineStock(product, item) > 0,
   };
 }

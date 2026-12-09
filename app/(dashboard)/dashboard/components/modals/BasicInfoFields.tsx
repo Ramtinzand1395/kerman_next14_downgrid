@@ -1,5 +1,6 @@
 "use client";
 
+import InventoryFields from "./InventoryFields";
 import MoneyInput from "@/app/components/forms/MoneyInput";
 import { useEffect, useMemo, useState } from "react";
 import RichTextEditor from "../RichTextEditor";
@@ -25,7 +26,6 @@ const fieldLabels: Record<string, string> = {
   barcode: "بارکد محصول",
   price: "قیمت (تومان)",
   discountPrice: "قیمت تخفیف (تومان)",
-  stock: "موجودی انبار",
   brand: "برند",
   shortDesc: "توضیح کوتاه",
 };
@@ -118,6 +118,7 @@ const BasicInfoFields = ({
       price: 0,
       discountPrice: null,
       stock: 0,
+      onlineStock: 0,
       isActive: true,
     };
     updateField("variants", [...variants, newVariant]);
@@ -338,24 +339,14 @@ const BasicInfoFields = ({
             />
           </div>
 
-          {/* Stock */}
-          <div className="relative w-full sm:col-span-1">
-            <label
-              htmlFor="product-stock"
-              className="mb-2 block text-xs font-semibold text-slate-700"
-            >
-              {fieldLabels.stock} *
-            </label>
-            <input
-              id="product-stock"
-              type="number"
-              min="0"
-              max={form.condition === "used" ? 1 : undefined}
-              step="1"
-              value={form.stock ?? ""}
-              onChange={(e) => updateField("stock", Math.min(form.condition === "used" ? 1 : Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(Number(e.target.value)))) )}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-900 outline-none transition placeholder:text-slate-500 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/15"
-            />
+          <div className="sm:col-span-2">
+            <InventoryFields stock={form.stock} onlineStock={form.onlineStock} showOnline={!form.isDigital && !form.isOnlineGame}
+              maxStock={form.condition === "used" ? 1 : undefined}
+              available={form.status === "published"}
+              onChange={(stock, onlineStock) => {
+                updateField("stock", stock);
+                updateField("onlineStock", onlineStock);
+              }} />
           </div>
 
           {/* Discount Toggle & Field */}
@@ -570,26 +561,11 @@ const BasicInfoFields = ({
                       />
                     </div>
 
-                    {/* Stock */}
-                    <div>
-                      <label className="block text-[11px] text-slate-500 mb-1">
-                        موجودی
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        step="1"
-                        placeholder="تعداد"
-                        value={variant.stock ?? ""}
-                        onChange={(e) =>
-                          handleUpdateVariant(
-                            index,
-                            "stock",
-                            Math.max(0, Math.floor(Number(e.target.value))),
-                          )
-                        }
-                        className="w-full rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1.5 text-xs text-slate-900 outline-none focus:border-teal-600"
-                      />
+                    <div className="col-span-full">
+                      <InventoryFields stock={variant.stock} onlineStock={variant.onlineStock} showOnline={!form.isDigital && !form.isOnlineGame}
+                        available={form.status === "published" && variant.isActive !== false}
+                        onChange={(stock, onlineStock) => updateField("variants", variants.map((item, itemIndex) =>
+                          itemIndex === index ? { ...item, stock, onlineStock } : item))} />
                     </div>
                   </div>
 

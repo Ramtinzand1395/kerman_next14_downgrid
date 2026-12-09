@@ -1,3 +1,4 @@
+import { toPublicInventory } from "@/lib/product-inventory";
 export * from "../_config";
 
 import { NextResponse } from "next/server";
@@ -60,7 +61,7 @@ export async function GET(req: Request) {
         match: { verified: true },
       });
 
-    return NextResponse.json(products);
+    return NextResponse.json(products.map(toPublicInventory));
   } catch (err) {
     console.error("❌ Products API Error:", err);
     return NextResponse.json(

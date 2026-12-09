@@ -1,5 +1,7 @@
 "use client";
 
+import { getProductOnlineStock } from "@/lib/product-inventory";
+
 import { useState } from "react";
 import { Eye, ImageOff, Package, ShieldCheck } from "lucide-react";
 import ProductImage from "@/app/components/ProductImage";
@@ -20,7 +22,7 @@ export default function ProductDraftPreview({ form, categoryName, tagNames = [] 
   const price = form.productType === "single" ? form.price : variants.length ? Math.min(...variants.map((v) => v.price)) : 0;
   const effectivePrice = form.productType === "single" ? form.discountPrice ?? price : variants.length
     ? Math.min(...variants.map((v) => v.discountPrice ?? v.price)) : price;
-  const stock = form.productType === "single" ? form.stock : variants.reduce((sum, v) => sum + v.stock, 0);
+  const stock = getProductOnlineStock(form);
   const hasDiscount = effectivePrice < price;
   const media = [form.mainImage, ...form.galleryImages.map((image) => image.url)].filter(Boolean);
   const summary = plainText(form.shortDesc || form.description || "");
@@ -52,7 +54,7 @@ export default function ProductDraftPreview({ form, categoryName, tagNames = [] 
             <p className="min-h-12 text-base font-black leading-6 text-slate-900">{form.title || "عنوان محصول هنوز وارد نشده"}</p>
             <p className="text-sm font-black text-teal-700">{toman(effectivePrice)}</p>
             {hasDiscount && <p className="text-xs text-slate-500 line-through">{toman(price)}</p>}
-            <p className="text-xs text-slate-500">{stock > 0 ? "موجود در انبار" : "ناموجود"}</p>
+            <p className="text-xs text-slate-500">{stock > 0 ? "موجود برای فروش آنلاین" : "ناموجود"}</p>
           </div>
         </div>
       ) : (

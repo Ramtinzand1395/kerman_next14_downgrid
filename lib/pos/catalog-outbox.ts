@@ -4,6 +4,7 @@ import Product from "../../model/Product.ts";
 import "../../model/Category.ts";
 import PosCatalogChange from "../../model/PosCatalogChange.ts";
 import PosCatalogCounter from "../../model/PosCatalogCounter.ts";
+import { adjustInventory, type Stock } from "../product-inventory.ts";
 import { prepareProductBarcodes, type BarcodeProduct } from "./barcode-registry.ts";
 import { isCatalogProductVisible, mapCatalogProduct } from "./catalog.ts";
 import {
@@ -40,7 +41,7 @@ const PRODUCT_EVENT_PROJECTION = [
   "updatedAt",
 ].join(" ");
 
-type ProductDocument = mongoose.Document & Record<string, any>;
+type ProductDocument = mongoose.Document & Record<string, any> & Stock;
 
 export type CatalogMutationSource =
   | "admin"
@@ -244,6 +245,7 @@ export type InventoryAdjustmentInput = {
   quantityDelta: number;
   requireAvailable?: number;
   source: Extract<CatalogMutationSource, "zarinpal" | "wallet" | "system">;
+  channel?: "online" | "warehouse";
   idempotencyKey?: string;
 };
 
@@ -311,21 +313,11 @@ export async function adjustProductInventoriesWithCatalogChange(
 
       const updatedProducts: ProductDocument[] = [];
       for (const input of inputs) {
-        const availability = input.requireAvailable;
         const filter: Record<string, unknown> = { _id: input.productId };
         if (input.quantityDelta < 0) {
           filter.status = "published";
           filter.deletedAt = null;
         }
-        if (availability !== undefined) {
-          filter.stock = { $gte: availability };
-        }
-
-        const increment: Record<string, number> = {
-          stock: input.quantityDelta,
-          inventoryVersion: 1,
-        };
-
         if (input.quantityDelta > 0) {
           filter.$or = [
             { condition: { $ne: "used" } },
@@ -335,34 +327,26 @@ export async function adjustProductInventoriesWithCatalogChange(
 
         if (input.variantId) {
           filter.productType = "multi";
-          filter.variants = {
-            $elemMatch: {
-              _id: input.variantId,
-              ...(availability !== undefined
-                ? { stock: { $gte: availability } }
-                : {}),
-              isActive: { $ne: false },
-            },
-          };
-          increment["variants.$.stock"] = input.quantityDelta;
         } else {
           filter.productType = { $ne: "multi" };
         }
 
-        const product = (await Product.findOneAndUpdate(
-          filter,
-          { $inc: increment },
-          { returnDocument: "after", session, runValidators: true },
-        )) as ProductDocument | null;
+        const product = (await Product.findOne(filter).session(session)) as ProductDocument | null;
         if (!product) throw new InventoryAdjustmentUnavailableError();
+        const item = input.variantId ? product.variants?.id(input.variantId) : product;
+        if (!item || (input.quantityDelta < 0 && item.isActive === false) ||
+            !adjustInventory(product, item, input.quantityDelta, input.channel ?? "online", input.requireAvailable)) {
+          throw new InventoryAdjustmentUnavailableError();
+        }
+        product.inventoryVersion = nonNegativeInteger(product.inventoryVersion) + 1;
         if (product.condition === "used") {
           if (input.quantityDelta < 0 && (input.source === "wallet" || input.source === "zarinpal")) {
             product.usedUnitSoldAt = new Date();
           } else if (input.quantityDelta > 0) {
             product.usedUnitSoldAt = undefined;
           }
-          if (product.isModified("usedUnitSoldAt")) await product.save({ session });
         }
+        await product.save({ session, validateModifiedOnly: true });
 
         await appendCatalogChange(
           {

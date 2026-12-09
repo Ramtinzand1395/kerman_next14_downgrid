@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "react-toastify";
 import Skeleton from "react-loading-skeleton";
 import ProductImage from "@/app/components/ProductImage";
+import ProductSearchInput from "@/app/components/ProductSearchInput";
+import Link from "next/link";
 
 import {
   AlertTriangle,
@@ -21,6 +23,8 @@ import type { Category, Product } from "@/types";
 import { formatPrice } from "@/helpers/Price";
 import StatsCard from "../components/StatsCard";
 import AddProductDrawer from "../components/drawers/AddProductDrawer";
+import InventoryQuickEdit from "../components/modals/InventoryQuickEdit";
+import { getProductOnlineStock, getProductWarehouseStock } from "@/lib/product-inventory";
 
 type AdminProduct = Product & {
   purchasePrice: number | null;
@@ -33,7 +37,7 @@ type DrawerState = {
   product: AdminProduct | null;
 };
 
-type StockFilter = "all" | "in" | "low" | "out";
+type StockFilter = "all" | "in" | "low" | "out" | "online-out" | "warehouse-only";
 type StatusFilter = "all" | "draft" | "published";
 
 type ProductList = {
@@ -68,6 +72,7 @@ export default function ProductsPage() {
   const [refreshVersion, setRefreshVersion] = useState(0);
   const statsVersion = useRef(-1);
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
+  const [inventoryProduct, setInventoryProduct] = useState<AdminProduct | null>(null);
 
   const [stats, setStats] = useState({
     total: 0,
@@ -321,24 +326,25 @@ export default function ProductsPage() {
 
         <section className="rounded-2xl border border-slate-200 bg-white shadow-sm">
           <div className="border-b border-slate-100 p-4 sm:p-6">
-            <label className="block">
-              <span className="mb-1.5 block text-sm font-medium text-slate-700">جستجوی محصول</span>
-              <span className="relative block">
-                <Search className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="search"
+            <div>
+              <label htmlFor="admin-product-search" className="mb-1.5 block text-sm font-medium text-slate-700">جستجوی محصول</label>
+              <div className="relative">
+                <Search aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 z-10 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <ProductSearchInput
+                  id="admin-product-search"
                   dir="auto"
                   maxLength={120}
                   value={query}
-                  onChange={(e) => {
-                    setQuery(e.target.value);
+                  suggestions={result?.products.map(product => product.title) ?? []}
+                  onValueChange={value => {
+                    setQuery(value);
                     setPage(1);
                   }}
                   placeholder="نام محصول، SKU، بارکد یا دسته‌بندی"
                   className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-3 pr-10 text-right text-sm text-slate-700 outline-none ring-indigo-200 transition focus:border-indigo-400 focus:ring"
                 />
-              </span>
-            </label>
+              </div>
+            </div>
 
             <div className="mt-3 grid gap-3 sm:grid-cols-3">
               <div className="min-w-0">
@@ -380,7 +386,9 @@ export default function ProductsPage() {
                   <option value="all">همه موجودی‌ها</option>
                   <option value="in">موجود (حداقل ۱ عدد)</option>
                   <option value="low">موجودی کم (۱ تا ۹ عدد)</option>
-                  <option value="out">ناموجود</option>
+                  <option value="out">ناموجود در انبار</option>
+                  <option value="online-out">ناموجود آنلاین</option>
+                  <option value="warehouse-only">موجود در انبار، ناموجود آنلاین</option>
                 </select>
               </div>
 
@@ -445,7 +453,8 @@ export default function ProductsPage() {
                   <th className="px-4 py-3 font-semibold">قیمت</th>
                   <th className="px-4 py-3 font-semibold">قیمت خرید</th>
                   <th className="px-4 py-3 font-semibold">سود بالقوه موجودی</th>
-                  <th className="px-4 py-3 font-semibold">موجودی</th>
+                  <th className="px-4 py-3 font-semibold">موجودی انبار</th>
+                  <th className="px-4 py-3 font-semibold">موجودی فروش آنلاین</th>
                   <th className="px-4 py-3 font-semibold">آخرین بروزرسانی</th>
                   <th className="px-4 py-3 font-semibold">عملیات</th>
                 </tr>
@@ -455,7 +464,7 @@ export default function ProductsPage() {
                 {loading
                   ? Array.from({ length: 6 }).map((_, idx) => (
                       <tr key={idx}>
-                        <td className="px-4 py-3" colSpan={11}>
+                        <td className="px-4 py-3" colSpan={12}>
                           <Skeleton height={28} />
                         </td>
                       </tr>
@@ -473,9 +482,16 @@ export default function ProductsPage() {
                               className="h-12 w-12 rounded-xl border border-slate-200 object-cover"
                             />
                             <div>
-                              <p className="font-semibold text-slate-900">
-                                {product.title}
-                              </p>
+                              {product.slug && product.status === "published" ? (
+                                <Link
+                                  href={`/product/${encodeURIComponent(product.slug)}`}
+                                  className="font-semibold text-blue-800 underline hover:text-blue-600"
+                                >
+                                  {product.title}
+                                </Link>
+                              ) : (
+                                <p className="font-semibold text-slate-900">{product.title}</p>
+                              )}
                               <div className="flex items-center gap-1.5 mt-0.5">
                                 <span className="text-xs text-slate-500">
                                   {product.brand || "بدون برند"}
@@ -504,7 +520,7 @@ export default function ProductsPage() {
                         </td>
 
                         <td className="px-4 py-3">
-                          {stockBadge(product.stock)}
+                          {stockBadge(getProductOnlineStock(product))}
                         </td>
 
                         <td className="px-4 py-3 font-semibold text-slate-900">
@@ -529,7 +545,14 @@ export default function ProductsPage() {
                             : `${formatPrice(product.inventoryProfit)} تومان`}
                         </td>
                         <td className="px-4 py-3 text-slate-600">
-                          {product.stock ?? 0} عدد
+                          {getProductWarehouseStock(product)} عدد
+                        </td>
+                        <td className="px-4 py-3 text-slate-600">
+                          <span>{getProductOnlineStock(product)} عدد</span>
+                          <button type="button" onClick={() => setInventoryProduct(product)}
+                            className="mt-1 block rounded text-xs font-semibold text-teal-800 underline hover:text-teal-600">
+                            ویرایش سریع موجودی
+                          </button>
                         </td>
 
                         <td className="px-4 py-3 text-slate-500">
@@ -619,6 +642,13 @@ export default function ProductsPage() {
 
       {drawer.type === "add" && (
         <AddProductDrawer onClose={closeDrawer} onSave={refreshAfterSave} />
+      )}
+      {inventoryProduct && (
+        <InventoryQuickEdit product={inventoryProduct} onClose={() => setInventoryProduct(null)}
+          onSave={() => {
+            setInventoryProduct(null);
+            refreshAfterSave();
+          }} />
       )}
 
       {drawer.type === "edit" && drawer.product && (

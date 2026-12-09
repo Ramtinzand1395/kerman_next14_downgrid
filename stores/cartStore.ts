@@ -5,6 +5,15 @@ import { safeJSONStorage } from "./safeStorage";
 import { subtractPurchasedItems } from "@/lib/cartReconciliation";
 import { trackCommerce } from "@/lib/analytics/browser";
 import { cartAnalyticsLine } from "@/lib/analytics/ecommerce";
+
+export const cartItemAddedEvent = "kerman-atari:cart-item-added";
+
+type CartAvailability = {
+  productId: string;
+  stock: number;
+  variants: { variantId: string; stock: number }[] | null;
+};
+
 interface CartStoreActionsType {
   addToCart: (
     product: Partial<CartItem> & {
@@ -23,6 +32,7 @@ interface CartStoreActionsType {
   ) => "added" | "out_of_stock" | "max_reached";
   removeFromCart: (product: Partial<CartItem>) => void;
   clearCart: () => void;
+  refreshAvailability: (products: CartAvailability[], requestedIds: string[]) => void;
   removePurchasedItems: (
     items: Array<{ productId: string; variantId?: string | null; quantity: number }>,
   ) => void;
@@ -54,16 +64,12 @@ const useCartStore = create<CartStoreActionsType & CartStoreStateType>()(
             const currentItem = updatedCart[existingIndex];
             const nextQty = currentItem.quantity + (product.quantity || 1);
             const maxQty =
-              typeof currentItem.stock === "number"
-                ? currentItem.stock
-                : typeof product.stock === "number"
-                  ? product.stock
-                  : nextQty;
+              product.stock ?? currentItem.stock ?? nextQty;
             if (currentItem.quantity >= maxQty) {
               status = "max_reached";
               return state;
             }
-            updatedCart[existingIndex] = { ...currentItem, quantity: Math.min(nextQty, maxQty) };
+            updatedCart[existingIndex] = { ...currentItem, stock: maxQty, quantity: Math.min(nextQty, maxQty) };
             return { cart: updatedCart };
           }
 
@@ -80,6 +86,7 @@ const useCartStore = create<CartStoreActionsType & CartStoreStateType>()(
 
         const updatedItem = get().cart.find((item) => item.id === product.id);
         if (updatedItem && updatedItem.quantity > previousQuantity) {
+          if (typeof window !== "undefined") window.dispatchEvent(new Event(cartItemAddedEvent));
           trackCommerce("add_to_cart", [cartAnalyticsLine(updatedItem, updatedItem.quantity - previousQuantity)]);
         }
         return status;
@@ -119,6 +126,20 @@ const useCartStore = create<CartStoreActionsType & CartStoreStateType>()(
           cart: state.cart.filter((p) => !(p.id === product.id)),
         })),
       clearCart: () => set({ cart: [] }),
+      refreshAvailability: (products, requestedIds) => {
+        const byId = new Map(products.map(product => [product.productId, product]));
+        const requested = new Set(requestedIds);
+        set(state => ({
+          cart: state.cart.map(item => {
+            if (!requested.has(item.productId)) return item;
+            const product = byId.get(item.productId);
+            const stock = item.variantId
+              ? product?.variants?.find(variant => variant.variantId === item.variantId)?.stock
+              : product?.variants === null ? product.stock : 0;
+            return { ...item, stock: stock ?? 0 };
+          }),
+        }));
+      },
       removePurchasedItems: (purchasedItems) =>
         set((state) => ({
           cart: subtractPurchasedItems(state.cart, purchasedItems),

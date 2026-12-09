@@ -1,6 +1,6 @@
-// app/api/products/[slug]/route.ts
 import { NextRequest, NextResponse } from "next/server";
-import dbConnect from "@/lib/mongodb"; // تابع اتصال به MongoDB
+import dbConnect from "@/lib/mongodb";
+import { toPublicInventory } from "@/lib/product-inventory";
 import Product from "@/model/Product";
 import "@/model/Category";
 import "@/model/Tag";
@@ -32,12 +32,14 @@ export async function GET(
         match: { verified: true },
         model: "Comment",
         populate: { path: "user", model: "User" },
-      });
+      })
+      .select("-purchasePrices -purchasePricesUpdatedAt")
+      .lean();
     if (!product) {
       return NextResponse.json({ error: "محصول پیدا نشد" }, { status: 404 });
     }
 
-    return NextResponse.json(product);
+    return NextResponse.json(toPublicInventory(product));
   } catch (err) {
     console.error(err);
     return NextResponse.json({ error: "خطای داخلی" }, { status: 500 });

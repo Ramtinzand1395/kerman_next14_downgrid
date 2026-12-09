@@ -1,10 +1,10 @@
 "use client";
 
-import { memo, useId, useMemo } from "react";
-import useCartStore from "@/stores/cartStore";
+import { memo, useEffect, useId, useMemo, useRef } from "react";
+import useCartStore, { cartItemAddedEvent } from "@/stores/cartStore";
 import { CartItem } from "@/types";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { ChevronDown, ShoppingBag } from "lucide-react";
+import { ChevronDown, ShoppingBag, X } from "lucide-react";
 import Link from "@/app/components/navigation/NavigationFeedback";
 import ProductImage from "@/app/components/ProductImage";
 
@@ -68,11 +68,8 @@ const CartPreviewItem = memo(function CartPreviewItem({
   );
 });
 
-export default function CartDropdown({ open, boundaryEvents, onToggle, onClose }: HeaderDropdownProps) {
-  const panelId = useId();
-  const shouldReduceMotion = useReducedMotion();
-  const cart = useCartStore((state) => state.cart);
-
+function CartPreview({ onClose }: { onClose: () => void }) {
+  const cart = useCartStore(state => state.cart);
   const { itemsCount, totalPrice, originalTotalPrice } = useMemo(
     () =>
       cart.reduce(
@@ -91,6 +88,116 @@ export default function CartDropdown({ open, boundaryEvents, onToggle, onClose }
 
   const hasItems = cart.length > 0;
   const hasDiscountedTotal = totalPrice < originalTotalPrice;
+
+  return (
+    <>
+      {hasItems ? (
+        <>
+          <div className="mb-3 flex items-center justify-between border-b border-slate-100 pb-2">
+            <p className="text-sm font-semibold text-slate-800">سبد خرید شما</p>
+            <p className="text-xs text-slate-500">{itemsCount.toLocaleString()} کالا</p>
+          </div>
+
+          <ul className="scrollbar-thin scrollbar-thumb-slate-300 scrollbar-track-slate-100 max-h-72 space-y-3 overflow-y-auto pl-1">
+            {cart.map((item) => (
+              <CartPreviewItem key={item.id ?? item.sku} item={item} />
+            ))}
+          </ul>
+
+          <div className="mt-4 space-y-3 border-t border-slate-100 pt-3">
+            <div className="flex items-center justify-between text-sm">
+              <span className="text-slate-500">مجموع</span>
+              <div className="flex flex-col items-end">
+                <span className="font-bold text-slate-800">
+                  {totalPrice.toLocaleString()} تومان
+                </span>
+                {hasDiscountedTotal && (
+                  <span className="text-xs text-slate-400 line-through">
+                    {originalTotalPrice.toLocaleString()} تومان
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <Link
+              href="/cart?step=1"
+              onClick={onClose}
+              className="block w-full rounded-xl bg-blue-900 py-2.5 text-center text-sm text-white transition-colors hover:bg-blue-700"
+            >
+              ادامه خرید و پرداخت
+            </Link>
+          </div>
+        </>
+      ) : (
+        <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center">
+          <p className="text-sm text-slate-600">سبد خرید شما هنوز خالی است</p>
+          <Link
+            href="/products"
+            onClick={onClose}
+            className="mt-3 inline-block text-sm font-semibold text-blue-600 hover:text-blue-700"
+          >
+            شروع خرید
+          </Link>
+        </div>
+      )}
+    </>
+  );
+}
+
+export function MobileCartPreview() {
+  const dialog = useRef<HTMLDialogElement>(null);
+
+  function close() {
+    dialog.current?.close();
+  }
+
+  useEffect(() => {
+    const desktop = window.matchMedia("(min-width: 1280px)");
+    function showCart() {
+      const element = dialog.current;
+      if (!desktop.matches && element && !element.open) element.showModal();
+    }
+
+    function closeOnDesktop() {
+      if (desktop.matches) close();
+    }
+
+    window.addEventListener(cartItemAddedEvent, showCart);
+    desktop.addEventListener("change", closeOnDesktop);
+    return () => {
+      window.removeEventListener(cartItemAddedEvent, showCart);
+      desktop.removeEventListener("change", closeOnDesktop);
+    };
+  }, []);
+
+  return (
+    <dialog
+      ref={dialog}
+      dir="rtl"
+      aria-label="پیش‌نمایش سبد خرید"
+      className="fixed inset-x-0 bottom-0 top-auto m-0 max-h-[85dvh] w-full max-w-none overflow-y-auto overscroll-contain rounded-t-2xl border border-slate-200 bg-white text-slate-900 shadow-2xl backdrop:bg-slate-900/40 xl:hidden"
+      onClick={event => {
+        if (event.target === event.currentTarget) close();
+      }}
+    >
+      <div className="p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <p className="text-sm font-bold text-emerald-800">محصول به سبد خرید اضافه شد</p>
+          <button type="button" aria-label="بستن پیش‌نمایش سبد خرید" onClick={close} className={`grid h-11 w-11 shrink-0 place-items-center rounded-lg border border-slate-200 ${headerControlFocus}`}>
+            <X aria-hidden="true" className="h-5 w-5" />
+          </button>
+        </div>
+        <CartPreview onClose={close} />
+      </div>
+    </dialog>
+  );
+}
+
+export default function CartDropdown({ open, boundaryEvents, onToggle, onClose }: HeaderDropdownProps) {
+  const panelId = useId();
+  const shouldReduceMotion = useReducedMotion();
+  const itemsCount = useCartStore(state => state.cart.reduce((total, item) => total + item.quantity, 0));
+  const hasItems = itemsCount > 0;
 
   return (
     <div className="relative xl:flex" {...boundaryEvents}>
@@ -138,55 +245,7 @@ export default function CartDropdown({ open, boundaryEvents, onToggle, onClose }
             transition={{ duration: shouldReduceMotion ? 0 : 0.18 }}
             className="absolute left-0 top-10 z-50 hidden w-[22rem] rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl md:block xl:top-full"
           >
-            {hasItems ? (
-              <>
-                <div className="mb-3 flex items-center justify-between border-b border-slate-100 pb-2">
-                  <p className="text-sm font-semibold text-slate-800">سبد خرید شما</p>
-                  <p className="text-xs text-slate-500">{itemsCount.toLocaleString()} کالا</p>
-                </div>
-
-                <ul className="scrollbar-thin scrollbar-thumb-slate-300 scrollbar-track-slate-100 max-h-72 space-y-3 overflow-y-auto pl-1">
-                  {cart.map((item) => (
-                    <CartPreviewItem key={item.id ?? item.sku} item={item} />
-                  ))}
-                </ul>
-
-                <div className="mt-4 space-y-3 border-t border-slate-100 pt-3">
-                  <div className="flex items-center justify-between text-sm">
-                    <span className="text-slate-500">مجموع</span>
-                    <div className="flex flex-col items-end">
-                      <span className="font-bold text-slate-800">
-                        {totalPrice.toLocaleString()} تومان
-                      </span>
-                      {hasDiscountedTotal && (
-                        <span className="text-xs text-slate-400 line-through">
-                          {originalTotalPrice.toLocaleString()} تومان
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  <Link
-                    href="/cart?step=1"
-                    onClick={onClose}
-                    className="block w-full rounded-xl bg-blue-900 py-2.5 text-center text-sm text-white transition-colors hover:bg-blue-700"
-                  >
-                    ادامه خرید و پرداخت
-                  </Link>
-                </div>
-              </>
-            ) : (
-              <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center">
-                <p className="text-sm text-slate-600">سبد خرید شما هنوز خالی است</p>
-                <Link
-                  href="/products"
-                  onClick={onClose}
-                  className="mt-3 inline-block text-sm font-semibold text-blue-600 hover:text-blue-700"
-                >
-                  شروع خرید
-                </Link>
-              </div>
-            )}
+            <CartPreview onClose={onClose} />
           </motion.div>
         )}
       </AnimatePresence>

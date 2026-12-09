@@ -3,6 +3,7 @@ import dbConnect from "../mongodb.ts";
 import Product from "../../model/Product.ts";
 import { posPurchasePriceSnapshot } from "../product-profit.ts";
 import PosInventoryMovement from "../../model/PosInventoryMovement.ts";
+import { adjustInventory } from "../product-inventory.ts";
 import PosSale from "../../model/PosSale.ts";
 import { appendCatalogChange, runCatalogTransaction } from "./catalog-outbox.ts";
 import {
@@ -31,6 +32,9 @@ const PRODUCT_FIELDS = [
   "price",
   "discountPrice",
   "stock",
+  "onlineStock",
+  "isDigital",
+  "isOnlineGame",
   "variants",
   "catalogRevision",
   "inventoryVersion",
@@ -279,7 +283,9 @@ async function createSaleInTransaction(input: {
       catalogRevision,
       priceSnapshot,
     });
-    target.stock = itemStock - item.quantity;
+    if (!adjustInventory(product, target, -item.quantity, "warehouse")) {
+      throw catalogConflict(item, "invalid_catalog_data");
+    }
   }
 
   for (const product of products) {

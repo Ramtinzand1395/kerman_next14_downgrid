@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import test from 'node:test';
 import ts from 'typescript';
 import * as merchantSchema from './lib/merchantSchema.ts';
+import { toPublicInventory } from './lib/product-inventory.ts';
 
 const require = createRequire(import.meta.url);
 const siteUrl = 'https://kermanatari.ir';
@@ -102,5 +103,17 @@ test('actual product offers and website link to the server-rendered store and re
     assert.equal(data.offers.price ?? data.offers.lowPrice, 2000000);
     // Unknown carrier rate/time must not turn into free or nationwide fixed shipping.
     assert.ok(!('shippingDetails' in data.offers));
+  }
+});
+
+test('merchant availability is out of stock when the warehouse still has units', async () => {
+  for (const inventory of [
+    { stock: 5, onlineStock: 0 },
+    { productType: 'multi', stock: 5, variants: [{ _id: 'closed', price: 200000, stock: 5, onlineStock: 0 }] },
+  ]) {
+    const value = toPublicInventory({ ...product, ...inventory });
+    const Page = await loadPage('./app/(public)/product/[slug]/page.tsx', value);
+    const data = jsonLd(await Page({ params: { slug: product.slug } }));
+    assert.equal(data.offers.availability, 'https://schema.org/OutOfStock');
   }
 });

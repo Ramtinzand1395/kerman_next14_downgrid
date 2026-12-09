@@ -4,6 +4,7 @@ import ProductImage from "@/app/components/ProductImage";
 import { calculateDiscountPercent, formatPrice } from "@/helpers/Price";
 import type { LandingOffer } from "@/lib/landing-offers";
 import { OffersSlider } from "./LandingOffersControls";
+import ShippingCountdown from "../ShippingCountdown";
 
 export default function LandingSpecialOffers({ offers }: { offers: LandingOffer[] }) {
   if (offers.length === 0) return null;
@@ -14,10 +15,6 @@ export default function LandingSpecialOffers({ offers }: { offers: LandingOffer[
       ? 100
       : Math.min(99, calculateDiscountPercent(offer.price, offer.discountPrice)),
   }));
-  const maxDiscount = cards.reduce((max, { percent }) => Math.max(max, percent), 0);
-  const offerBadge = maxDiscount > 0
-    ? `تا ${formatPrice(maxDiscount)}٪ تخفیف`
-    : `${formatPrice(offers.length)} محصول تخفیف‌خورده`;
 
   return (
     <section
@@ -29,9 +26,7 @@ export default function LandingSpecialOffers({ offers }: { offers: LandingOffer[
           <Percent className="size-5 text-[#9ec3ff]" aria-hidden="true" />
           پیشنهاد ویژه
         </h2>
-        <span className="rounded-full bg-[#1469f5] px-3 py-1.5 text-xs font-black text-white sm:text-sm">
-          {offerBadge}
-        </span>
+        <ShippingCountdown />
       </div>
 
       <OffersSlider>

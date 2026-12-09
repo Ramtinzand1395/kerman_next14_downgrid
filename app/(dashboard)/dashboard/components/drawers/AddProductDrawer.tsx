@@ -49,6 +49,7 @@ const initialForm: ProductForm = {
   price: 0,
   discountPrice: null,
   stock: 0,
+  onlineStock: 0,
   brand: "",
   description: "",
   shortDesc: "",
@@ -127,6 +128,7 @@ export default function AddProductDrawer({ onClose, onSave, product }: Props) {
     purchasePrice: product?.purchasePrice ?? null,
     discountPrice: product?.discountPrice ?? initialForm.discountPrice,
     stock: product?.stock || initialForm.stock,
+    onlineStock: product?.onlineStock ?? product?.stock ?? initialForm.onlineStock,
     brand: product?.brand || initialForm.brand,
     description: product?.description || initialForm.description,
     shortDesc: product?.shortDesc || initialForm.shortDesc,
@@ -228,6 +230,7 @@ export default function AddProductDrawer({ onClose, onSave, product }: Props) {
         next.isOnlineGame = false;
         next.stock = Math.min(1, Math.max(0, Number(next.stock) || 0));
         if (!product && next.stock === 0) next.stock = 1;
+        next.onlineStock = Math.min(next.onlineStock ?? next.stock, next.stock);
       }
       const nextGeneration = categories.find((category) => category._id === next.category)?.slug;
       if (key === "category" && prev.category !== next.category && prev.condition === "used") {
@@ -260,6 +263,7 @@ export default function AddProductDrawer({ onClose, onSave, product }: Props) {
       isDigital: false,
       isOnlineGame: false,
       stock: prev.condition === "used" && prev.category === category._id ? prev.stock : 1,
+      onlineStock: prev.condition === "used" && prev.category === category._id ? prev.onlineStock : 0,
       variants: [],
       defaultVariantId: null,
       variantSelector: { enabled: false, version: 1, groups: [], mappings: [] },
@@ -288,8 +292,12 @@ export default function AddProductDrawer({ onClose, onSave, product }: Props) {
       if (typeof form.price !== "number" || !Number.isFinite(form.price) || form.price < 0) {
         return validationWarning("basic", "قیمت فروش محصول معتبر نیست.");
       }
-      if (typeof form.stock !== "number" || !Number.isInteger(form.stock) || form.stock < 0) {
+      if (!Number.isSafeInteger(form.stock) || form.stock < 0) {
         return validationWarning("basic", "موجودی محصول باید عدد صحیح نامنفی باشد.");
+      }
+      if (!form.isDigital && !form.isOnlineGame &&
+          (!Number.isSafeInteger(form.onlineStock) || form.onlineStock! < 0 || form.onlineStock! > form.stock)) {
+        return validationWarning("basic", "موجودی فروش آنلاین باید عدد صحیح نامنفی و حداکثر برابر موجودی انبار باشد.");
       }
       if (form.discountPrice != null && form.discountPrice > form.price) {
         return validationWarning("basic", "قیمت تخفیف نمی‌تواند از قیمت فروش بیشتر باشد.");
@@ -303,8 +311,12 @@ export default function AddProductDrawer({ onClose, onSave, product }: Props) {
           return validationWarning("basic", "قیمت خرید مدل " + (index + 1).toLocaleString("fa-IR") + " را وارد کنید.");
         }
         if (!variant.title?.trim()) return validationWarning("basic", "نام مدل " + (index + 1).toLocaleString("fa-IR") + " را وارد کنید.");
-        if (!Number.isFinite(variant.price) || variant.price < 0 || !Number.isInteger(variant.stock) || variant.stock < 0) {
+        if (!Number.isFinite(variant.price) || variant.price < 0 || !Number.isSafeInteger(variant.stock) || variant.stock < 0) {
           return validationWarning("basic", "قیمت و موجودی مدل «" + variant.title + "» نامعتبر است.");
+        }
+        const online = variant.onlineStock ?? variant.stock;
+        if (!form.isDigital && !form.isOnlineGame && (!Number.isSafeInteger(online) || online < 0 || online > variant.stock)) {
+          return validationWarning("basic", "موجودی فروش آنلاین مدل «" + variant.title + "» نامعتبر است.");
         }
         if (variant.discountPrice != null && variant.discountPrice > variant.price) {
           return validationWarning("basic", "قیمت تخفیف مدل «" + variant.title + "» از قیمت اصلی بیشتر است.");
@@ -345,11 +357,13 @@ export default function AddProductDrawer({ onClose, onSave, product }: Props) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...form,
+          ...(form.isDigital || form.isOnlineGame ? { onlineStock: undefined } : {}),
           status: requestedStatus,
           ...(product ? { expectedInventoryVersion: product.inventoryVersion ?? 0 } : {}),
           variants: form.productType === "multi"
             ? form.variants.map(({ _id, ...variant }) => ({
               ...variant,
+              ...(form.isDigital || form.isOnlineGame ? { onlineStock: undefined } : {}),
               ...(existingVariantIds.has(_id) ? { _id } : { clientVariantId: _id }),
               title: variant.title.trim(),
               sku: variant.sku?.trim() || undefined,

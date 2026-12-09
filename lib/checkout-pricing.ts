@@ -1,3 +1,4 @@
+import { getOnlineStock, getProductOnlineStock } from "@/lib/product-inventory";
 import Address from "@/model/Address";
 import Product from "@/model/Product";
 import User from "@/model/User";
@@ -73,7 +74,7 @@ export async function priceCheckout(userId: string, payload: CheckoutPayload, se
     status: "published",
     deletedAt: null,
   })
-    .select("isDigital isOnlineGame title sku mainImage price discountPrice stock productType variants variantSelector category")
+    .select("isDigital isOnlineGame title sku mainImage price discountPrice stock onlineStock productType variants variantSelector category")
     .session(session ?? null).lean();
 
   const digitalOnly = products.length > 0 && products.every((product) => product.isDigital === true);
@@ -138,13 +139,13 @@ export async function priceCheckout(userId: string, payload: CheckoutPayload, se
       const totalVariantQty =
         requestedQtyByVariant.get(`${item.productId}:${item.variantId}`) ||
         item.quantity;
-      if (Number(selectedVariant.stock || 0) < totalVariantQty) {
+      if (getOnlineStock(product, selectedVariant) < totalVariantQty) {
         throw new Error("INSUFFICIENT_STOCK");
       }
 
       const totalProductQty =
         requestedQtyByProduct.get(item.productId) || item.quantity;
-      if (Number(product.stock || 0) < totalProductQty) {
+      if (getProductOnlineStock(product) < totalProductQty) {
         throw new Error("INSUFFICIENT_STOCK");
       }
 
@@ -178,7 +179,7 @@ export async function priceCheckout(userId: string, payload: CheckoutPayload, se
 
     const totalProductQty =
       requestedQtyByProduct.get(item.productId) || item.quantity;
-    if (Number(product.stock ?? 0) < totalProductQty) {
+    if (getProductOnlineStock(product) < totalProductQty) {
       throw new Error("INSUFFICIENT_STOCK");
     }
 

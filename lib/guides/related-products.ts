@@ -1,3 +1,4 @@
+import { getOnlineStock } from "@/lib/product-inventory";
 import dbConnect from "@/lib/mongodb";
 import Category from "@/model/Category";
 import Product from "@/model/Product";
@@ -51,7 +52,7 @@ function descendantIds(categories: CategoryRecord[], rootSlug: string) {
 function toGuideProduct(document: any): GuideProduct {
   const variants = Array.isArray(document.variants) ? document.variants : [];
   const availableVariants = variants.filter(
-    (variant: any) => Number(variant.stock || 0) > 0,
+    (variant: any) => variant.isActive !== false && getOnlineStock(document, variant) > 0,
   );
   const availablePrices: Array<{ price: number; finalPrice: number }> =
     availableVariants.map((variant: any) => ({
@@ -93,7 +94,7 @@ function toGuideProduct(document: any): GuideProduct {
     originalPrice,
     inStock: isMulti
       ? availableVariants.length > 0
-      : Number(document.stock || 0) > 0,
+      : getOnlineStock(document) > 0,
   };
 }
 
@@ -145,7 +146,7 @@ async function getGuideProducts({
 
     const products = await Product.find(filter)
       .select(
-        "title slug mainImage mainImageAlt price discountPrice stock productType variants createdAt",
+        "title slug mainImage mainImageAlt price discountPrice stock onlineStock isDigital isOnlineGame productType variants createdAt",
       )
       .sort({ stock: -1, createdAt: -1 })
       .limit(4)

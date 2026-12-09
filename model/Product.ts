@@ -1,4 +1,5 @@
 import mongoose, { Schema, model } from "mongoose";
+import { getProductOnlineStock, usesOnlineStock } from "../lib/product-inventory.ts";
 
 const nonNegativeSafeIntegerField = (required = false) => ({
   type: Number,
@@ -102,6 +103,7 @@ const VariantSchema = new Schema({
   price: nonNegativeSafeIntegerField(true),
   discountPrice: nullableMoneyField(),
   stock: nonNegativeSafeIntegerField(),
+  onlineStock: { ...nonNegativeSafeIntegerField(), default: undefined },
   isActive: { type: Boolean, default: true },
 });
 
@@ -188,6 +190,7 @@ const productSchema = new Schema(
     discountPrice: nullableMoneyField(),
 
     stock: nonNegativeSafeIntegerField(),
+    onlineStock: { ...nonNegativeSafeIntegerField(), default: undefined },
 
     catalogRevision: nonNegativeSafeIntegerField(),
     inventoryVersion: nonNegativeSafeIntegerField(),
@@ -290,6 +293,9 @@ productSchema.pre("validate", function validateMoneyAndDerivedStock() {
   }
 
   for (const [index, variant] of (product.variants ?? []).entries()) {
+    if (usesOnlineStock(product) && variant.onlineStock != null && variant.onlineStock > variant.stock) {
+      product.invalidate(`variants.${index}.onlineStock`, "موجودی آنلاین نمی‌تواند بیشتر از موجودی انبار باشد.");
+    }
     if (
       variant.discountPrice !== null &&
       variant.discountPrice !== undefined &&
@@ -318,6 +324,9 @@ productSchema.pre("validate", function validateMoneyAndDerivedStock() {
       }
     }
     product.stock = totalStock;
+    if (usesOnlineStock(product) && activeVariants.some((variant: any) => variant.onlineStock != null)) {
+      product.onlineStock = getProductOnlineStock(product);
+    }
 
     if (activeVariants.length > 0) {
       const minBasePrice = Math.min(...activeVariants.map((v: any) => v.price));
@@ -329,6 +338,8 @@ productSchema.pre("validate", function validateMoneyAndDerivedStock() {
       product.discountPrice =
         minEffectivePrice < minBasePrice ? minEffectivePrice : null;
     }
+  } else if (usesOnlineStock(product) && product.onlineStock != null && product.onlineStock > product.stock) {
+    product.invalidate("onlineStock", "موجودی آنلاین نمی‌تواند بیشتر از موجودی انبار باشد.");
   }
 });
 

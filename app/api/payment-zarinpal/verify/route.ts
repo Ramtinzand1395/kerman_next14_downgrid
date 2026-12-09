@@ -18,6 +18,7 @@ import { notifyInventoryFailure, notifyLowInventory, notifyOrderPaid, notifyPaym
 import { smsProductOrderPaid } from "@/lib/sms/order-patterns";
 import mongoose from "mongoose";
 import { adjustProductInventoriesWithCatalogChange } from "@/lib/pos/catalog-outbox";
+import { usesOnlineStock } from "@/lib/product-inventory";
 import {
   buildOrderIdentifiers,
   ensurePaidOrderIdentifiers,
@@ -263,7 +264,7 @@ export async function GET(req: NextRequest) {
         idempotencyKey: `zarinpal:${authority}:decrement:${item.product}:${item.variantId ?? "single"}`,
       })),
       {
-        afterAdjustments: async (transactionSession) => {
+        afterAdjustments: async (transactionSession, products) => {
           const existing = await Order.findOne({ paymentAuthority: authority, paymentStatus: "paid" })
             .session(transactionSession);
           if (existing) {
@@ -294,6 +295,7 @@ export async function GET(req: NextRequest) {
                 couponCode: temp.couponCode ?? null,
                 couponDiscount: temp.couponDiscount ?? 0,
                 paymentStatus: "paid",
+                inventoryDebitedPhysicalProducts: [...new Set(products.filter(usesOnlineStock).map(product => String(product._id)))],
                 paymentGateway: "zarinpal",
                 paymentAuthority: authority,
                 paymentRefId: result?.data?.ref_id ?? null,

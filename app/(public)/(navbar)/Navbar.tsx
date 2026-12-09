@@ -4,6 +4,7 @@ import DesktopNavigation from "./DesktopNavigation";
 import HeaderSearch from "./HeaderSearch";
 import HeaderActions from "./HeaderActions";
 import MobileNavigation from "./MobileNavigation";
+import { MobileCartPreview } from "./CartDropdown";
 import NotificationBell from "@/app/components/notifications/NotificationBell";
 import { headerControlFocus } from "./navigationItems";
 
@@ -33,6 +34,7 @@ export default function Navbar() {
         <DesktopNavigation />
       </header>
       <MobileNavigation />
+      <MobileCartPreview />
     </>
   );
 }

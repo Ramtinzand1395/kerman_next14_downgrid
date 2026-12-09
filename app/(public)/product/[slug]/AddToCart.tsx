@@ -91,7 +91,6 @@ export default function AddToCart({
       toast.warning("تعداد انتخابی بیشتر از موجودی فعلی است؛ تعداد را کاهش دهید.");
       return;
     }
-    toast.success("محصول به سبد خرید اضافه شد.");
   };
 
   return (

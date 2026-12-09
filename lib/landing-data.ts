@@ -1,3 +1,4 @@
+import { getOnlineStock, getProductOnlineStock, onlineStockExpression } from "@/lib/product-inventory";
 import dbConnect from "@/lib/mongodb";
 import Blog from "@/model/Blog";
 import Category from "@/model/Category";
@@ -62,7 +63,7 @@ async function getLandingOffers(): Promise<LandingOffer[]> {
         },
       ],
     })
-      .select("title slug mainImage mainImageAlt price discountPrice stock productType variantSelector variants._id variants.title variants.price variants.discountPrice variants.isActive variants.stock")
+      .select("title slug mainImage mainImageAlt price discountPrice stock onlineStock isDigital isOnlineGame productType variantSelector variants._id variants.title variants.price variants.discountPrice variants.isActive variants.stock variants.onlineStock")
       .sort({ createdAt: -1, _id: -1 })
       .lean<LandingOfferProduct[]>();
 
@@ -77,7 +78,7 @@ async function getLandingOffers(): Promise<LandingOffer[]> {
 }
 
 const PRODUCT_FIELDS =
-  "condition sku title slug description shortDesc price discountPrice stock brand mainImage mainImageAlt productType variants variantSelector category tags comments createdAt updatedAt seoTitle metaDescription";
+  "condition sku title slug description shortDesc price discountPrice stock onlineStock isDigital isOnlineGame brand mainImage mainImageAlt productType variants variantSelector category tags comments createdAt updatedAt seoTitle metaDescription";
 
 function serializeProduct(document: any): Product {
   return {
@@ -93,7 +94,7 @@ function serializeProduct(document: any): Product {
       typeof document.discountPrice === "number"
         ? document.discountPrice
         : null,
-    stock: Number(document.stock || 0),
+    stock: getProductOnlineStock(document),
     brand: document.brand || "",
     mainImage: document.mainImage || "",
     mainImageAlt: document.mainImageAlt || document.title,
@@ -107,7 +108,8 @@ function serializeProduct(document: any): Product {
         typeof variant.discountPrice === "number"
           ? variant.discountPrice
           : null,
-      stock: Number(variant.stock || 0),
+      stock: getOnlineStock(document, variant),
+      isActive: variant.isActive,
     })),
     variantSelector: document.variantSelector
       ? JSON.parse(JSON.stringify(document.variantSelector))
@@ -322,7 +324,7 @@ export async function getLandingData(): Promise<LandingData> {
         4,
       ),
       productQuery(consoleCategoryIds, 4),
-      productQuery(usedConsoleCategoryIds, 4, { condition: "used", productType: "single", isDigital: { $ne: true }, isOnlineGame: { $ne: true }, stock: 1, mainImage: { $type: "string", $ne: "" } }),
+      productQuery(usedConsoleCategoryIds, 4, { condition: "used", productType: "single", isDigital: { $ne: true }, isOnlineGame: { $ne: true }, $expr: { $gt: [onlineStockExpression(), 0] }, mainImage: { $type: "string", $ne: "" } }),
       Blog.find({ published: true })
         .select(
           "title slug excerpt content coverImage published createdAt updatedAt metaDescription focusKeyword",

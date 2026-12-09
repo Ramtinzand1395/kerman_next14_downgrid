@@ -743,7 +743,6 @@ export default function GameOrderSelector({
               خدمت، دستگاه و روش دریافت را انتخاب کنید؛ ظرفیت‌ها مستقیماً از سامانه خوانده می‌شوند.
             </p>
           </div>
-          <span className="rounded-2xl bg-white/10 px-4 py-2 text-xs font-bold">منطقه زمانی تهران</span>
         </div>
         <ol className={`mt-6 grid gap-2 ${serviceType === "game_install" ? "grid-cols-5" : "grid-cols-4"}`} aria-label="مراحل ثبت نوبت">
           {steps.map(({ label, number }, index) => {

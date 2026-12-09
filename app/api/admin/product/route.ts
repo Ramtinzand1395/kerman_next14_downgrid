@@ -3,6 +3,8 @@ import Product from "@/model/Product";
 import Category from "@/model/Category";
 import { isObjectIdOrHexString } from "mongoose";
 import { descendantIds } from "@/lib/catalog/category-seo";
+import { buildSearchPattern } from "@/lib/catalog/product-search";
+import { productOnlineStockExpression, productWarehouseStockExpression } from "@/lib/product-inventory";
 import { NextResponse } from "next/server";
 import Comment from "@/model/Comment";
 import {
@@ -62,6 +64,7 @@ export async function GET(req: Request) {
   if (stock === "out") {
     filter.$nor = [{ stock: { $gt: 0 } }];
   }
+  const onlineOut = stock === "online-out" || stock === "warehouse-only";
 
   if (query || categoryId) {
     const categories = await Category.find().select("name parent").lean();
@@ -90,9 +93,12 @@ export async function GET(req: Request) {
     }
   }
 
-  if (searchParams.get("missingPurchasePrice") === "true") {
-    filter.$expr = missingPurchasePriceExpression;
-  }
+  const conditions = [
+    ...(onlineOut ? [{ $lte: [productOnlineStockExpression(), 0] }] : []),
+    ...(stock === "warehouse-only" ? [{ $gt: [productWarehouseStockExpression(), 0] }] : []),
+    ...(searchParams.get("missingPurchasePrice") === "true" ? [missingPurchasePriceExpression] : []),
+  ];
+  if (conditions.length) filter.$expr = { $and: conditions };
 
   const total = await Product.countDocuments(filter);
   const totalPages = Math.max(1, Math.ceil(total / limit));
@@ -136,34 +142,6 @@ export async function GET(req: Request) {
     totalPages,
     stats,
   }, { headers: { "Cache-Control": "no-store" } });
-}
-
-function buildSearchPattern(query: string) {
-  const equivalentCharacters: Record<string, string> = {
-    ی: "[یيى]",
-    ي: "[یيى]",
-    ى: "[یيى]",
-    ک: "[کك]",
-    ك: "[کك]",
-  };
-  const digits = ["0123456789", "۰۱۲۳۴۵۶۷۸۹", "٠١٢٣٤٥٦٧٨٩"];
-  for (let index = 0; index < 10; index++) {
-    const equivalents = digits.map((alphabet) => alphabet[index]);
-    for (const digit of equivalents) {
-      equivalentCharacters[digit] = `[${equivalents.join("")}]`;
-    }
-  }
-
-  const source = query
-    .split(/\s+/)
-    .map((word) =>
-      Array.from(word, (character) =>
-        equivalentCharacters[character] ??
-        character.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
-      ).join(""),
-    )
-    .join("[\\s\u200c]+");
-  return new RegExp(source, "i");
 }
 
 async function getProductStats() {

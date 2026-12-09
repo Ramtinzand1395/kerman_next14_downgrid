@@ -122,10 +122,18 @@ export default function MyStoreOrders() {
                 ))}
               </div>
 
-              <div className="mt-4 grid gap-3 text-sm sm:grid-cols-3">
+              <div className="mt-4 grid gap-3 text-sm sm:grid-cols-2 xl:grid-cols-4">
                 <p className="text-slate-500">تعداد اقلام: <span className="font-bold text-slate-900">{order.summary.itemCount.toLocaleString("fa-IR")}</span></p>
                 <p className="text-slate-500">مبلغ: <span className="font-bold text-slate-900">{order.summary.payable.toLocaleString("fa-IR")} تومان</span></p>
-                <p className="text-slate-500">ارسال: <span className="font-bold text-slate-900">{order.shipping.label}</span></p>
+                <p className="text-slate-500">روش ارسال: <span className="font-bold text-slate-900">{order.shipping.method ? order.shipping.title : "ثبت نشده"}</span></p>
+                {order.source === "order" && (
+                  <p className="text-slate-500">
+                    کد رهگیری مرسوله:{" "}
+                    <bdi dir={order.shipping.trackingCode ? "ltr" : "rtl"} className="break-all font-bold text-slate-900">
+                      {order.shipping.trackingCode || "ثبت نشده"}
+                    </bdi>
+                  </p>
+                )}
               </div>
 
               <div className="mt-4 flex flex-wrap gap-2">

@@ -19,6 +19,7 @@ export type BuildProductInputOptions = {
   existingVariantIds?: readonly string[];
   existingDefaultVariantId?: string | null;
   existingPurchasePrices?: ReadonlyMap<string, number>;
+  existingOnlineStock?: ReadonlyMap<string, number>;
 };
 
 export type ProductVariantWriteInput = {
@@ -29,6 +30,7 @@ export type ProductVariantWriteInput = {
   price: number;
   discountPrice: number | null;
   stock: number;
+  onlineStock: number;
   isActive: boolean;
 };
 
@@ -101,6 +103,16 @@ function optionalDiscount(
   }
 
   return discount;
+}
+
+export function resolveOnlineStock(value: unknown, stock: number, previous: number | undefined, field = "onlineStock") {
+  const online = value === undefined
+    ? Math.min(stock, previous ?? stock)
+    : requireNonNegativeSafeInteger(value, field);
+  if (online > stock) {
+    throw new ProductInputValidationError(field, "موجودی فروش آنلاین نمی‌تواند بیشتر از موجودی انبار باشد.");
+  }
+  return online;
 }
 
 export function optionalString(value: unknown): string | undefined {
@@ -263,6 +275,7 @@ function normalizeVariants(
       price,
       discountPrice,
       stock,
+      onlineStock: resolveOnlineStock(variant.onlineStock, stock, options.existingOnlineStock?.get(variantId), `variants.${index}.onlineStock`),
       isActive,
     };
   });
@@ -542,6 +555,9 @@ export function buildProductWriteInput(
     price,
     discountPrice,
     stock,
+    onlineStock: productType === "multi"
+      ? variants.reduce((total, variant) => variant.isActive ? total + variant.onlineStock : total, 0)
+      : resolveOnlineStock(body.onlineStock, stock, options.existingOnlineStock?.get("single")),
     brand: optionalString(body.brand),
     seoTitle: optionalString(body.seoTitle),
     metaDescription: optionalString(body.metaDescription),

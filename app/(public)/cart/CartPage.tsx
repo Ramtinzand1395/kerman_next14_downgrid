@@ -27,6 +27,7 @@ import { PageLoading } from "@/app/components/loading/LoadingSystem";
 import { calculateShippingInfo } from "@/lib/shipping";
 import { summarizeOrderMoney } from "@/lib/orderSummary";
 import OrderMoneySummaryView from "../components/OrderMoneySummary";
+import ShippingPoster from "../components/ShippingPoster";
 import type { StoreShippingSettings } from "@/lib/shipping";
 
 const checkoutSteps = [
@@ -57,22 +58,35 @@ export default function CartPage({ shippingSettings }: { shippingSettings: Store
   const [addressHydrated, setAddressHydrated] = useState(false);
   const [appliedCoupon, setAppliedCoupon] = useState<AppliedCoupon | null>(null);
 
-  const { cart, hasHydrated, removeFromCart, increaseQty, decreaseQty } = useCartStore();
+  const { cart, hasHydrated, removeFromCart, increaseQty, decreaseQty, refreshAvailability } = useCartStore();
   const productIds = [...new Set(cart.map(item => item.productId))].sort().join(",");
   const [digitalCartKey, setDigitalCartKey] = useState("");
   const digitalOnly = !!productIds && digitalCartKey === productIds;
   useEffect(() => {
     if (!productIds) return;
-    const controller = new AbortController();
-    fetch("/api/shipping/digital", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ids: productIds.split(",") }), signal: controller.signal,
-    }).then(async response => {
-      const body = await response.json();
-      if (!controller.signal.aborted) setDigitalCartKey(response.ok && body.digitalOnly ? productIds : "");
-    }).catch(() => {});
-    return () => controller.abort();
-  }, [productIds]);
+    const ids = productIds.split(",");
+    let active: AbortController | undefined;
+    function refresh() {
+      active?.abort();
+      const controller = new AbortController();
+      active = controller;
+      fetch("/api/shipping/digital", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids }), signal: controller.signal,
+      }).then(async response => {
+        const body = await response.json();
+        if (controller.signal.aborted || !response.ok) return;
+        setDigitalCartKey(body.digitalOnly ? productIds : "");
+        if (Array.isArray(body.availability)) refreshAvailability(body.availability, ids);
+      }).catch(() => {});
+    }
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => {
+      active?.abort();
+      window.removeEventListener("focus", refresh);
+    };
+  }, [productIds, refreshAvailability]);
   const couponCartKey = useMemo(
     () =>
       cart
@@ -226,9 +240,15 @@ export default function CartPage({ shippingSettings }: { shippingSettings: Store
   };
 
   if (!hasHydrated) return <PageLoading />;
+  const unavailable = cart.filter(item => typeof item.stock === "number" && item.quantity > item.stock);
 
   return (
     <div className="mx-auto mt-6 w-full max-w-7xl px-4 pb-36 md:mt-10 xl:pb-16">
+      {unavailable.length > 0 && (
+        <p role="status" className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+          موجودی فروش آنلاین برای {unavailable.map(item => `«${item.title}»`).join("، ")} کافی نیست. تعداد را تغییر دهید یا کالا را از سبد حذف کنید.
+        </p>
+      )}
       <section className="overflow-hidden rounded-3xl bg-blue-900 p-6 text-white shadow-xl md:p-8">
         <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
           <div>
@@ -469,28 +489,27 @@ export default function CartPage({ shippingSettings }: { shippingSettings: Store
 
         <aside className="xl:col-span-4">
           <div className="sticky top-6 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm md:p-6">
-            <h2 className="text-lg font-bold text-slate-900">خلاصه سفارش</h2>
-
-            <p className="mt-2 text-xs text-slate-500">
-              {orderSummary.itemCount.toLocaleString("fa-IR")} قلم کالا
-            </p>
-            <div className="my-5">
-              {activeStep === 3 ? (
-                <p className="rounded-xl bg-cyan-50 p-3 text-xs leading-6 text-cyan-900">
-                  مبلغ نهایی پس از انتخاب روش ارسال در فرم پرداخت نمایش داده می‌شود.
+            {activeStep === 3 && !digitalOnly ? (
+              <ShippingPoster />
+            ) : (
+              <>
+                <h2 className="text-lg font-bold text-slate-900">خلاصه سفارش</h2>
+                <p className="mt-2 text-xs text-slate-500">
+                  {orderSummary.itemCount.toLocaleString("fa-IR")} قلم کالا
                 </p>
-              ) : (
-                <OrderMoneySummaryView
-                  summary={orderSummary}
-                  shippingLabel={
-                    digitalOnly ? "بدون ارسال" : selectedAddress && shippingInfo
-                      ? shippingInfo.label
-                      : "محاسبه بر اساس آدرس"
-                  }
-                  compact
-                />
-              )}
-            </div>
+                <div className="my-5">
+                  <OrderMoneySummaryView
+                    summary={orderSummary}
+                    shippingLabel={
+                      digitalOnly ? "بدون ارسال" : selectedAddress && shippingInfo
+                        ? shippingInfo.label
+                        : "محاسبه بر اساس آدرس"
+                    }
+                    compact
+                  />
+                </div>
+              </>
+            )}
 
             <div className="space-y-2">
               {activeStep > 1 && (

@@ -1,5 +1,6 @@
 import { cache } from "react";
 import Link from "@/app/components/navigation/NavigationFeedback";
+import ProductSearchInput from "@/app/components/ProductSearchInput";
 import type { Metadata } from "next";
 import { notFound, permanentRedirect } from "next/navigation";
 import Cart from "../../components/Cart";
@@ -204,17 +205,18 @@ export default async function CategoryPage({ params, searchParams }: Props) {
         aria-label="جستجو و فیلتر محصولات این دسته"
         className="grid gap-4 rounded-2xl border border-slate-200 bg-white p-4 sm:grid-cols-2 lg:grid-cols-5"
       >
-        <label className="text-sm text-slate-700">
-          جستجو در این مجموعه
-          <input
+        <div className="text-sm text-slate-700">
+          <label htmlFor="category-product-search">جستجو در این مجموعه</label>
+          <ProductSearchInput
+            id="category-product-search"
             name="q"
-            type="search"
+            category={category.slug}
             defaultValue={query.q}
             maxLength={80}
             placeholder="نام محصول یا برند"
             className="mt-2 w-full rounded-xl border border-slate-300 p-3 text-sm"
           />
-        </label>
+        </div>
         <label className="text-sm text-slate-700">
           برچسب
           <select

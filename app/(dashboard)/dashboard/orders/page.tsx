@@ -5,6 +5,7 @@ import LoyaltyReversalReview from "./LoyaltyReversalReview";
 import { toast } from "react-toastify";
 import PaymentBreakdown from "@/app/components/PaymentBreakdown";
 import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import {
   BadgeCheck,
   Box,
@@ -18,6 +19,7 @@ import {
 } from "lucide-react";
 import ProductImage from "@/app/components/ProductImage";
 import { formatOrderShippingDisplay } from "@/lib/shipping";
+import { normalizeAppointmentPhone } from "@/lib/appointments/wizard-validation";
 
 type OrderStatus =
   | "pending"
@@ -30,6 +32,7 @@ type OrdersResponse = {
   orders: Array<{
     _id: string;
     user?: { username?: string; mobile?: string };
+    buyerSnapshot?: { mobile?: string };
     address?: {
       province?: string;
       city?: string;
@@ -41,6 +44,10 @@ type OrdersResponse = {
     items: Array<{
       _id: string;
       quantity: number;
+      productTitle?: string | null;
+      productImage?: string | null;
+      productSku?: string | null;
+      variantSku?: string | null;
       variantTitle?: string | null;
       variantAttributes?: Array<{
         label: string;
@@ -48,11 +55,12 @@ type OrdersResponse = {
       }>;
       product: {
         title: string;
+        slug?: string;
         sku: string;
         mainImage?: string;
         mainImageAlt?: string;
         images: ({ url: string; alt: string } | string)[];
-      };
+      } | null;
     }>;
     totalPrice?: number;
     shippingCost?: number;
@@ -92,18 +100,18 @@ const getProductImageData = (product: {
   mainImage?: string;
   mainImageAlt?: string;
   images?: ({ url: string; alt: string } | string)[];
-}) => {
-  if (product.mainImage?.trim()) {
+} | null) => {
+  if (product?.mainImage?.trim()) {
     return {
       src: product.mainImage,
       alt: product.mainImageAlt || product.title || "تصویر محصول",
     };
   }
 
-  const firstImage = product.images?.[0];
+  const firstImage = product?.images?.[0];
 
   if (!firstImage) {
-    return { src: null, alt: product.title || "تصویر محصول" };
+    return { src: null, alt: product?.title || "تصویر محصول" };
   }
 
   if (typeof firstImage === "string") {
@@ -115,6 +123,64 @@ const getProductImageData = (product: {
     alt: firstImage.alt || "تصویر محصول",
   };
 };
+
+type Order = OrdersResponse["orders"][number];
+
+function OrderContact({ order }: { order: Order }) {
+  const phone = [order.buyerSnapshot?.mobile, order.user?.mobile]
+    .map(value => value ? normalizeAppointmentPhone(value) : "")
+    .find(value => /^\+?[0-9]{7,15}$/.test(value));
+
+  if (!phone) return <p className="mt-1 text-xs text-gray-500">—</p>;
+
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+      <bdi dir="ltr" className="text-gray-500">{phone}</bdi>
+      <a href={`tel:${phone}`} className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-blue-200 px-2 font-semibold text-blue-800 hover:bg-blue-50 focus-visible:outline-blue-600">
+        <Phone aria-hidden="true" className="h-4 w-4" />
+        تماس
+      </a>
+    </div>
+  );
+}
+
+function OrderProduct({ item }: { item: Order["items"][number] }) {
+  const { product } = item;
+  const title = item.productTitle || product?.title || "محصول";
+  const sku = item.variantSku || item.productSku || product?.sku;
+  const image = getProductImageData(product);
+  const titleStyle = "block truncate text-xs font-semibold";
+
+  return (
+    <div className="flex items-center gap-2">
+      <ProductImage
+        src={item.productImage || image.src}
+        alt={item.productImage ? title : image.alt}
+        width={36}
+        height={36}
+        sizes="36px"
+        className="h-9 w-9 shrink-0 rounded-lg border bg-white object-cover"
+      />
+      <div className="min-w-0">
+        {product?.slug ? (
+          <Link href={`/product/${encodeURIComponent(product.slug)}`} className={`${titleStyle} text-blue-800 underline hover:text-blue-600`}>
+            {title}
+          </Link>
+        ) : (
+          <p className={`${titleStyle} text-gray-800`}>{title}</p>
+        )}
+        <p className="text-[11px] text-gray-500">{sku && <>SKU: {sku} • </>}تعداد: {item.quantity}</p>
+        {item.variantAttributes?.length ? (
+          <p className="text-[11px] text-indigo-600">
+            {item.variantAttributes.map(attribute => `${attribute.label}: ${attribute.optionLabel}`).join(" · ")}
+          </p>
+        ) : item.variantTitle ? (
+          <p className="text-[11px] text-indigo-600">مدل: {item.variantTitle}</p>
+        ) : null}
+      </div>
+    </div>
+  );
+}
 
 const toPersianDate = (date: string) =>
   new Intl.DateTimeFormat("fa-IR", {
@@ -244,12 +310,16 @@ export default function Orders() {
         order._id,
         order.user?.username,
         order.user?.mobile,
+        order.buyerSnapshot?.mobile,
         order.address?.province,
         order.address?.city,
         order.address?.address,
         ...order.items.flatMap((item) => [
-          item.product.title,
-          item.product.sku,
+          item.productTitle,
+          item.productSku,
+          item.variantSku,
+          item.product?.title,
+          item.product?.sku,
         ]),
       ]
         .filter(Boolean)
@@ -411,9 +481,7 @@ export default function Orders() {
                   <p className="font-semibold text-gray-800">
                     {order.user?.username || "-"}
                   </p>
-                  <p className="text-xs text-gray-500 mt-1">
-                    {order.user?.mobile || "-"}
-                  </p>
+                  <OrderContact order={order} />
                 </td>
 
                 <td className="py-4 px-4 min-w-[250px] text-xs leading-5 text-gray-700">
@@ -429,36 +497,7 @@ export default function Orders() {
 
                 <td className="py-4 px-4 min-w-[280px] space-y-2">
                   {order.items.map((item) => (
-                    <div key={item._id} className="flex gap-2 items-center">
-                      <ProductImage
-                        src={getProductImageData(item.product).src}
-                        alt={
-                          getProductImageData(item.product).alt ||
-                          item.product.title
-                        }
-                        width={36}
-                        height={36}
-                        sizes="36px"
-                        className="h-9 w-9 rounded-lg border bg-white object-cover"
-                      />
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-gray-800 truncate">
-                          {item.product.title}
-                        </p>
-                        <p className="text-[11px] text-gray-500">
-                          SKU: {item.product.sku} • تعداد: {item.quantity}
-                        </p>
-                        {item.variantAttributes?.length ? (
-                          <p className="text-[11px] text-indigo-600">
-                            {item.variantAttributes
-                              .map((attribute) => `${attribute.label}: ${attribute.optionLabel}`)
-                              .join(" · ")}
-                          </p>
-                        ) : item.variantTitle ? (
-                          <p className="text-[11px] text-indigo-600">مدل: {item.variantTitle}</p>
-                        ) : null}
-                      </div>
-                    </div>
+                    <OrderProduct key={item._id} item={item} />
                   ))}
                 </td>
 
@@ -544,10 +583,7 @@ export default function Orders() {
                   {order.user?.username || "-"}
                 </p>
 
-                <p className="text-xs text-gray-500 mt-1 flex items-center gap-1">
-                  <Phone className="w-4 h-4" />
-                  {order.user?.mobile || "-"}
-                </p>
+                <OrderContact order={order} />
               </div>
 
               <span
@@ -576,36 +612,7 @@ export default function Orders() {
               </p>
               <div className="space-y-2">
                 {order.items.map((item) => (
-                  <div key={item._id} className="flex items-center gap-2">
-                    <ProductImage
-                      src={getProductImageData(item.product).src}
-                      alt={
-                        getProductImageData(item.product).alt ||
-                        item.product.title
-                      }
-                      width={36}
-                      height={36}
-                      sizes="36px"
-                      className="h-9 w-9 rounded-lg border bg-white object-cover"
-                    />
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-gray-800 truncate">
-                        {item.product.title}
-                      </p>
-                      <p className="text-[11px] text-gray-500">
-                        SKU: {item.product.sku} • تعداد: {item.quantity}
-                      </p>
-                      {item.variantAttributes?.length ? (
-                        <p className="text-[11px] text-indigo-600">
-                          {item.variantAttributes
-                            .map((attribute) => `${attribute.label}: ${attribute.optionLabel}`)
-                            .join(" · ")}
-                        </p>
-                      ) : item.variantTitle ? (
-                        <p className="text-[11px] text-indigo-600">مدل: {item.variantTitle}</p>
-                      ) : null}
-                    </div>
-                  </div>
+                  <OrderProduct key={item._id} item={item} />
                 ))}
               </div>
             </div>

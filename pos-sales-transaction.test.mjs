@@ -6,9 +6,10 @@ import { spawnSync } from 'node:child_process';
 // Never accepts an external MongoDB URI. Only synthetic data on a private loopback replica set.
 test('POS local replica-set integration', { skip: process.env.POS_LOCAL_TRANSACTION_TESTS !== 'true', timeout: 180000 }, async (t) => {
   const { MongoMemoryReplSet } = await import('mongodb-memory-server');
-  const repl = await MongoMemoryReplSet.create({ binary: { version: '7.0.24' }, replSet: { count: 1, ip: '127.0.0.1', args: ['--nounixsocket'] } });
-  const savedEnv = Object.fromEntries(['MONGODB_URI', 'POS_TOKEN_PEPPER', 'POS_SALES_ENABLED', 'POS_OFFLINE_SALE_REVIEW_AFTER_MINUTES'].map(key => [key, process.env[key]]));
+  const repl = await MongoMemoryReplSet.create({ binary: { version: '7.0.24' }, replSet: { count: 1, ip: '127.0.0.1', args: process.platform === 'win32' ? [] : ['--nounixsocket'] } });
+  const savedEnv = Object.fromEntries(['MONGODB_URI', 'NEXTAUTH_URL', 'POS_TOKEN_PEPPER', 'POS_SALES_ENABLED', 'POS_OFFLINE_SALE_REVIEW_AFTER_MINUTES'].map(key => [key, process.env[key]]));
   process.env.MONGODB_URI = repl.getUri('pos_synthetic_test');
+  process.env.NEXTAUTH_URL = 'http://localhost';
   process.env.POS_OFFLINE_SALE_REVIEW_AFTER_MINUTES = '15';
   assert.match(process.env.MONGODB_URI, /^mongodb:\/\/127\.0\.0\.1:/);
   try {
@@ -163,6 +164,98 @@ test('POS local replica-set integration', { skip: process.env.POS_LOCAL_TRANSACT
       assert.equal((await Product.findById(sibling._id)).stock, 1);
       assert.equal(await Change.countDocuments({ productId: unit._id }), 1);
       assert.equal(await adjustProductInventoriesWithCatalogChange([{ productId: String(unit._id), quantityDelta: 2, source: 'system' }]), null);
+    });
+    await t.test('web and POS share warehouse stock but only web consumes the online allocation first', async () => {
+      const { adjustProductInventoriesWithCatalogChange } = await import('./lib/pos/catalog-outbox.ts');
+      const product = await makeProduct('allocated', { stock: 10, onlineStock: 3 });
+      const productId = String(product._id);
+      const web = (key, quantity) => adjustProductInventoriesWithCatalogChange([{
+        productId, source: 'zarinpal', quantityDelta: -quantity, idempotencyKey: key,
+      }]);
+      const inventory = async () => {
+        const row = await Product.findById(productId).lean();
+        return [row.stock, row.onlineStock];
+      };
+      assert.ok(await web('allocation-web-1', 1));
+      assert.deepEqual(await inventory(), [9, 2]);
+      await registerPosSale(payload('allocated-pos-1', [line(product, 2)]), context);
+      assert.deepEqual(await inventory(), [7, 2]);
+      await adjustProductInventoriesWithCatalogChange([{ productId, source: 'system', channel: 'warehouse', quantityDelta: 5 }]);
+      assert.deepEqual(await inventory(), [12, 2]);
+      await registerPosSale(payload('allocated-pos-2', [line(product, 11)]), context);
+      assert.deepEqual(await inventory(), [1, 1]);
+      await adjustProductInventoriesWithCatalogChange([{ productId, source: 'system', channel: 'warehouse', quantityDelta: 5 }]);
+      const simultaneous = await Promise.all([web('allocation-web-2', 1), web('allocation-web-3', 1)]);
+      assert.equal(simultaneous.filter(Boolean).length, 1);
+      assert.deepEqual(await inventory(), [5, 0]);
+      assert.equal(await web('allocation-web-4', 1), null);
+      assert.deepEqual(await inventory(), [5, 0]);
+
+      const { loadApplication } = await import('./scripts/test-load-application.mjs');
+      const load = loadApplication({ '@/lib/mongodb': async () => mongoose });
+      const { GET: detail } = load('app/api/products/[slug]/route');
+      const json = await (await detail(new Request('http://localhost'), { params: { slug: product.slug } })).json();
+      assert.equal(json.slug, 'allocated');
+      assert.equal(json.stock, 0);
+      assert.equal(json.onlineStock, undefined);
+      assert.equal(json._doc, undefined);
+      const { GET: list } = load('app/api/products/all_products/route');
+      const listed = await (await list(new Request('http://localhost?q=allocated&inStock=1'))).json();
+      assert.deepEqual(listed.products, []);
+
+      const loadAdmin = loadApplication({
+        '@/lib/mongodb': async () => mongoose,
+        'next-auth': { getServerSession: async () => ({ user: { role: 'superadmin' } }) },
+      });
+      const { PATCH } = loadAdmin('app/api/admin/product/[id]/route');
+      const version = (await Product.findById(productId).lean()).inventoryVersion;
+      const patch = (stock, onlineStock) => PATCH(new Request('http://localhost/api/admin/product/' + productId, {
+        method: 'PATCH', headers: { origin: 'http://localhost', 'content-type': 'application/json' },
+        body: JSON.stringify({ expectedInventoryVersion: version, items: [{ stock, onlineStock }] }),
+      }), { params: { id: productId } });
+      assert.equal((await patch(5, 6)).status, 400);
+      assert.equal((await patch(7, 0)).status, 200);
+      assert.equal((await patch(7, 7)).status, 409);
+      assert.deepEqual(await inventory(), [7, 0]);
+    });
+    await t.test('variant online limits are independent and migration preserves explicit zero', async () => {
+      const { adjustProductInventoriesWithCatalogChange } = await import('./lib/pos/catalog-outbox.ts');
+      const { toPublicInventory } = await import('./lib/product-inventory.ts');
+      const { resolveOnlineStock } = await import('./lib/productInput.ts');
+      for (const invalid of [-1, 1.5, 6, "3", null]) {
+        assert.throws(() => resolveOnlineStock(invalid, 5, undefined), { name: 'ProductInputValidationError' });
+      }
+      assert.equal(resolveOnlineStock(0, 5, undefined), 0);
+      assert.equal(resolveOnlineStock(undefined, 5, undefined), 5);
+      assert.equal(resolveOnlineStock(undefined, 5, 0), 0);
+      assert.equal(resolveOnlineStock(undefined, 15, 5), 5);
+      const product = await makeProduct('allocation-variants', { productType: 'multi', variants: [
+        { title: 'Closed', price: 100, stock: 4, onlineStock: 0 },
+        { title: 'Legacy', price: 100, stock: 5 },
+      ] });
+      const migration = args => spawnSync(process.execPath, ['scripts/migrate-online-stock.mjs', '--db', 'pos_synthetic_test', ...args], {
+        env: { ...process.env, MONGODB_URI: repl.getUri('pos_synthetic_test') }, encoding: 'utf8',
+      });
+      const dry = migration(['--dry-run']);
+      assert.equal(dry.status, 0, dry.stderr);
+      assert.ok(JSON.parse(dry.stdout).candidates >= 1);
+      let raw = await Product.findById(product._id).lean();
+      assert.equal(raw.variants[1].onlineStock, undefined);
+      assert.deepEqual(toPublicInventory(raw).variants.map(variant => variant.stock), [0, 5]);
+      const migrated = migration(['--apply']);
+      assert.equal(migrated.status, 0, migrated.stderr);
+      const replay = migration(['--apply']);
+      assert.equal(replay.status, 0, replay.stderr);
+      assert.equal(JSON.parse(replay.stdout).updated, 0);
+      raw = await Product.findById(product._id).lean();
+      assert.deepEqual(raw.variants.map(item => item.onlineStock), [0, 5]);
+      const online = variantId => adjustProductInventoriesWithCatalogChange([{
+        productId: String(product._id), variantId: String(variantId), quantityDelta: -1, source: 'wallet',
+      }]);
+      assert.equal(await online(raw.variants[0]._id), null);
+      assert.ok(await online(raw.variants[1]._id));
+      raw = await Product.findById(product._id).lean();
+      assert.deepEqual(raw.variants.map(item => [item.stock, item.onlineStock]), [[4, 0], [4, 4]]);
     });
     await t.test('first snapshot in fresh process populates Category; Changes exposes decreased stock', async () => {
       const run = code => spawnSync(process.execPath, ['--import', './scripts/pos-test-loader.mjs', '--input-type=module', '-e', code], {

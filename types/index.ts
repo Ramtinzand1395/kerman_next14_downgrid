@@ -14,6 +14,7 @@ export interface ProductVariant {
   price: number;
   discountPrice?: number | null;
   stock: number;
+  onlineStock?: number;
   isActive?: boolean;
 }
 
@@ -142,6 +143,7 @@ export interface ProductForm extends ConsoleDetails {
   price: number;
   discountPrice?: number | null;
   stock: number;
+  onlineStock?: number;
   brand: string;
   description: string;
   shortDesc: string;
@@ -273,6 +275,7 @@ export interface Product extends ConsoleDetails {
   price: number;
   discountPrice?: number | null;
   stock: number;
+  onlineStock?: number;
   brand?: string;
   mainImage: string;
   createdAt: string;

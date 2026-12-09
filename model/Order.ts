@@ -182,6 +182,7 @@ const OrderSchema = new mongoose.Schema(
     gatewayPaidAmount: { type: Number, min: 0 },
     walletRefundedAmount: { type: Number, min: 0 },
     walletRefundedAt: Date,
+    inventoryDebitedPhysicalProducts: { type: [mongoose.Schema.Types.ObjectId], default: undefined },
     cashbackAuthorizedAt: Date,
     cashbackRecoveredAmount: { type: Number, min: 0 },
     loyaltyAwardVersion: Number,

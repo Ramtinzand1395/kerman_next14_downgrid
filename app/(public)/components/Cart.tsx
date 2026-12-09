@@ -166,7 +166,6 @@ export default function Cart({ game, onFavoriteChange }: CartProps) {
       toast.warning("تعداد انتخابی بیشتر از موجودی فعلی است؛ تعداد را کاهش دهید.");
       return;
     }
-    toast.success("محصول به سبد خرید اضافه شد.");
   };
 
   const handleToggleFavorite = async () => {

@@ -15,12 +15,36 @@ const categoryIcons: Record<string, LucideIcon> = {
   services: Wrench,
 };
 
+const wallArt = {
+  name: "تابلو گیمینگ",
+  slug: "gaming-wall-art",
+  description: "تابلوهای بازی‌های ویدیویی، انیمه‌ای و دکوراتیو",
+  subcategories: [
+    { name: "تابلو بازی‌های ویدیویی", slug: "video-game-wall-art" },
+    { name: "تابلو انیمه‌ای", slug: "anime-wall-art" },
+    { name: "تابلو دکوراتیو", slug: "decorative-wall-art" },
+  ],
+};
+
+const menuCategories = categories.flatMap(category => category.slug === "accessories" ? [
+  {
+    ...category,
+    subcategories: [
+      ...category.subcategories.filter(item => item.slug !== wallArt.slug),
+      { name: "پایه شارژ دسته بازی", slug: "controller-charging-docks" },
+      { name: "کابل، مبدل و آداپتور", slug: "cables-adapters" },
+    ],
+  },
+  wallArt,
+] : [category]);
+
 const sections = [
-  ...categories.map(({ slug, name, description, subcategories }) => ({
+  ...menuCategories.map(({ slug, name, description, subcategories }) => ({
     slug,
     name,
     description,
     href: categoryMenuHref(slug),
+    linkLabel: slug === wallArt.slug ? name : `مشاهده همهٔ ${name}`,
     icon: categoryIcons[slug] ?? Grid2x2,
     links: subcategories.map(item => ({ name: item.name, href: categoryMenuHref(item.slug) })),
   })),
@@ -29,6 +53,7 @@ const sections = [
     name: "کنسول‌های کارکرده",
     description: "پلی‌استیشن PS2 تا PS5 با تصاویر و گزارش تست هر دستگاه",
     href: "/used-consoles",
+    linkLabel: "مشاهده همهٔ کنسول‌های کارکرده",
     icon: Gamepad2,
     links: [2, 3, 4, 5].map(generation => ({
       name: `PS${generation}`,
@@ -115,7 +140,7 @@ export default function CategoryBrowser({
             </button>
           ))}
         </div>
-        {sections.map(({ slug, name, description, href, links }, index) => (
+        {sections.map(({ slug, name, description, href, linkLabel, links }, index) => (
           <section
             key={slug}
             role="tabpanel"
@@ -133,7 +158,7 @@ export default function CategoryBrowser({
                   onClick={onLinkClick}
                   className={`mt-2 inline-flex min-h-11 w-full items-center justify-between gap-1 rounded-lg bg-blue-50 px-2 text-xs font-bold text-blue-800 hover:bg-blue-100 sm:px-3 sm:text-sm ${headerControlFocus}`}
                 >
-                  مشاهده همهٔ {name}
+                  {linkLabel}
                   <ChevronLeft aria-hidden="true" className="h-4 w-4 shrink-0" />
                 </Link>
                 <ul className="mt-2 grid grid-cols-1 gap-1.5 xl:grid-cols-2">

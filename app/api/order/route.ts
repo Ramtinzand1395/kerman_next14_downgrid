@@ -1,3 +1,4 @@
+import { getOnlineStock, getProductOnlineStock } from "@/lib/product-inventory";
 import dbConnect from "@/lib/mongodb";
 import { getServerSession } from "next-auth";
 import { authOptions } from "../auth/[...nextauth]/options";
@@ -91,7 +92,7 @@ export async function POST(req: Request) {
     status: "published",
     deletedAt: null,
   })
-    .select("isDigital isOnlineGame title sku mainImage price discountPrice stock productType variants variantSelector status deletedAt")
+    .select("isDigital isOnlineGame title sku mainImage price discountPrice stock onlineStock productType variants variantSelector status deletedAt")
     .lean();
 
   const digitalOnly = products.length > 0 && products.every((product) => product.isDigital === true);
@@ -176,13 +177,13 @@ export async function POST(req: Request) {
         const totalVariantQty =
           requestedQtyByVariant.get(`${item.productId}:${item.variantId}`) ||
           item.quantity;
-        if (Number(selectedVariant.stock || 0) < totalVariantQty) {
+        if (getOnlineStock(product, selectedVariant) < totalVariantQty) {
           throw new Error("INSUFFICIENT_STOCK");
         }
 
         const totalProductQty =
           requestedQtyByProduct.get(item.productId) || item.quantity;
-        if (Number(product.stock || 0) < totalProductQty) {
+        if (getProductOnlineStock(product) < totalProductQty) {
           throw new Error("INSUFFICIENT_STOCK");
         }
 
@@ -219,7 +220,7 @@ export async function POST(req: Request) {
 
       const totalProductQty =
         requestedQtyByProduct.get(item.productId) || item.quantity;
-      if (Number(product.stock ?? 0) < totalProductQty) {
+      if (getProductOnlineStock(product) < totalProductQty) {
         throw new Error("INSUFFICIENT_STOCK");
       }
 

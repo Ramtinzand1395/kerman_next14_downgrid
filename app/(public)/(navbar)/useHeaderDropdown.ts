@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { HTMLAttributes, FocusEvent, PointerEvent as ReactPointerEvent } from "react";
 
 export interface HeaderDropdownProps {
@@ -48,6 +48,10 @@ export function useHeaderDropdown<Key extends string, Root extends HTMLElement>(
     setSelection(current => current?.key === key && current.pinned ? null : { key, pinned: true });
   }
 
+  const open = useCallback((key: Key) => {
+    setSelection({ key, pinned: true });
+  }, []);
+
   function boundary(key: Key) {
     return {
       onPointerEnter(event: ReactPointerEvent<HTMLElement>) {
@@ -65,5 +69,5 @@ export function useHeaderDropdown<Key extends string, Root extends HTMLElement>(
     };
   }
 
-  return { root, active: selection?.key, boundary, close, toggle };
+  return { root, active: selection?.key, boundary, close, open, toggle };
 }

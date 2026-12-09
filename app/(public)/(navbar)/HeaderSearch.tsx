@@ -3,6 +3,7 @@
 import { type FormEvent } from "react";
 import { Search } from "lucide-react";
 import { useRouter } from "@/app/components/navigation/NavigationFeedback";
+import ProductSearchInput from "@/app/components/ProductSearchInput";
 import { headerControlFocus } from "./navigationItems";
 
 export default function HeaderSearch() {
@@ -22,13 +23,13 @@ export default function HeaderSearch() {
       onSubmit={search}
       className="order-last col-span-2 flex min-h-11 min-w-0 items-center rounded-xl border border-slate-200 bg-slate-50 pe-1 ps-4 focus-within:border-blue-600 xl:order-none xl:col-span-1"
     >
-      <input
-        type="search"
+      <ProductSearchInput
         name="q"
-        autoComplete="off"
+        maxLength={80}
         aria-label="جستجو در محصولات"
         placeholder="جستجو در محصولات..."
-        className="min-w-0 flex-1 bg-transparent py-2.5 text-sm text-slate-900 outline-none placeholder:text-slate-500"
+        wrapperClassName="flex-1"
+        className="w-full bg-transparent py-2.5 text-sm text-slate-900 outline-none placeholder:text-slate-500"
       />
       <button
         type="submit"

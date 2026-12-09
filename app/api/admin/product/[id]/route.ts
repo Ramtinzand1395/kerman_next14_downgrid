@@ -7,7 +7,9 @@ import { validateCatalogReferences, resolveUsedConsoleTagIds } from "@/lib/catal
 import { notifyLowInventory } from "@/lib/notifications/events";
 import {
   buildProductWriteInput,
+  isNonNegativeSafeInteger,
   ProductInputValidationError,
+  resolveOnlineStock,
 } from "@/lib/productInput";
 import { findCatalogIdentityConflict } from "@/lib/catalogIdentity";
 import {
@@ -16,10 +18,73 @@ import {
 } from "@/lib/pos/catalog-identities";
 import {
   saveProductWithCatalogChange,
+  appendCatalogChange,
+  runCatalogTransaction,
   softDeleteProductWithCatalogChange,
 } from "@/lib/pos/catalog-outbox";
 import { BarcodeError } from "@/lib/pos/barcode-registry";
 import { hasInventoryStateChanged } from "@/lib/pos/catalog-changes";
+import { getOnlineStock, usesOnlineStock, type Stock } from "@/lib/product-inventory";
+import { accountMutationIsSameOrigin } from "@/lib/account-email";
+
+type InventoryLineInput = { variantId?: string; stock?: unknown; onlineStock?: unknown };
+
+export async function PATCH(
+  req: NextRequest,
+  { params }: { params: Promise<{ id: string }> },
+) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user) return NextResponse.json({ error: "کاربر وارد نشده" }, { status: 401 });
+  if (session.user.role !== "superadmin" || !accountMutationIsSameOrigin(req)) {
+    return NextResponse.json({ error: "دسترسی غیرمجاز" }, { status: 403 });
+  }
+  const { id } = await params;
+  const body = await req.json().catch(() => null);
+  const version = body?.expectedInventoryVersion;
+  const lines: InventoryLineInput[] = body?.items;
+  if (!/^[0-9a-f]{24}$/i.test(id) || !isNonNegativeSafeInteger(version) ||
+      !Array.isArray(lines) || !lines.length || lines.some(line => !line || !isNonNegativeSafeInteger(line.stock))) {
+    return NextResponse.json({ error: "اطلاعات موجودی نامعتبر است." }, { status: 400 });
+  }
+
+  try {
+    return await runCatalogTransaction(async (transaction) => {
+      const product = await Product.findOne({ _id: id, deletedAt: null }).session(transaction);
+      if (!product) return NextResponse.json({ error: "محصول پیدا نشد." }, { status: 404 });
+      if ((product.inventoryVersion ?? 0) !== version || version >= Number.MAX_SAFE_INTEGER) {
+        return NextResponse.json({ error: "موجودی محصول تغییر کرده است. فهرست را تازه‌سازی کنید." }, { status: 409 });
+      }
+
+      const multi = product.productType === "multi";
+      const seen = new Set<string>();
+      for (const line of lines) {
+        const key = line.variantId ?? "";
+        const item = multi && /^[0-9a-f]{24}$/i.test(key) ? product.variants.id(key) : !multi && !key ? product : null;
+        if (!item || seen.has(String(item._id)) || !isNonNegativeSafeInteger(line.stock)) {
+          throw new ProductInputValidationError("stock", "کالا یا مدل انتخاب‌شده معتبر نیست.");
+        }
+        seen.add(String(item._id));
+        if (usesOnlineStock(product)) {
+          item.onlineStock = resolveOnlineStock(line.onlineStock, line.stock, getOnlineStock(product, item));
+        }
+        item.stock = line.stock;
+      }
+      if (product.condition === "used" && product.stock > 0) product.usedUnitSoldAt = undefined;
+      if (!product.isModified()) return NextResponse.json({ ok: true });
+
+      product.inventoryVersion = version + 1;
+      await product.save({ session: transaction, validateModifiedOnly: true });
+      await appendCatalogChange({ product, eventType: "updated", changes: ["inventory"], source: "admin" }, transaction);
+      return NextResponse.json({ ok: true });
+    });
+  } catch (error) {
+    if (error instanceof ProductInputValidationError || (error as Error).name === "ValidationError") {
+      return NextResponse.json({ error: "موجودی‌ها باید عدد صحیح نامنفی باشند و موجودی آنلاین از انبار بیشتر نباشد." }, { status: 400 });
+    }
+    console.error("[inventory] quick update failed", error);
+    return NextResponse.json({ error: "ویرایش موجودی انجام نشد." }, { status: 500 });
+  }
+}
 export async function PUT(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> },
@@ -70,6 +135,10 @@ export async function PUT(
       productId: id,
       existingVariantIds,
       existingPurchasePrices: product.purchasePrices,
+      existingOnlineStock: new Map([
+        ["single", getOnlineStock(product)],
+        ...(product.variants ?? []).map((variant: Stock & { _id: unknown }) => [String(variant._id), getOnlineStock(product, variant)] as const),
+      ]),
       existingDefaultVariantId: product.defaultVariantId
         ? String(product.defaultVariantId)
         : null,
@@ -131,13 +200,11 @@ export async function PUT(
       );
     }
 
-    if (product.condition === "used" || validatedProductData.condition === "used") {
-      const version = product.inventoryVersion ?? 0;
-      if (body.expectedInventoryVersion !== undefined && body.expectedInventoryVersion !== version) {
-        return NextResponse.json({ error: "موجودی دستگاه تغییر کرده است. فرم را دوباره باز کنید." }, { status: 409 });
-      }
-      product.$where = { inventoryVersion: version === 0 ? { $in: [0, null] } : version };
+    const version = product.inventoryVersion ?? 0;
+    if (body.expectedInventoryVersion !== undefined && body.expectedInventoryVersion !== version) {
+      return NextResponse.json({ error: "موجودی محصول تغییر کرده است. فرم را دوباره باز کنید." }, { status: 409 });
     }
+    product.$where = { inventoryVersion: version === 0 ? { $in: [0, null] } : version };
     product.$locals.removedVariantIds = removedVariantIds;
     if (productData.stock > 0 || productData.condition !== "used") product.usedUnitSoldAt = undefined;
     product.set(productData);

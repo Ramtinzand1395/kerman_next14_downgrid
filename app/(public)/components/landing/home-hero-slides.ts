@@ -59,7 +59,7 @@ export const HOME_HERO_SLIDES: HeroSlide[] = [
     id: "courier",
     image: "/hero/photo_2026-10-28_16-36-00.webp",
     imageAlt: "پیک موتوری همراه کنسول پلی استیشن برای دریافت و تحویل دستگاه",
-    title: "تو خونه بمون، کنسولتو رو بسپار به ما",
+    title: "کنسولت رو بسپار به ما",
     description: "درخواست ارسال و دریافت دستگاه در شهرستان کرمان",
     primaryCta: {
       label: "ثبت درخواست پیک",

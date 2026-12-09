@@ -1,3 +1,4 @@
+import { onlineStockExpression, toPublicInventory } from "@/lib/product-inventory";
 import { cache } from "react";
 import mongoose from "mongoose";
 import dbConnect from "@/lib/mongodb";
@@ -72,8 +73,8 @@ export function listingStages() {
         _listingStock: {
           $cond: [
             { $eq: ["$productType", "multi"] },
-            { $sum: "$_activeVariants.stock" },
-            { $ifNull: ["$stock", 0] },
+            { $sum: { $map: { input: "$_activeVariants", as: "variant", in: onlineStockExpression("$$variant.") } } },
+            onlineStockExpression(),
           ],
         },
       },
@@ -199,7 +200,7 @@ export async function getCategoryProducts(
   ]);
   return JSON.parse(
     JSON.stringify({
-      products: result.products,
+      products: result.products.map(toPublicInventory),
       tags,
       total: result.count[0]?.total || 0,
     }),

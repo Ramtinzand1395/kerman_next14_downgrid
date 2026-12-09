@@ -9,6 +9,8 @@ import Category from "./model/Category.ts";
 import Comment from "./model/Comment.ts";
 import "./model/Tag.ts";
 import { descendantIds } from "./lib/catalog/category-seo.ts";
+import { buildSearchPattern } from "./lib/catalog/product-search.ts";
+import * as inventory from "./lib/product-inventory.ts";
 import * as productProfit from "./lib/product-profit.ts";
 
 const require = createRequire(import.meta.url);
@@ -20,7 +22,7 @@ test("admin product search filters the catalog before paginating in MongoDB", {
   const { MongoMemoryServer } = await import("mongodb-memory-server");
   const mongo = await MongoMemoryServer.create({
     binary: { version: "7.0.24" },
-    instance: { ip: "127.0.0.1", args: ["--nounixsocket"] },
+    instance: { ip: "127.0.0.1", args: process.platform === "win32" ? [] : ["--nounixsocket"] },
   });
   t.after(async () => {
     try {
@@ -47,6 +49,8 @@ test("admin product search filters the catalog before paginating in MongoDB", {
     "@/model/Category": Category,
     "@/model/Comment": Comment,
     "@/lib/catalog/category-seo": { descendantIds },
+    "@/lib/catalog/product-search": { buildSearchPattern },
+    "@/lib/product-inventory": inventory,
     "@/lib/product-profit": productProfit,
     "next-auth": { getServerSession: async () => session },
     "../../auth/[...nextauth]/options": { authOptions: {} },
@@ -56,6 +60,7 @@ test("admin product search filters the catalog before paginating in MongoDB", {
     "@/lib/productInput": {},
     "@/lib/catalogIdentity": {},
     "@/lib/pos/catalog-identities": {},
+    "@/lib/pos/barcode-registry": {},
     "@/lib/pos/catalog-outbox": {},
   };
   new Function("require", "module", "exports", outputText)(

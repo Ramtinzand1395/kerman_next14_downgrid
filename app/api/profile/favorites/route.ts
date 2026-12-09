@@ -1,3 +1,4 @@
+import { toPublicInventory } from "@/lib/product-inventory";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "../../auth/[...nextauth]/options";
@@ -21,7 +22,7 @@ export async function GET(_req: NextRequest) {
       .populate({
         path: "productId",
         select:
-          "title slug price discountPrice mainImage mainImageAlt shortDesc sku brand stock productType variants comments",
+          "title slug price discountPrice mainImage mainImageAlt shortDesc sku brand stock onlineStock isDigital isOnlineGame productType variants comments",
         populate: {
           path: "comments",
           match: { verified: true },
@@ -31,7 +32,10 @@ export async function GET(_req: NextRequest) {
       })
       .sort({ createdAt: -1 })
       .lean();
-    return NextResponse.json(favorites);
+    return NextResponse.json(favorites.map(({ productId, ...favorite }: any) => ({
+      ...favorite,
+      productId: productId ? toPublicInventory(productId) : null,
+    })));
   } catch (err) {
     console.error("GET /api/favorites error:", err);
     return NextResponse.json(

@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import mongoose from "mongoose";
 import { MongoMemoryReplSet } from "mongodb-memory-server";
+import * as historicalPaymentReview from "./lib/historical-payment-review.mjs";
 import { splitCheckout } from "./lib/hybrid-checkout-policy.ts";
 import { purchasePayload } from "./lib/analytics/purchase.ts";
 import { recordedPaymentSplit } from "./lib/orderSummary.ts";
@@ -49,6 +50,7 @@ test("hybrid checkout commits and recovers on an isolated MongoDB replica set", 
   const smsOrders = new Set();
   const load = loadApplication({
     "@/lib/mongodb": async () => mongoose,
+    "@/lib/historical-payment-review.mjs": historicalPaymentReview,
     "next-auth": { getServerSession: async () => sessionUser },
     "@/lib/sms/order-patterns": { smsProductOrderPaid: async (order) => smsOrders.add(String(order._id)) },
   });
@@ -163,6 +165,7 @@ test("hybrid checkout commits and recovers on an isolated MongoDB replica set", 
 
   await t.test("physical shipping and coupon produce an immutable mixed charge", async () => {
     const f = await fixture(400, { digital: false });
+    await Product.updateOne({ _id: f.product._id }, { $set: { onlineStock: 2 } });
     const addressId = new mongoose.Types.ObjectId();
     await Address.collection.insertOne({ _id: addressId, userId: f.user._id, province: "کرمان", city: "کرمان",
       postalCode: "7613912345", address: "خیابان آزمایشی", plaque: "1" });
@@ -188,6 +191,8 @@ test("hybrid checkout commits and recovers on an isolated MongoDB replica set", 
     assert.deepEqual(recordedPaymentSplit(order), { wallet: 400, gateway: q.gatewayAmount });
     assert.equal(await Usage.countDocuments({ order: order._id, releasedAt: null }), 1);
     assert.equal(await Change.countDocuments({ productId: f.product._id }), 1);
+    const sold = await Product.findById(f.product._id);
+    assert.deepEqual([sold.stock, sold.onlineStock], [5, 1]);
     assert.equal((await User.findById(f.user._id)).successfulOrders, 1);
     assert.equal((await hybrid.verifyHybridCheckout(payment.authority, "NOK")).status, "completed");
 
@@ -196,6 +201,8 @@ test("hybrid checkout commits and recovers on an isolated MongoDB replica set", 
       hybrid.refundCancelledOrder(String(order._id), f.userId, { status: "cancelled" }),
     ]);
     assert.equal(results.filter(Boolean).length, 1);
+    const restored = await Product.findById(f.product._id);
+    assert.deepEqual([restored.stock, restored.onlineStock], [6, 2]);
     assert.equal(await balanceOf(f), q.summary.payable);
     assert.equal(await Ledger.countDocuments({ user: f.user._id, type: "refund" }), 1);
     assert.equal((await Coupon.findById(coupon._id)).usedCount, 0);

@@ -1,3 +1,4 @@
+import { productOnlineStockExpression, toPublicInventory } from "@/lib/product-inventory";
 import { NextResponse } from "next/server";
 import mongoose from "mongoose";
 
@@ -81,15 +82,7 @@ export async function GET(req: Request) {
     };
 
     if (searchParams.get("inStock") === "1") {
-      baseFilter.$and = [{
-        $or: [
-          {
-            productType: "multi",
-            variants: { $elemMatch: { isActive: { $ne: false }, stock: { $gt: 0 } } },
-          },
-          { productType: { $ne: "multi" }, stock: { $gt: 0 } },
-        ],
-      }];
+      baseFilter.$expr = { $gt: [productOnlineStockExpression(), 0] };
     }
 
     if (categorySlug) {
@@ -238,7 +231,7 @@ export async function GET(req: Request) {
       ]);
 
       return NextResponse.json({
-        products,
+        products: products.map(toPublicInventory),
         total,
         page,
         limit,
@@ -281,7 +274,7 @@ export async function GET(req: Request) {
       .lean();
 
     return NextResponse.json({
-      products,
+      products: products.map(toPublicInventory),
       total,
       page,
       limit,

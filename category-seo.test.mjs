@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import ts from 'typescript';
+import * as inventory from './lib/product-inventory.ts';
 const require = createRequire(import.meta.url);
 async function load(path, dependencies = {}) {
   const source = await readFile(new URL(path, import.meta.url), 'utf8');
@@ -62,6 +63,7 @@ test('real page metadata/render preserve product URLs, links and escaped JSON-LD
   const page = await load('./app/(public)/category/[slug]/page.tsx', {
     react: { ...require('react'), cache: fn => fn },
     '@/app/components/navigation/NavigationFeedback': ({ href, children, ...props }) => require('react').createElement('a', { href, ...props }, children),
+    '@/app/components/ProductSearchInput': (await load('./app/components/ProductSearchInput.tsx')).default,
     'next/navigation': { notFound: () => { throw new Error('404'); }, permanentRedirect: value => { throw new Error('308 ' + value); } },
     '../../components/Cart': ({ game }) => require('react').createElement('a', { href: `/product/${game.slug}` }, game.title),
     '@/lib/site': { toAbsoluteUrl: path => `https://kermanatari.ir${path}` },
@@ -104,6 +106,7 @@ test('real query service scopes to published descendants, escapes text, ignores 
     '@/lib/mongodb': async () => {}, '@/model/Product': product, '@/model/Category': {}, '@/model/Comment': {},
     '@/model/Tag': { collection: { name: 'tags' }, findOne: () => ({ select: () => ({ lean: async () => ({ _id: new mongoose.Types.ObjectId('555555555555555555555555') }) }) }) },
     './category-seo': seo, '@/lib/used-console': usedConsole,
+    '@/lib/product-inventory': inventory,
   });
   await data.getCategoryProducts(rows[0]._id, rows, { page: 2, q: '.*', tag: 'tekken', sort: 'lowPrice', inStock: true });
   const pipeline = pipelines.find(p => p.some(stage => stage.$facet));
@@ -116,7 +119,9 @@ test('real query service scopes to published descendants, escapes text, ignores 
   assert.deepEqual(facet.products.slice(0,3), [{ $sort: { _listingPrice: 1, _id: -1 } }, { $skip: 12 }, { $limit: 12 }]);
   assert.deepEqual(data.listingStages()[0].$set._activeVariants.$filter.cond, { $ne: ['$$variant.isActive', false] });
   assert.deepEqual(data.listingStages()[1].$set._listingPrice.$cond[1].$min.$map.in, { $ifNull: ['$$variant.discountPrice', '$$variant.price'] });
-  assert.deepEqual(data.listingStages()[1].$set._listingStock.$cond[1], { $sum: '$_activeVariants.stock' });
+  assert.deepEqual(data.listingStages()[1].$set._listingStock.$cond[1], {
+    $sum: { $map: { input: '$_activeVariants', as: 'variant', in: inventory.onlineStockExpression('$$variant.') } },
+  });
 });
 
 test('admin SEO endpoint checks role, validates whitelist and changes only the requested category SEO', async () => {
@@ -153,6 +158,7 @@ test('products use one listing for metadata and render, reject missing pages and
   };
   const route = await load('./app/api/products/all_products/route.ts', {
     'next/server': { NextResponse: Response },
+    '@/lib/product-inventory': inventory,
     '@/lib/mongodb': async () => {},
     '@/model/Product': {
       countDocuments: async filter => { calls.count++; stockFilters.push(filter); return total; },
@@ -207,10 +213,7 @@ test('products use one listing for metadata and render, reject missing pages and
   await assert.rejects(page.generateMetadata({ searchParams: { page: '2', inStock: '1', q: 'PS5' } }), /404/);
   const stockFilter = stockFilters.at(-1);
   assert.equal(stockFilter.$or.length, 3);
-  assert.deepEqual(stockFilter.$and[0].$or, [
-    { productType: 'multi', variants: { $elemMatch: { isActive: { $ne: false }, stock: { $gt: 0 } } } },
-    { productType: { $ne: 'multi' }, stock: { $gt: 0 } },
-  ]);
+  assert.deepEqual(stockFilter.$expr, { $gt: [inventory.productOnlineStockExpression(), 0] });
   for (const page of ['0', '-1', '9007199254740992']) {
     assert.equal((await route.GET(new Request('http://localhost/api/products/all_products?page=' + page))).status, 404);
   }
@@ -228,6 +231,7 @@ test('used-console sitemap eligibility matches the listing and tracking URLs kee
     react: { ...require('react'), cache: fn => fn },
     '@/lib/mongodb': async () => {},
     '@/lib/used-console': usedConsole,
+    '@/lib/product-inventory': inventory,
     '@/model/Product': {
       exists: async filter => { existsFilter = filter; return { _id: 'eligible' }; },
       aggregate: async stages => {

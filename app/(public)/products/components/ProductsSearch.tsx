@@ -3,6 +3,7 @@
 import { FormEvent, useState } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Search, X } from "lucide-react";
+import ProductSearchInput from "@/app/components/ProductSearchInput";
 import { useProductNavigation } from "./ProductNavigation";
 
 type ProductsSearchProps = {
@@ -43,10 +44,12 @@ export default function ProductsSearch({
       aria-label="جستجو در نتایج محصولات"
     >
       <Search className="h-4 w-4 text-white" />
-      <input
-        type="search"
+      <ProductSearchInput
         value={query}
-        onChange={(event) => setQuery(event.target.value)}
+        onValueChange={setQuery}
+        maxLength={80}
+        aria-label="نام محصول، بازی یا کنسول"
+        wrapperClassName="flex-1"
         placeholder="نام محصول، بازی یا کنسول را جستجو کنید"
         className="min-h-8 w-full bg-transparent text-sm text-white placeholder:text-blue-100 outline-none"
       />
