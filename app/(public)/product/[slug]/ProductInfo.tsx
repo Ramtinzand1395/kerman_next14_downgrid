@@ -1,9 +1,12 @@
 "use client";
 
 import { reportLabels } from "@/lib/used-console";
+import { isRetiredGamingCategory } from "@/lib/catalog/category-seo";
 import { Truck, RotateCcw, Box, Store } from "lucide-react";
 import Link from "@/app/components/navigation/NavigationFeedback";
-import { Comment, Product } from "@/types";
+import { Product } from "@/types";
+import { publishedReviewRating } from "@/lib/product-reviews";
+import RatingStars from "../../components/RatingStars";
 import AddToCart from "./AddToCart";
 import {
   calculateDiscountPercent,
@@ -37,10 +40,7 @@ export const ProductInfo = ({ product: propProduct }: ProductInfoProps) => {
 
   const product = propProduct || contextProduct;
 
-  const rating = product.comments?.length
-    ? product.comments.reduce((t: number, c: Comment) => t + c.rating, 0) /
-      product.comments.length
-    : 0;
+  const rating = publishedReviewRating(product.comments);
 
   return (
     <div className="flex flex-col h-full">
@@ -48,7 +48,7 @@ export const ProductInfo = ({ product: propProduct }: ProductInfoProps) => {
       <div className="flex items-center gap-2 text-sm text-indigo-600 font-medium mb-2">
         {product.brand ? <span>{product.brand}</span> : null}
         <span className="text-gray-300">/</span>
-        {product.category?._id && (
+        {product.category?._id && !isRetiredGamingCategory(product.category.slug) && !isRetiredGamingCategory(product.category.name) && (
           <Link
             href={`/category/${encodeURIComponent(product.category.slug)}`}
             className="hover:underline"
@@ -69,21 +69,12 @@ export const ProductInfo = ({ product: propProduct }: ProductInfoProps) => {
       {/* Rating & Reviews */}
       <div className="flex items-center gap-4 mb-6 border-b border-gray-100 pb-6">
         <div className="flex items-center gap-0 sm:gap-2 text-sm">
-          {[1, 2, 3, 4, 5].map((i) => (
-            <span
-              key={i}
-              className={`text-lg ${
-                rating >= i ? "text-yellow-400" : "text-gray-300"
-              }`}
-            >
-              ★
-            </span>
-          ))}
+          {rating && <RatingStars value={rating.ratingValue} />}
           <span className="text-gray-500">
-            {product.comments?.length ? rating.toFixed(1) : "بدون امتیاز"}
+            {rating ? rating.ratingValue.toFixed(1) : "بدون امتیاز"}
           </span>
           <span className="text-gray-400">
-            ({product.comments?.length || 0} نظر)
+            ({rating?.reviewCount || 0} امتیاز)
           </span>
         </div>
         <div className="h-4 w-px bg-gray-300"></div>

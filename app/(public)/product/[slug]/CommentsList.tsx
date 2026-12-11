@@ -1,9 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { MessageCircleMore, Star, ThumbsUp, UserCircle2 } from "lucide-react";
+import { MessageCircleMore, ThumbsUp, UserCircle2 } from "lucide-react";
 import { Comment } from "@/types";
-import { formatPrice } from "@/helpers/Price";
+import RatingStars from "../../components/RatingStars";
 import ProductComments from "../../components/ProductComments";
 
 interface CommentsListProps {
@@ -78,7 +78,7 @@ export const CommentsList = ({
                     </div>
                   </div>
 
-                  {comment.verified && (
+                  {comment.verifiedBuyer && (
                     <span className="mr-2 px-2 py-0.5 bg-emerald-50 text-emerald-600 text-[10px] rounded-full border border-emerald-100 font-medium">
                       خریدار
                     </span>
@@ -86,10 +86,7 @@ export const CommentsList = ({
                 </div>
 
                 <div className="flex items-center bg-yellow-50 px-2 py-1 rounded-lg border border-yellow-100">
-                  <span className="text-sm font-bold text-yellow-700 ml-1 pt-1">
-                    {formatPrice(comment.rating)}
-                  </span>
-                  <Star className="w-3 h-3 text-yellow-500 fill-current" />
+                  <RatingStars value={comment.rating || 0} />
                 </div>
               </div>
 

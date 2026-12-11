@@ -13,6 +13,8 @@ import ProductImage from "@/app/components/ProductImage";
 import { tomanToIrr } from "@/lib/currency";
 import TrackProductView from "./TrackProductView";
 import { merchantReturnPolicyId, normalizeProductCategory } from "@/lib/merchantSchema";
+import { publishedReviewRating } from "@/lib/product-reviews";
+import { GET as getProductResponse } from "@/app/api/products/[slug]/route";
 import {
   getRelatedProducts,
   type RelatedProduct,
@@ -57,9 +59,7 @@ const getProduct = cache(async (slug: string): Promise<ProductResponse> => {
   let res: Response;
 
   try {
-    res = await fetch(`${SITE_URL}/api/products/${slug}`, {
-      cache: "no-store",
-    });
+    res = await getProductResponse(new Request(SITE_URL), { params: { slug } });
   } catch {
     throw new ProductRequestError("ارتباط با سرویس محصول برقرار نشد.");
   }
@@ -195,6 +195,7 @@ export default async function ProductPage({
   const { relatedProducts } = await loadRelatedProducts(product._id || product.id);
   const finalPrice = product.discountPrice ?? product.price;
   const productUrl = toAbsoluteUrl(`/product/${product.slug}`);
+  const aggregateRating = publishedReviewRating(product.comments);
 
   const activeVariants = (product.variants || []).filter(
     (v: any) => v.isActive !== false,
@@ -257,18 +258,7 @@ export default async function ProductPage({
                 : "https://schema.org/OutOfStock",
             url: productUrl,
           },
-    aggregateRating:
-      product.comments?.length > 0
-        ? {
-            "@type": "AggregateRating",
-            ratingValue:
-              product.comments.reduce(
-                (sum, comment) => sum + comment.rating,
-                0,
-              ) / product.comments.length,
-            reviewCount: product.comments.length,
-          }
-        : undefined,
+    aggregateRating: aggregateRating ? { "@type": "AggregateRating", ...aggregateRating } : undefined,
     additionalProperty: product.specifications?.flatMap((section) =>
       (section.items || []).map((item) => ({
         "@type": "PropertyValue",
