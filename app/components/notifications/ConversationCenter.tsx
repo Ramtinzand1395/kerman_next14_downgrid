@@ -5,6 +5,8 @@ import { CheckCircle2, Loader2, MessageCircle, Plus, RefreshCcw, Search, Send, U
 import { CONTACT_LIMITS } from "@/validations/contactValidation";
 import { toast } from "react-toastify";
 import { useSearchParams } from "next/navigation";
+import Link from "@/app/components/navigation/NavigationFeedback";
+import { profileRoute } from "@/lib/profileRoutes";
 
 type Conversation = {
   _id: string;
@@ -49,8 +51,13 @@ export default function ConversationCenter({ admin = false }: { admin?: boolean 
   const [sending, setSending] = useState(false);
   const [orders, setOrders] = useState<OrderOption[]>([]);
 
-  const [composing, setComposing] = useState(false);
-  const [draft, setDraft] = useState({ subject: "", message: "", orderId: "" });
+  const appointmentHelp = !admin && searchParams.get("topic") === "appointment";
+  const [composing, setComposing] = useState(appointmentHelp);
+  const [draft, setDraft] = useState({
+    subject: appointmentHelp ? "راهنمای دریافت نوبت و نصب بازی" : "",
+    message: "",
+    orderId: "",
+  });
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState("");
   const request = useRef<{ values: string; id: string } | undefined>(undefined);
@@ -205,6 +212,7 @@ export default function ConversationCenter({ admin = false }: { admin?: boolean 
       </div>
       {!admin && composing && (
         <form onSubmit={createConversation} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4">
+          {appointmentHelp && <Link href={profileRoute("appointments")} className="inline-block text-sm font-bold text-blue-900">بازگشت به دریافت نوبت</Link>}
           <fieldset disabled={creating} className="min-w-0 space-y-4">
             <div className="grid gap-4 md:grid-cols-2">
               <label className="min-w-0 text-sm text-slate-700">موضوع

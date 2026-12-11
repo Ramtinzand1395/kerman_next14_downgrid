@@ -760,6 +760,16 @@ export default function GameOrderSelector({
 
       <div className="grid min-w-0 grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">
         <div ref={wizardTopRef} tabIndex={-1} className="min-w-0 scroll-mt-28 rounded-3xl border border-slate-200 bg-white p-4 shadow-sm outline-none md:p-6">
+          <aside className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-blue-100 bg-blue-50 p-4">
+            <div>
+              <h2 className="text-sm font-bold text-blue-950">بازی موردنظرت رو پیدا نمی‌کنی؟</h2>
+              <p className="mt-1 text-sm leading-6 text-slate-700">اگه بازی موردنظرت توی لیست نیست یا برای ثبت سفارش مشکلی داری، به پشتیبانی کرمان آتاری پیام بده تا راهنماییت کنیم.</p>
+            </div>
+            <Link href={profileRoute("conversations", { topic: "appointment" })} onClick={persistDraft}
+              className="rounded-xl bg-blue-900 px-4 py-2 text-sm font-bold text-white">
+              ارسال پیام به پشتیبانی
+            </Link>
+          </aside>
           <AnimatePresence mode="wait" initial={false}>
             <motion.div
               key={step}
