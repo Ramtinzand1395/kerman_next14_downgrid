@@ -14,6 +14,8 @@ export const PROFILE_STEPS = {
 
 export type ProfileSection = keyof typeof PROFILE_STEPS;
 
+export const serviceCheckoutPath = (id: string) => `/my-profile/game-orders/${id}/checkout`;
+
 export function profileRoute(
   section: ProfileSection,
   params: Record<string, string | null | undefined> = {},

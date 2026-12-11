@@ -181,7 +181,14 @@ export type AppointmentItem = {
   customerSummary?: CustomerHistorySummary;
   rewardSummary?: AdminRewardSummary;
   history?: AppointmentHistoryItem[];
-  payment?: { status: "unpaid" | "initiating" | "pending" | "paid" | "failed"; amount?: number; refId?: string; paidAt?: string };
+  payment?: {
+    status: "unpaid" | "initiating" | "pending" | "paid" | "failed";
+    amount?: number;
+    refId?: string;
+    paidAt?: string;
+    walletPaidAmount?: number;
+    gatewayPaidAmount?: number;
+  };
   completedAt?: string | null;
   createdAt?: string;
   storeOrderRegisteredAt?: string | null;

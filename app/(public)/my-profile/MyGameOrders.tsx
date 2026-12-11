@@ -9,6 +9,7 @@ import { isCopyCourierInstallation } from "@/lib/appointments/games";
 import { COURIER_RETURN_DELIVERY_STAGES, courierReturnDeliveryProgress, courierStatusAfterService } from "@/lib/appointments/courier-policy";
 import type { AppointmentItem } from "@/types/appointments";
 import { ButtonLoading, Skeleton } from "@/app/components/loading/LoadingSystem";
+import { serviceCheckoutPath } from "@/lib/profileRoutes";
 
 
 const statusLabel: Record<string, string> = {
@@ -60,7 +61,6 @@ function dateTime(value: string) {
 export default function MyGameOrders() {
   const search = useSearchParams();
   const paymentResult = search.get("servicePayment");
-  const [paying, setPaying] = useState("");
   const [appointments, setAppointments] = useState<AppointmentItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -120,20 +120,6 @@ export default function MyGameOrders() {
       setWorking("");
     }
   };
-
-  async function pay(appointmentId: string) {
-    setPaying(appointmentId);
-    setError("");
-    try {
-      const response = await fetch(`/api/profile/appointments/${appointmentId}/payment`, { method: "POST" });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "پرداخت آماده نشد؛ دوباره تلاش کنید.");
-      window.location.assign(result.data.url);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "اتصال به درگاه برقرار نشد.");
-      setPaying("");
-    }
-  }
 
   if (loading) {
     return <div role="status" aria-busy="true" className="grid gap-4 xl:grid-cols-2"><span className="sr-only">در حال دریافت نوبت‌ها…</span>{Array.from({ length: 4 }).map((_, index) => <div key={index} aria-hidden="true" className="rounded-3xl border border-slate-200 bg-white p-4"><Skeleton className="h-12 w-full rounded-xl" /><Skeleton className="mt-4 h-5 w-3/4 rounded" /><Skeleton className="mt-3 h-20 w-full rounded-xl" /></div>)}</div>;
@@ -201,7 +187,7 @@ export default function MyGameOrders() {
                         : "هزینه پس از بررسی مشخص می‌شود"}
                     </span>
                     {item.payment?.status === "paid" ? <span className="text-xs font-bold text-emerald-700">پرداخت موفق{item.payment.refId ? ` · کد پیگیری ${item.payment.refId}` : ""}</span> : item.status === "completed" && item.pricing?.known && Number(item.pricing.finalAmount) > 0 ? (
-                      <button type="button" disabled={Boolean(paying)} onClick={() => void pay(item._id)} className="rounded-xl bg-blue-800 px-4 py-2 text-xs font-bold text-white disabled:opacity-50">{paying === item._id ? <ButtonLoading label="اتصال به درگاه…" /> : "پرداخت آنلاین"}</button>
+                      <Link href={serviceCheckoutPath(item._id)} className="rounded-xl bg-blue-800 px-4 py-2 text-xs font-bold text-white">پرداخت آنلاین</Link>
                     ) : null}
                     {cancellable && (
                       <button type="button" disabled={working === item._id} onClick={() => void cancel(item._id)} className="rounded-xl border border-rose-200 px-3 py-2 text-xs font-bold text-rose-700 disabled:opacity-50">

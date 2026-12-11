@@ -65,7 +65,7 @@ const TempPaymentSchema = new mongoose.Schema(
     // هدف پرداخت: سفارش فروشگاه یا شارژ کیف پول
     purpose: {
       type: String,
-      enum: ["order", "wallet_charge", "hybrid_checkout"],
+      enum: ["order", "wallet_charge", "hybrid_checkout", "appointment_checkout"],
       default: "order",
       index: true,
     },
@@ -76,6 +76,7 @@ const TempPaymentSchema = new mongoose.Schema(
       default: null,
     },
     hybridAttempt: { type: mongoose.Schema.Types.ObjectId, ref: "HybridCheckout" },
+    appointment: { type: mongoose.Schema.Types.ObjectId, ref: "Appointment" },
     address: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Address",

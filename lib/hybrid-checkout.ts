@@ -1,6 +1,7 @@
 import { Types, type ClientSession } from "mongoose";
 import { createHash, randomUUID } from "node:crypto";
 import { parseAnalyticsSession } from "@/lib/analytics/ecommerce";
+import { findCheckoutAppointment, isPayableAppointment, servicePaymentLock, servicePaymentSnapshot } from "@/lib/appointments/checkout";
 import { priceCheckout, type CheckoutPayload } from "@/lib/checkout-pricing";
 import { splitCheckout } from "@/lib/hybrid-checkout-policy";
 import { releaseCoupon, reserveCheckoutCoupon } from "@/lib/loyalty/coupon.service";
@@ -19,6 +20,9 @@ import { tracksStoreStock } from "@/lib/product-inventory";
 import { adjustProductInventoriesWithCatalogChange, InventoryAdjustmentUnavailableError, runCatalogTransaction } from "@/lib/pos/catalog-outbox";
 import { smsProductOrderPaid } from "@/lib/sms/order-patterns";
 import HybridCheckout from "@/model/HybridCheckout";
+import Appointment from "@/model/Appointment";
+import { notifyAdmins, notifyUser } from "@/lib/notifications/service";
+import { profileRoute } from "@/lib/profileRoutes";
 import Wallet from "@/model/Loyalty Club/Wallet";
 import WalletLog from "@/model/Loyalty Club/WalletLog";
 import { recoverCashbackFromRefund, reverseOrderLoyalty, type LoyaltyReviewItem } from "@/lib/loyalty/cancellation.service";
@@ -35,6 +39,10 @@ const activeStates: Attempt["status"][] = ["reserved", "awaiting_gateway"];
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const attemptId = (userId: string, requestId: string) => new Types.ObjectId(hash(userId + ":" + requestId).slice(0, 24));
 type Attempt = NonNullable<Awaited<ReturnType<typeof findAttempt>>>;
+type PaymentPayload = CheckoutPayload | { appointmentId: string };
+const serviceId = (payload: PaymentPayload) => "appointmentId" in payload ? payload.appointmentId : undefined;
+const checkoutInProgress = () => new HybridCheckoutError("SERVICE_PAYMENT_IN_PROGRESS", 409, "پرداخت خدمات در حال بررسی است. وضعیت را دوباره بررسی کنید.");
+const legacyInitiationCutoff = () => new Date(Date.now() - 120_000);
 
 function findAttempt(id: Types.ObjectId, session?: ClientSession) {
   return HybridCheckout.findById(id).session(session ?? null).lean();
@@ -50,8 +58,33 @@ export async function releaseExpiredHybridCheckouts(userId: string) {
   for (const attempt of attempts) await resolveUnfulfilled(attempt._id, "expired", true);
 }
 
-export async function quoteHybridCheckout(userId: string, payload: CheckoutPayload, session?: ClientSession, useWallet = true) {
-  const snapshot = await priceCheckout(userId, payload, session);
+export async function quoteHybridCheckout(userId: string, payload: PaymentPayload, session?: ClientSession, useWallet = true) {
+  const appointmentId = serviceId(payload);
+  const appointment = appointmentId ? await findCheckoutAppointment(appointmentId, userId, session) : null;
+  if ("appointmentId" in payload) {
+    if (!appointment) throw new HybridCheckoutError("SERVICE_NOT_FOUND", 404, "درخواست خدمات پیدا نشد.");
+    if (!isPayableAppointment(appointment) || appointment.payment?.status === "paid") {
+      throw new HybridCheckoutError("SERVICE_NOT_PAYABLE", 409, "این درخواست در حال حاضر قابل پرداخت نیست.");
+    }
+    const staleLegacyInitiation = appointment.payment?.status === "initiating" && !appointment.payment.authority
+      && appointment.payment.startedAt && appointment.payment.startedAt < legacyInitiationCutoff();
+    if (["pending", "initiating"].includes(appointment.payment?.status) && !staleLegacyInitiation) {
+      const current = appointment.payment.checkoutAttempt ? await findAttempt(appointment.payment.checkoutAttempt, session) : null;
+      if (!session && current && current.serviceRequestId && String(current.appointment) === appointmentId
+        && String(current.user) === userId && activeStates.includes(current.status) && current.expiresAt > new Date()) {
+        const summary = summarizeOrderMoney(current.snapshot);
+        const { walletAmount, gatewayAmount } = current;
+        return {
+          quote: { walletAmount, gatewayAmount, summary, confirmation: current.confirmation, requestId: current.serviceRequestId,
+            adjusted: false, blocked: false, availableBalance: walletAmount, postPurchaseBalance: 0,
+            minimum: checkoutGatewayMinimum(), walletActive: true },
+          snapshot: current.snapshot, wallet: null, now: new Date(),
+        };
+      }
+      throw checkoutInProgress();
+    }
+  }
+  const snapshot = appointment ? servicePaymentSnapshot(appointment) : await priceCheckout(userId, payload as CheckoutPayload, session);
   const wallet = await Wallet.findOne({ user: userId }).session(session ?? null);
   const now = new Date();
   const availableBalance = walletAvailable(wallet, now);
@@ -60,7 +93,7 @@ export async function quoteHybridCheckout(userId: string, payload: CheckoutPaylo
   split.postPurchaseBalance = availableBalance - split.walletAmount;
   const summary = summarizeOrderMoney(snapshot);
   const confirmation = hash(JSON.stringify({
-    userId, address: snapshot.addressSnapshot, shipping: snapshot.shipping, coupon: snapshot.couponCode,
+    userId, appointmentId, address: snapshot.addressSnapshot, shipping: snapshot.shipping, coupon: snapshot.couponCode,
     items: snapshot.items.map((item) => [
       String(item.product), String(item.variantId ?? ""), item.quantity, item.price, item.discountPrice,
     ]).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
@@ -84,16 +117,8 @@ function orderInventoryLines(items: readonly { product: unknown; variantId?: unk
   return quantities;
 }
 
-async function createPaidOrder(attempt: Attempt, session: ClientSession) {
+async function createPaidProductOrder(attempt: Attempt, verifiedAt: Date, session: ClientSession) {
   const { couponItems: _couponItems, ...snapshot } = attempt.snapshot;
-  const verifiedAt = new Date();
-  if (attempt.expiresAt <= verifiedAt) throw expired();
-  if (attempt.walletAmount + attempt.gatewayAmount !== snapshot.finalPrice
-    || walletTomanToRial(attempt.gatewayAmount) !== attempt.gatewayRial
-    || (attempt.gatewayAmount > 0 && (!attempt.authority || !attempt.gatewayVerifiedAt))) {
-    throw new Error("HYBRID_PAYMENT_SNAPSHOT_INCONSISTENT");
-  }
-
   const orderId = attempt._id;
   const adjusted = await adjustProductInventoriesWithCatalogChange([...orderInventoryLines(snapshot.items)].map(([key, item]) => ({
     productId: item.productId, variantId: item.variantId, quantityDelta: -item.quantity,
@@ -113,28 +138,57 @@ async function createPaidOrder(attempt: Attempt, session: ClientSession) {
     ...(attempt.analyticsSession ? { purchaseAnalytics: { session: attempt.analyticsSession, nextAttemptAt: verifiedAt } } : {}),
     ...buildOrderIdentifiers(orderId),
   }], { session });
+  await User.updateOne({ _id: attempt.user }, { $addToSet: { orders: orderId } }, { session });
+}
+
+async function settleCheckout(attempt: Attempt, session: ClientSession) {
+  const { _id: id, snapshot, appointment } = attempt;
+  const verifiedAt = new Date();
+  if (attempt.expiresAt <= verifiedAt) throw expired();
+  if (attempt.walletAmount + attempt.gatewayAmount !== snapshot.finalPrice
+    || walletTomanToRial(attempt.gatewayAmount) !== attempt.gatewayRial
+    || (attempt.gatewayAmount > 0 && (!attempt.authority || !attempt.gatewayVerifiedAt))) {
+    throw new Error("HYBRID_PAYMENT_SNAPSHOT_INCONSISTENT");
+  }
+
+  if (appointment) {
+    const updated = await Appointment.updateOne({
+      ...servicePaymentLock(appointment, attempt.user, id), status: "completed",
+      "pricing.finalAmount": snapshot.finalPrice,
+    }, { $set: {
+      "payment.status": "paid", "payment.paidAt": verifiedAt,
+      "payment.walletPaidAmount": attempt.walletAmount, "payment.gatewayPaidAmount": attempt.gatewayAmount,
+      ...(attempt.authority ? { "payment.authority": attempt.authority } : {}),
+      ...(attempt.paymentRefId ? { "payment.refId": String(attempt.paymentRefId) } : {}),
+    } }, { session });
+    if (!updated.matchedCount) throw expired();
+  } else {
+    await createPaidProductOrder(attempt, verifiedAt, session);
+  }
   const debit = attempt.walletAmount && await WalletTransaction.findOneAndUpdate(
-    { reservationId: orderId, idempotencyKey: "hybrid-debit:" + orderId, status: "pending", amount: attempt.walletAmount },
-    { $set: { status: "completed", ref: { kind: "Order", item: orderId } } },
+    { reservationId: id, idempotencyKey: "hybrid-debit:" + id, status: "pending", amount: attempt.walletAmount },
+    { $set: { status: "completed", ref: appointment
+      ? { kind: "Appointment", item: appointment }
+      : { kind: "Order", item: id } } },
     { session, returnDocument: "after" },
   );
   if (attempt.walletAmount && !debit) throw new Error("HYBRID_DEBIT_MISSING");
   const completed = await HybridCheckout.updateOne(
-    { _id: orderId, status: { $in: activeStates } },
+    { _id: id, status: { $in: activeStates } },
     { $set: { status: "completed", nextEffectsAt: verifiedAt } }, { session },
   );
   if (!completed.matchedCount) throw new Error("HYBRID_RESERVATION_CHANGED");
   if (attempt.authority) {
-    await TempPayment.updateOne({ authority: attempt.authority, hybridAttempt: orderId },
+    await TempPayment.updateOne({ authority: attempt.authority, hybridAttempt: id },
       { $set: { status: "completed" } }, { session });
   }
-  await User.updateOne({ _id: attempt.user }, { $addToSet: { orders: orderId } }, { session });
 }
 
 const expired = () => new HybridCheckoutError("RESERVATION_EXPIRED", 409, "مهلت پرداخت این سفارش پایان یافته است.");
 
-async function reserve(userId: string, requestId: string, confirmation: string, payload: CheckoutPayload, useWallet: boolean, walletOnlyRequest?: string) {
+async function reserve(userId: string, requestId: string, confirmation: string, payload: PaymentPayload, useWallet: boolean, walletOnlyRequest?: string) {
   const id = attemptId(userId, requestId);
+  const appointment = serviceId(payload);
   try {
     return await runCatalogTransaction(async (session) => {
       const existing = await findAttempt(id, session);
@@ -147,8 +201,11 @@ async function reserve(userId: string, requestId: string, confirmation: string, 
         throw new HybridCheckoutError("WALLET_INSUFFICIENT", 402, "موجودی قابل استفاده کیف پول کافی نیست.");
       }
       if (quote.blocked) throw new HybridCheckoutError("GATEWAY_MINIMUM", 409, "مانده سفارش کمتر از حداقل مبلغ درگاه است.");
-      if (snapshot.finalPrice && (!quote.walletAmount || !wallet)) {
+      if (!appointment && snapshot.finalPrice && (!quote.walletAmount || !wallet)) {
         throw new HybridCheckoutError("GATEWAY_ONLY", 409, "پرداخت این سفارش از طریق درگاه انجام می‌شود.");
+      }
+      if (appointment && quote.walletAmount && quote.gatewayAmount && process.env.HYBRID_CHECKOUT_ENABLED !== "true") {
+        throw new HybridCheckoutError("HYBRID_DISABLED", 503, "پرداخت ترکیبی موقتاً در دسترس نیست. پرداخت با درگاه را انتخاب کنید.");
       }
       const merchant = quote.gatewayAmount ? walletMerchant() : null;
       if (quote.gatewayAmount && (!merchant || !walletCallbackUrl())) {
@@ -158,6 +215,17 @@ async function reserve(userId: string, requestId: string, confirmation: string, 
       if (quote.walletAmount && !funds) throw new HybridCheckoutError("QUOTE_CHANGED", 409, "موجودی کیف پول تغییر کرده است.");
       const expiresAt = new Date(Math.min(now.getTime() + holdDurationMs,
         ...(funds?.credits ?? []).map((credit) => credit.expiresAt.getTime())));
+      if (appointment) {
+        const locked = await Appointment.updateOne({
+          _id: appointment, user: userId, reservationFinalizedAt: { $ne: null }, status: "completed",
+          "pricing.known": true, "pricing.finalAmount": snapshot.finalPrice,
+          $or: [
+            { "payment.status": { $in: [null, "unpaid", "failed"] } },
+            { "payment.status": "initiating", "payment.authority": null, "payment.startedAt": { $lt: legacyInitiationCutoff() } },
+          ],
+        }, { $set: { payment: { status: "pending", amount: snapshot.finalPrice, startedAt: now, checkoutAttempt: id } } }, { session });
+        if (!locked.matchedCount) throw checkoutInProgress();
+      }
 
       if (snapshot.couponCode && !await reserveCheckoutCoupon({
         code: snapshot.couponCode, userId, orderId: String(id), orderAmount: snapshot.totalPrice,
@@ -185,9 +253,11 @@ async function reserve(userId: string, requestId: string, confirmation: string, 
         _id: id, user: userId, wallet: wallet?._id, confirmation, walletOnlyRequest, snapshot, status: "reserved",
         walletAmount: quote.walletAmount, gatewayAmount: quote.gatewayAmount,
         gatewayRial: walletTomanToRial(quote.gatewayAmount), credits: funds?.credits ?? [], expiresAt,
-        merchantFingerprint: merchant?.fingerprint, analyticsSession: parseAnalyticsSession(payload.analytics),
+        merchantFingerprint: merchant?.fingerprint,
+        ...(appointment ? { appointment, serviceRequestId: requestId }
+          : { analyticsSession: parseAnalyticsSession((payload as CheckoutPayload).analytics) }),
       }], { session });
-      if (!attempt.gatewayAmount) await createPaidOrder(attempt.toObject(), session);
+      if (!attempt.gatewayAmount) await settleCheckout(attempt.toObject(), session);
       return { ...attempt.toObject(), status: attempt.gatewayAmount ? attempt.status : "completed" as const };
     });
   } catch (error) {
@@ -221,6 +291,11 @@ async function restoreWallet(attempt: Attempt, amount: number, gatewayRefund: nu
 }
 
 async function releaseFunds(attempt: Attempt, reason: string, session: ClientSession) {
+  if (attempt.appointment && !attempt.gatewayVerifiedAt) {
+    await Appointment.updateOne(servicePaymentLock(attempt.appointment, attempt.user, attempt._id),
+      { $set: { "payment.status": "failed" } }, { session });
+  }
+  if (!attempt.walletAmount) return;
   const balance = await restoreWallet(attempt, attempt.walletAmount, 0, session);
   const debit = await WalletTransaction.findOneAndUpdate({
     reservationId: attempt._id, idempotencyKey: "hybrid-debit:" + attempt._id, status: "pending",
@@ -277,20 +352,22 @@ export async function startWalletOnlyCheckout(userId: string, key: string, expec
   return { orderId: String(attempt._id) };
 }
 
-export async function startHybridCheckout(userId: string, requestId: string, confirmation: string, payload: CheckoutPayload, useWallet = true) {
+export async function startHybridCheckout(userId: string, requestId: string, confirmation: string, payload: PaymentPayload, useWallet = true) {
+  const appointment = serviceId(payload);
   let attempt = await findAttempt(attemptId(userId, requestId));
   if (!attempt) {
-    if (process.env.HYBRID_CHECKOUT_ENABLED !== "true") {
+    if (!appointment && process.env.HYBRID_CHECKOUT_ENABLED !== "true") {
       throw new HybridCheckoutError("HYBRID_DISABLED", 503, "پرداخت ترکیبی موقتاً در دسترس نیست.");
     }
     attempt = await reserve(userId, requestId, confirmation, payload, useWallet);
   }
-  if (String(attempt.user) !== userId || attempt.confirmation !== confirmation) {
+  if (String(attempt.user) !== userId || attempt.confirmation !== confirmation
+    || (attempt.appointment ? String(attempt.appointment) : undefined) !== appointment) {
     throw new HybridCheckoutError("REQUEST_CONFLICT", 409, "شناسه پرداخت قبلاً برای مبلغ دیگری استفاده شده است.");
   }
   if (attempt.status === "completed") {
     await runHybridEffects(attempt._id).catch(reportEffectsFailure);
-    return { orderId: String(attempt._id) };
+    return appointment ? { appointmentId: appointment } : { orderId: String(attempt._id) };
   }
   if (!activeStates.includes(attempt.status) || attempt.expiresAt <= new Date()) {
     if (activeStates.includes(attempt.status)) await resolveUnfulfilled(attempt._id, "expired", true);
@@ -314,7 +391,7 @@ export async function startHybridCheckout(userId: string, requestId: string, con
   const leased = { _id: attempt._id, status: "reserved" as const, authority: null, leaseId };
   const gateway = await callWalletGateway("request", {
     merchant_id: merchant.id, amount: attempt.gatewayRial, currency: "IRR",
-    callback_url: callback, description: "پرداخت مانده سفارش کرمان آتاری",
+    callback_url: callback, description: appointment ? "پرداخت خدمات کرمان آتاری" : "پرداخت مانده سفارش کرمان آتاری",
   }).catch(() => null);
   const authority = gateway?.data?.authority;
   if (!gateway?.ok || gateway.code !== 100 || gateway.data?.code !== 100
@@ -337,7 +414,8 @@ export async function startHybridCheckout(userId: string, requestId: string, con
     if (!bound.matchedCount) throw expired();
     const { couponItems: _couponItems, ...snapshot } = attempt.snapshot;
     await TempPayment.create([{
-      ...snapshot, authority, userId, purpose: "hybrid_checkout", hybridAttempt: attempt._id,
+      ...snapshot, authority, userId, purpose: appointment ? "appointment_checkout" : "hybrid_checkout",
+      appointment: attempt.appointment, hybridAttempt: attempt._id,
       gatewayAmount: attempt.gatewayRial, status: "initiated", analyticsSession: attempt.analyticsSession,
     }], { session });
   });
@@ -353,7 +431,7 @@ async function settleVerified(id: Types.ObjectId) {
         return attempt.status;
       }
       if (!activeStates.includes(attempt.status) || attempt.expiresAt <= new Date()) throw expired();
-      await createPaidOrder(attempt, session);
+      await settleCheckout(attempt, session);
       return "completed";
     });
     if (status === "completed") await runHybridEffects(id).catch(reportEffectsFailure);
@@ -373,31 +451,33 @@ async function settleVerified(id: Types.ObjectId) {
 }
 
 export async function verifyHybridCheckout(authority: string, status: string) {
-  const payment = await TempPayment.findOne({ authority, purpose: "hybrid_checkout" }).lean();
+  const payment = await TempPayment.findOne({ authority, purpose: { $in: ["hybrid_checkout", "appointment_checkout"] } }).lean();
   if (!payment) return null;
   const id = payment.hybridAttempt as Types.ObjectId;
   const attempt = id ? await findAttempt(id) : null;
   if (!attempt || attempt.authority !== authority || String(attempt.user) !== String(payment.userId)
+    || String(attempt.appointment ?? "") !== String(payment.appointment ?? "")
     || payment.gatewayAmount !== attempt.gatewayRial || attempt.gatewayRial !== walletTomanToRial(attempt.gatewayAmount)) {
     return { status: "pending", id: null };
   }
+  const appointmentId = attempt.appointment?.toString();
   if (attempt.status === "completed") {
     await runHybridEffects(id).catch(reportEffectsFailure);
-    return { status: "completed", id };
+    return { status: "completed", id, appointmentId };
   }
-  if (attempt.status === "refund_required" || attempt.status === "refunded") return { status: "refund_required", id };
+  if (attempt.status === "refund_required" || attempt.status === "refunded") return { status: "refund_required", id, appointmentId };
   try {
     if (!attempt.gatewayVerifiedAt) {
-      if (status !== "OK" && status !== "NOK") return { status: "pending", id };
+      if (status !== "OK" && status !== "NOK") return { status: "pending", id, appointmentId };
       const merchant = walletMerchant();
-      if (!merchant || merchant.fingerprint !== attempt.merchantFingerprint) return { status: "pending", id };
+      if (!merchant || merchant.fingerprint !== attempt.merchantFingerprint) return { status: "pending", id, appointmentId };
       const gateway = await callWalletGateway("verify", {
         merchant_id: merchant.id, amount: attempt.gatewayRial, authority,
       }).catch(() => null);
-      if (gateway?.code === -51 && gateway.status < 500) return { status: await resolveUnfulfilled(id, status === "NOK" ? "cancelled" : "gateway_unpaid"), id };
+      if (gateway?.code === -51 && gateway.status < 500) return { status: await resolveUnfulfilled(id, status === "NOK" ? "cancelled" : "gateway_unpaid"), id, appointmentId };
       if (!gateway?.ok || gateway.code !== gateway.data?.code || (gateway.code !== 100 && gateway.code !== 101)
         || (gateway.data?.amount !== undefined && gateway.data.amount !== attempt.gatewayRial)) {
-        return { status: "pending", id };
+        return { status: "pending", id, appointmentId };
       }
       const paymentRefId = Number(gateway.data?.ref_id);
       await HybridCheckout.updateOne({ _id: id, authority, gatewayVerifiedAt: null }, { $set: {
@@ -405,10 +485,10 @@ export async function verifyHybridCheckout(authority: string, status: string) {
         ...(Number.isSafeInteger(paymentRefId) && paymentRefId > 0 ? { paymentRefId } : {}),
       } });
     }
-    return { status: await settleVerified(id), id };
+    return { status: await settleVerified(id), id, appointmentId };
   } catch (error) {
     console.error("[hybrid-checkout] callback will be retried", error instanceof Error ? error.name : "unknown");
-    return { status: "pending", id };
+    return { status: "pending", id, appointmentId };
   }
 }
 
@@ -419,6 +499,24 @@ const reportEffectsFailure = (error: unknown) => console.error(
 async function runHybridEffects(id: Types.ObjectId) {
   const attempt = await findAttempt(id);
   if (attempt?.status !== "completed" || attempt.effectsCompletedAt) return;
+  if (attempt.appointment) {
+    const appointment = await Appointment.findOne({ _id: attempt.appointment, "payment.checkoutAttempt": id, "payment.status": "paid" })
+      .select("trackingCode").lean();
+    if (!appointment) return;
+    const common = {
+      title: "پرداخت خدمات انجام شد",
+      message: `پرداخت درخواست ${appointment.trackingCode} ثبت شد.`,
+      type: "REQUEST_STATUS_CHANGED" as const, category: "request" as const,
+      entityType: "Appointment", entityId: attempt.appointment, eventKey: `APPOINTMENT_PAID:${attempt.appointment}:${id}`,
+    };
+    await Promise.all([
+      notifyUser({ ...common, userId: attempt.user, link: profileRoute("orders", { ordersTab: "games" }) }),
+      notifyAdmins({ ...common, link: "/dashboard/appointments" }),
+    ]);
+    await HybridCheckout.updateOne({ _id: id, effectsCompletedAt: null },
+      { $set: { effectsCompletedAt: new Date() }, $unset: { nextEffectsAt: 1 } });
+    return;
+  }
   const order = await Order.findOne({ _id: id, paymentStatus: "paid", status: { $ne: "cancelled" } }).lean();
   if (!order) return;
   await Promise.all([

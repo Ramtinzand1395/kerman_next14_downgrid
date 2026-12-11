@@ -18,8 +18,7 @@ export async function POST(_req: Request, { params }: { params: { id: string } |
   if (!appointment) return fail("درخواست پیدا نشد", 404);
 
   // Courier SMS belongs to the ready transition. The payment endpoint only reports its recorded status.
-  const authority = appointment.payment?.authority;
-  const eventKey = `APPOINTMENT_PAYMENT_LINK:${id}:${authority}`;
+  const eventKey = `APPOINTMENT_PAYMENT_LINK:${id}:${appointment.pricing.finalAmount}`;
   const [notification, sms] = await Promise.allSettled([
     notifyUser({
       userId: appointment.user,
@@ -29,7 +28,7 @@ export async function POST(_req: Request, { params }: { params: { id: string } |
       category: "request",
       entityType: "Appointment",
       entityId: appointment._id,
-      link: `/my-profile?step=5&ordersTab=games#appointment-${id}`,
+      link: new URL(result.url).pathname,
       senderType: "admin",
       senderId: auth.userId,
       eventKey,

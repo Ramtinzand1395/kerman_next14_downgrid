@@ -16,7 +16,7 @@ export async function GET(req: Request) {
     return NextResponse.redirect(destination);
   };
   if (!/^A[0-9A-Za-z]+$/.test(authority)) return redirect("failed");
-  const appointment = await Appointment.findOne({ "payment.authority": authority }).lean();
+  const appointment = await Appointment.findOne({ "payment.authority": authority, "payment.checkoutAttempt": null }).lean();
   if (!appointment) return redirect("failed");
   if (appointment.payment.status === "paid") return redirect("paid");
   if (query.get("Status") !== "OK") {
@@ -35,7 +35,7 @@ export async function GET(req: Request) {
     if (!response.ok || ![100, 101].includes(result.data?.code)) return redirect("pending");
     // Atomic confirmation makes duplicate gateway callbacks harmless.
     const paid = await Appointment.findOneAndUpdate({
-      _id: appointment._id, "payment.authority": authority, "payment.status": { $ne: "paid" },
+      _id: appointment._id, "payment.authority": authority, "payment.checkoutAttempt": null, "payment.status": { $ne: "paid" },
     }, { $set: { "payment.status": "paid", "payment.paidAt": new Date(), "payment.refId": String(result.data.ref_id) } }, { returnDocument: "after" });
     if (paid) {
       const common = {

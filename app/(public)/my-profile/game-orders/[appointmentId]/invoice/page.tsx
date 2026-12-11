@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { authOptions } from "@/app/api/auth/[...nextauth]/options";
 import InstallationGameSummary from "@/app/components/games/InstallationGameSummary";
+import PaymentBreakdown from "@/app/components/PaymentBreakdown";
 import { formatPrice } from "@/helpers/Price";
 import { isCopyCourierInstallation } from "@/lib/appointments/games";
 import dbConnect from "@/lib/mongodb";
@@ -24,9 +25,10 @@ export default async function GameOrderInvoice({ params }: { params: { appointme
   await dbConnect();
   const item = await Appointment.findOne({
     _id: appointmentId, user: session.user.id, reservationFinalizedAt: { $ne: null },
-  }).select("customerName trackingCode fulfillment serviceType device installationType status startsAt selectedGames pricing payment.status payment.refId").lean<AppointmentItem>();
+  }).select("customerName trackingCode fulfillment serviceType device installationType status startsAt selectedGames pricing payment.status payment.refId payment.walletPaidAmount payment.gatewayPaidAmount").lean<AppointmentItem>();
   if (!item || !isCopyCourierInstallation(item) || item.pricing?.finalAmount == null) notFound();
   const { pricing } = item;
+  const { walletPaidAmount, gatewayPaidAmount } = item.payment ?? {};
   const rows = [
     { title: "مبلغ خدمت", amount: pricing.serviceBaseAmount ?? pricing.baseAmount },
     { title: "هزینه پیک", amount: pricing.shippingBaseAmount },
@@ -59,6 +61,11 @@ export default async function GameOrderInvoice({ params }: { params: { appointme
             <dt>جمع صورتحساب</dt><dd>{formatPrice(pricing.finalAmount ?? 0)} تومان</dd>
           </div>
         </dl>
+        {item.payment?.status === "paid" && walletPaidAmount !== undefined && gatewayPaidAmount !== undefined && (
+          <dl className="space-y-2 rounded-xl border border-slate-200 p-4 text-sm">
+            <PaymentBreakdown split={{ wallet: walletPaidAmount, gateway: gatewayPaidAmount }} />
+          </dl>
+        )}
       </article>
     </main>
   );

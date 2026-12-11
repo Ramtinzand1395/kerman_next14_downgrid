@@ -8,7 +8,12 @@ import { CheckoutPricingError } from "@/lib/checkout-pricing";
 import { HybridCheckoutError, quoteHybridCheckout, releaseExpiredHybridCheckouts, startHybridCheckout } from "@/lib/hybrid-checkout";
 import { InvalidShippingDestinationError, ShippingMethodUnavailableError } from "@/lib/shipping";
 
-import { checkoutPayloadSchema as payload } from "@/validations/checkout-payment";
+import { checkoutPayloadSchema } from "@/validations/checkout-payment";
+
+const payload = z.union([
+  checkoutPayloadSchema,
+  z.object({ appointmentId: z.string().regex(/^[0-9a-f]{24}$/i).transform((id) => id.toLowerCase()) }).strict(),
+]);
 
 const bodySchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("quote"), useWallet: z.boolean().default(true), payload }).strict(),
@@ -28,8 +33,9 @@ export async function POST(req: Request) {
     const body = bodySchema.safeParse(JSON.parse(raw));
     if (!body.success) return errorResponse("درخواست پرداخت معتبر نیست.", 400, "INVALID_INPUT");
     const userId = session.user.id;
-    const checkout = { ...body.data.payload, shippingMethod: body.data.payload.shippingMethod ?? undefined };
-    if (process.env.HYBRID_CHECKOUT_ENABLED !== "true" && body.data.action === "quote") {
+    const input = body.data.payload;
+    const checkout = "appointmentId" in input ? input : { ...input, shippingMethod: input.shippingMethod ?? undefined };
+    if (process.env.HYBRID_CHECKOUT_ENABLED !== "true" && body.data.action === "quote" && !("appointmentId" in checkout)) {
       return errorResponse("پرداخت ترکیبی موقتاً در دسترس نیست.", 503, "HYBRID_DISABLED");
     }
     await dbConnect();

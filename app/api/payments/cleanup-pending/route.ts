@@ -35,7 +35,7 @@ async function handler(req: Request) {
     }
 
     try {
-      const legacyOrders = { $nin: ["wallet_charge", "hybrid_checkout"] };
+      const legacyOrders = { $nin: ["wallet_charge", "hybrid_checkout", "appointment_checkout"] };
       const historicalReview = historicalPaymentReview();
       const activePayments = historicalReview?.tempPaymentIds.length ? { _id: { $nin: historicalReview.tempPaymentIds } } : {};
       // Keep exposed authorities available for late verification. The failed

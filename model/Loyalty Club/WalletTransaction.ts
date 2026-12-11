@@ -67,7 +67,7 @@ const WalletTransactionSchema = new Schema<IWalletTransaction>(
       _id: false,
       kind: {
         type: String,
-        enum: ["Order", "TempPayment", "Mission", "SpinHistory", "Referral", "Campaign", "Coupon"],
+        enum: ["Order", "Appointment", "TempPayment", "Mission", "SpinHistory", "Referral", "Campaign", "Coupon"],
       },
       item: { type: Schema.Types.ObjectId, refPath: "ref.kind" },
     },

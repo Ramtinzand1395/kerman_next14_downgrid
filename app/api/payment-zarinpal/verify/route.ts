@@ -92,6 +92,12 @@ export async function GET(req: NextRequest) {
     })) return NextResponse.redirect(withPaymentQuery(baseUrl, "/payment-pending", { authority, review: "historical" }));
     const hybrid = authority ? await verifyHybridCheckout(authority, status) : null;
     if (hybrid) {
+      if (hybrid.appointmentId) {
+        return NextResponse.redirect(new URL(profileRoute("orders", {
+          ordersTab: "games",
+          servicePayment: hybrid.status === "completed" ? "paid" : hybrid.status === "released" ? "failed" : "pending",
+        }) + "#appointment-" + hybrid.appointmentId, baseUrl));
+      }
       const path = hybrid.status === "completed" ? "/payment-success"
         : hybrid.status === "released" ? "/payment-failed" : "/payment-pending";
       return NextResponse.redirect(withPaymentQuery(baseUrl, path, {
@@ -135,7 +141,7 @@ export async function GET(req: NextRequest) {
       return NextResponse.redirect(successUrl);
     }
 
-    const temp = await TempPayment.findOne({ authority, purpose: { $nin: ["wallet_charge", "hybrid_checkout"] } }).lean();
+    const temp = await TempPayment.findOne({ authority, purpose: { $nin: ["wallet_charge", "hybrid_checkout", "appointment_checkout"] } }).lean();
     if (!temp) return NextResponse.redirect(failedUrl);
 
     if (!Number.isSafeInteger(temp.finalPrice) || temp.finalPrice <= 0
@@ -149,7 +155,7 @@ export async function GET(req: NextRequest) {
     if (!gateway?.ok || gateway.code !== code || (code !== 100 && code !== 101)
       || (gateway.data?.amount !== undefined && gateway.data.amount !== temp.gatewayAmount)) {
       if (gateway?.code === -51 && gateway.status < 500) {
-        await TempPayment.updateOne({ authority, status: "initiated", purpose: { $nin: ["wallet_charge", "hybrid_checkout"] } },
+        await TempPayment.updateOne({ authority, status: "initiated", purpose: { $nin: ["wallet_charge", "hybrid_checkout", "appointment_checkout"] } },
           { $set: { status: "failed", failedAt: null } });
         await notifyPaymentFailed({ userId: temp.userId, paymentId: authority }).catch(() => undefined);
         return NextResponse.redirect(failedUrl);
@@ -191,7 +197,7 @@ export async function GET(req: NextRequest) {
     // can atomically change initiated -> paid_pending, so concurrent callbacks
     // cannot decrement inventory or create the order a second time.
     const claimedTemp = await TempPayment.findOneAndUpdate(
-      { authority, status: { $in: ["initiated", "paid_pending"] }, purpose: { $nin: ["wallet_charge", "hybrid_checkout"] } },
+      { authority, status: { $in: ["initiated", "paid_pending"] }, purpose: { $nin: ["wallet_charge", "hybrid_checkout", "appointment_checkout"] } },
       {
         $set: {
           status: "paid_pending",
