@@ -5,19 +5,24 @@ import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PromotionOffer } from "@/lib/promotions/policy";
+import { createPromotionDisplayTracker } from "@/lib/promotions/session-display";
 
 const PromotionDialog = dynamic(() => import("./PromotionDialog"), { ssr: false });
+
+const markFirstDisplay = createPromotionDisplayTracker(() => window.sessionStorage);
 
 export default function PromotionModalHost() {
   const { data: session, status } = useSession();
   const pathname = usePathname();
-  const blocked = /^\/(auth|checkout|payment)(\/|$)/.test(pathname);
+  const blocked = /^\/(auth|checkout|payment)(\/|$)/.test(pathname)
+    || /^\/my-profile\/game-orders\/[^/]+\/checkout\/?$/.test(pathname);
   const identity = status === "authenticated" ? session?.user?.id : "guest";
-  const shown = useRef(new Set<string>());
+  const shown = useRef<string | null>(null);
   const [offer, setOffer] = useState<PromotionOffer | null>(null);
   const close = useCallback(() => setOffer(null), []);
 
   useEffect(() => {
+    shown.current = null;
     setOffer(null);
     if (status === "loading" || blocked) return;
     const controller = new AbortController();
@@ -33,11 +38,14 @@ export default function PromotionModalHost() {
         if (!promotion || (promotion.expiresAt && Date.parse(promotion.expiresAt) <= Date.now())) {
           setOffer(null); return;
         }
-        const key = `${identity}:${promotion.id}`;
-        if (shown.current.has(key)) {
+        if (shown.current === promotion.id) {
           setOffer((current) => current?.id === promotion.id ? promotion : null); return;
         }
-        shown.current.add(key);
+        if (!markFirstDisplay(promotion.id)) {
+          setOffer(null);
+          return;
+        }
+        shown.current = promotion.id;
         setOffer(promotion);
       } catch { if (!disposed && request === requestNumber) setOffer(null); }
     }
@@ -51,7 +59,7 @@ export default function PromotionModalHost() {
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("pageshow", onPageShow);
     };
-  }, [status, identity, blocked]);
+  }, [status, identity, blocked, pathname]);
 
   useEffect(() => {
     if (!offer?.expiresAt) return;
