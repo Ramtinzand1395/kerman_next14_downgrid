@@ -12,6 +12,9 @@ import "@/model/Address";
 import "@/model/Product";
 import { ensurePaidOrderIdentifiers } from "@/lib/orderIdentifiers";
 import { toOrderDto } from "@/lib/orderDto";
+import { isReviewableOrder } from "@/lib/product-reviews";
+import Product from "@/model/Product";
+import Comment from "@/model/Comment";
 
 export async function GET() {
   await dbConnect();
@@ -67,6 +70,7 @@ export async function GET() {
   // return NextResponse.json(orders);
   const unpaidTempOrders = await TempPayment.find({
     userId: session.user.id,
+    appointment: null,
     status: { $in: ["initiated", "paid_pending", "refund_required"] },
   })
     .populate({ path: "items.product", select: "title mainImage sku" })
@@ -84,7 +88,27 @@ export async function GET() {
     toOrderDto(order, "order"),
   );
 
-  const mergedOrders = [...mappedOrders, ...mappedTempOrders].sort(
+  const eligible = mappedOrders.filter((order) => isReviewableOrder(order.payment.status, order.status));
+  const productIds = [...new Set(eligible.flatMap((order) => order.items.map((item) => item.productId))
+    .filter((id) => /^[a-f0-9]{24}$/i.test(id)))];
+  const [products, comments] = productIds.length ? await Promise.all([
+    Product.find({ _id: { $in: productIds }, status: "published", deletedAt: null }).select("_id").lean(),
+    Comment.find({ user: session.user.id, product: { $in: productIds } })
+      .select("product text rating verified").sort({ verified: -1, createdAt: -1 }).lean(),
+  ]) : [[], []];
+  const published = new Set(products.map((product) => String(product._id)));
+  const reviews = new Map<string, { text: string; rating: number; verified: boolean }>();
+  for (const comment of comments) {
+    const id = String(comment.product);
+    if (!reviews.has(id)) reviews.set(id, { text: comment.text, rating: comment.rating, verified: comment.verified });
+  }
+  const mergedOrders = [...mappedOrders.map((order) => ({
+    ...order,
+    reviewProducts: isReviewableOrder(order.payment.status, order.status)
+      ? [...new Set(order.items.map((item) => item.productId))].filter((id) => published.has(id))
+        .map((id) => ({ id, review: reviews.get(id) ?? null }))
+      : [],
+  })), ...mappedTempOrders].sort(
     (a: any, b: any) =>
       new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
   );

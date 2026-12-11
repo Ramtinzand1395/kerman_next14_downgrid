@@ -6,7 +6,7 @@ import { ChevronDown, FileText, Printer, RefreshCcw } from "lucide-react";
 import ProductImage from "@/app/components/ProductImage";
 import PaymentBreakdown from "@/app/components/PaymentBreakdown";
 import OrderMoneySummaryView from "../components/OrderMoneySummary";
-import type { OrderDto } from "@/lib/orderDto";
+import OrderReviewsDialog, { type ReviewableOrder } from "./OrderReviewsDialog";
 
 const orderLabels: Record<string, string> = {
   initiated: "در انتظار پرداخت",
@@ -37,7 +37,8 @@ const date = (value: string | null) =>
     : "—";
 
 export default function MyStoreOrders() {
-  const [orders, setOrders] = useState<OrderDto[]>([]);
+  const [orders, setOrders] = useState<ReviewableOrder[]>([]);
+  const [reviewOrderId, setReviewOrderId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -74,6 +75,7 @@ export default function MyStoreOrders() {
     () => [...orders].sort((a, b) => Date.parse(b.createdAt || "") - Date.parse(a.createdAt || "")),
     [orders],
   );
+  const reviewOrder = orders.find((order) => order.id === reviewOrderId && order.source === "order");
 
   if (loading) {
     return <div className="space-y-4">{[1, 2, 3].map((item) => <div key={item} className="h-44 animate-pulse rounded-2xl border border-slate-200 bg-slate-100" />)}</div>;
@@ -96,6 +98,11 @@ export default function MyStoreOrders() {
 
   return (
     <section className="space-y-4">
+      {reviewOrder && <OrderReviewsDialog key={reviewOrder.id} order={reviewOrder} close={() => setReviewOrderId(null)}
+        onSubmitted={(id, review) => setOrders((current) => current.map((order) =>
+          order.id === reviewOrder.id ? { ...order, reviewProducts: order.reviewProducts?.map((entry) =>
+            entry.id === id ? { ...entry, review } : entry) } : order,
+        ))} />}
       {sorted.map((order) => {
         const isExpanded = expanded === order.id;
         return (
@@ -140,6 +147,10 @@ export default function MyStoreOrders() {
                 <button type="button" onClick={() => setExpanded(isExpanded ? null : order.id)} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-4 py-2 text-sm font-bold text-slate-800">
                   جزئیات سفارش <ChevronDown className={`h-4 w-4 transition ${isExpanded ? "rotate-180" : ""}`} />
                 </button>
+                {Boolean(order.reviewProducts?.length) && <button type="button" onClick={() => setReviewOrderId(order.id)}
+                  className="rounded-xl border border-blue-200 px-4 py-2 text-sm font-bold text-blue-900">
+                  {order.reviewProducts?.every((entry) => entry.review) ? "نظرات ثبت شدند" : "ثبت نظر"}
+                </button>}
                 {order.invoiceEligible && (
                   <>
                     <Link href={`/my-profile/orders/${order.id}/invoice`} className="inline-flex items-center gap-2 rounded-xl bg-blue-900 px-4 py-2 text-sm font-bold text-white"><FileText className="h-4 w-4" /> مشاهده فاکتور</Link>

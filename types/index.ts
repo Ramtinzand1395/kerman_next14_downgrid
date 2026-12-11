@@ -366,6 +366,7 @@ export interface Order {
 }
 
 export interface Comment {
+  verifiedBuyer?: boolean;
   _id: string;
   text: string;
   rating: number;
