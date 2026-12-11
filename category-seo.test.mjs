@@ -158,6 +158,7 @@ test('products use one listing for metadata and render, reject missing pages and
   };
   const route = await load('./app/api/products/all_products/route.ts', {
     'next/server': { NextResponse: Response },
+    '@/lib/catalog/category-seo': seo,
     '@/lib/product-inventory': inventory,
     '@/lib/mongodb': async () => {},
     '@/model/Product': {

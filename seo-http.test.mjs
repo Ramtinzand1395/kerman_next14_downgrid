@@ -43,7 +43,10 @@ async function run(args, cwd) {
 }
 
 test('production HTTP: real metadata rejects missing records before streaming; redirects preserve URLs', { timeout: 180000 }, async t => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'kerman-seo-http-'));
+  const isWindows = process.platform === 'win32';
+  const tempRoot = isWindows ? path.join(root, '.test') : os.tmpdir();
+  await mkdir(tempRoot, { recursive: true });
+  const dir = await mkdtemp(path.join(tempRoot, 'kerman-seo-http-'));
   let server;
   t.after(async () => {
     if (server && server.exitCode === null) {
@@ -53,7 +56,7 @@ test('production HTTP: real metadata rejects missing records before streaming; r
     }
     await rm(dir, { recursive: true, force: true });
   });
-  await symlink(path.join(root, 'node_modules'), path.join(dir, 'node_modules'), 'dir');
+  if (!isWindows) await symlink(path.join(root, 'node_modules'), path.join(dir, 'node_modules'), 'dir');
   await writeFile(path.join(dir, 'package.json'), JSON.stringify({ private: true }));
   await writeFile(path.join(dir, 'next.config.js'), `module.exports = { ...require(${JSON.stringify(path.join(root, 'next.config.js'))}), experimental: { cpus: 1 }, typescript: { ignoreBuildErrors: true } };`);
   await mkdir(path.join(dir, 'app'), { recursive: true });

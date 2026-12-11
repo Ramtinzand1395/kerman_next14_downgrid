@@ -5,6 +5,7 @@ import test from 'node:test';
 import ts from 'typescript';
 import * as merchantSchema from './lib/merchantSchema.ts';
 import { toPublicInventory } from './lib/product-inventory.ts';
+import { publishedReviewRating } from './lib/product-reviews.ts';
 
 const require = createRequire(import.meta.url);
 const siteUrl = 'https://kermanatari.ir';
@@ -31,6 +32,8 @@ async function loadPage(file, value = product) {
     'react': { ...require('react'), cache: fn => fn },
     'react/jsx-runtime': require('react/jsx-runtime'),
     '@/lib/merchantSchema': merchantSchema,
+    '@/lib/product-reviews': { publishedReviewRating },
+    '@/app/api/products/[slug]/route': { GET: async () => Response.json(value) },
     '@/lib/site': {
       SITE_URL: siteUrl,
       STORE_ORGANIZATION_ID: siteUrl + '/#organization',

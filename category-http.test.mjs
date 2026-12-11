@@ -39,6 +39,7 @@ test('production category HTTP serves real routes, metadata, filters and deep li
     ['app/components/ProductSearchInput.tsx','app/components/ProductSearchInput.tsx'],
     ['app/(public)/categories/page.tsx','app/categories/page.tsx'],
     ['lib/catalog/category-seo.ts','lib/catalog/category-seo.ts'], ['lib/site.ts','lib/site.ts'],
+    ['middleware.ts','middleware.ts'], ['lib/dashboard-access.ts','lib/dashboard-access.ts'],
     ['app/(public)/products/components/Pagination.tsx','app/products/components/Pagination.tsx'],
     ['app/(public)/products/components/ProductNavigation.tsx','app/products/components/ProductNavigation.tsx'],
   ]) await copyFile(path.join(root, from), path.join(dir,to));
@@ -108,6 +109,18 @@ export async function getCategoryProducts(id: string, rows: any, query: any) {
   });
   const hub = await request(port, '/categories');
   assert.equal(hub.status, 200); assert.match(hub.body, /href="\/category\/tekken"/);
+  assert.doesNotMatch(hub.body, /\/category\/gaming-accessories/);
+  for (const oldPath of [
+    "/category/gaming-accessories?page=3&q=controller",
+    "/category/" + encodeURIComponent("لوازم‌گیمینگ") + "?q=controller",
+    "/products?" + new URLSearchParams({ category: "Gaming Accessories", q: "controller" }),
+  ]) {
+    const retired = await request(port, oldPath);
+    assert.equal(retired.status, 301, oldPath);
+    const destination = new URL(retired.headers.location, "https://kermanatari.ir");
+    assert.equal(destination.pathname + destination.search, "/category/accessories?q=controller");
+    assert.equal((await request(port, destination.pathname + destination.search)).status, 200);
+  }
   const valid = await request(port, '/category/gaming-wall-art');
   assert.equal(valid.status, 200); assert.match(valid.body, /href="\/product\/existing-product-slug"/); assert.match(valid.body, /<h1[^>]*>خرید /);
   assert.match(valid.body, /rel="canonical" href="https:\/\/kermanatari.ir\/category\/gaming-wall-art"/);

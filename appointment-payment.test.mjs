@@ -15,67 +15,55 @@ function load(path, deps, fetch) {
   }, module, module.exports, fetch);
   return module.exports;
 }
-function harness({ current, claim = true, auth = {userId: id}, gatewayError = false } = {}) {
-  const calls = [], writes = [];
+function harness({ current, auth = {userId: id} } = {}) {
+  const calls = [];
   const fixture = current === undefined
     ? {_id:id, user:id, status:'completed', trackingCode:'KA1', phone:'09123456789', pricing:{known:true,finalAmount:125000}, payment:{status:'unpaid'}}
     : current;
   const Appointment = {
     findOne: filter => { calls.push(['read',filter]); return {lean:async()=>fixture}; },
-    findOneAndUpdate: async filter => { calls.push(['claim',filter]); return claim ? {payment:{startedAt:new Date(0)}} : null; },
-    updateOne: async (filter, update) => { writes.push({filter,update}); return {modifiedCount:1}; },
   };
-  const gateway = async (url,options) => {
-    calls.push(['gateway',JSON.parse(options.body)]);
-    if (gatewayError) throw new Error('network');
-    return {ok:true,json:async()=>({data:{code:100,authority:'Atest123'}})};
-  };
-  // The route delegates gateway work to this shared server-side module.
-  // Load both modules through the same mock harness to exercise the real payment logic.
+  const gateway = async () => assert.fail("Issuing a checkout link must not call the gateway");
+  const checkout = load('./lib/appointments/checkout.ts', {
+    '@/model/Appointment': {default:Appointment}, '@/lib/storeIdentity': {createStoreIdentitySnapshot:()=>({})},
+  });
   const payment = load('./lib/appointments/payment-link.ts', {
-    mongoose: {default:{isValidObjectId:()=>true}},
     '@/model/Appointment': {default:Appointment},
     '@/lib/mongodb': {default:async()=>{}},
     '@/lib/baseUrl': {getSiteUrl:()=> 'https://example.test'},
+    '@/lib/profileRoutes': {serviceCheckoutPath: appointmentId => `/my-profile/game-orders/${appointmentId}/checkout`},
+    './checkout': checkout,
   }, gateway);
   const route = load('./app/api/profile/appointments/[id]/payment/route.ts', {
     '@/lib/loyalty/api': {requireUser: async()=>auth, withRateLimit:()=>null, fail:(error,status)=>({error,status}), ok:data=>({status:200,data})},
     '@/lib/appointments/payment-link': {createAppointmentPaymentLink:payment.createAppointmentPaymentLink},
   }, gateway);
-  return {post:()=>route.POST(new Request('https://example.test', {method:'POST',body:'{"amount":1}'}), {params:{id}}),calls,writes};
+  return {post:()=>route.POST(new Request('https://example.test', {method:'POST',body:'{"amount":1}'}), {params:{id}}),calls};
 }
 
-test('payment checks session, ownership, reviewed amount and duplicate initiation', async () => {
-  process.env.ZARINPAL_MERCHANT_ID = 'test-merchant';
+test('checkout link requires session, ownership, completion and an unpaid reviewed amount', async () => {
   assert.equal((await harness({auth:{error:{status:401}}}).post()).status,401);
   assert.equal((await harness({current:null}).post()).status,404);
   assert.equal((await harness({current:{status:'confirmed'}}).post()).status,409);
   assert.equal((await harness({current:{payment:{status:'paid'}}}).post()).status,409);
-  const locked=harness({claim:false});
-  assert.equal((await locked.post()).status,409);
-  assert.equal(locked.calls.some(([kind])=>kind==='gateway'),false);
+  assert.equal((await harness({current:{status:'completed',pricing:{known:true,finalAmount:0}}}).post()).status,409);
 });
 
-test('payment uses server toman total converted to rial and stores authority before redirect', async () => {
+test('payment link leads to the existing service checkout without submitting a payment', async () => {
   const h=harness();
   const result=await h.post();
   assert.equal(result.status,200);
-  assert.equal(h.calls.find(([kind])=>kind==='gateway')[1].amount,1250000);
-  assert.equal(h.writes[0].update.$set['payment.status'],'pending');
-  assert.match(result.data.url,/StartPay\/Atest123$/);
+  assert.deepEqual(h.calls,[['read',{_id:id,reservationFinalizedAt:{$ne:null},user:id}]]);
+  assert.equal(result.data.url,`https://example.test/my-profile/game-orders/${id}/checkout`);
 });
 
-test('pending payment reuses authority and gateway failure releases only its own lock', async () => {
-  const h=harness({current:{status:'completed',pricing:{known:true,finalAmount:125000},payment:{status:'pending',authority:'Aexisting'}}});
-  assert.match((await h.post()).data.url,/Aexisting$/);
-  assert.equal(h.calls.length,1);
-  const failed=harness({gatewayError:true});
-  assert.equal((await failed.post()).status,502);
-  assert.equal(failed.writes[0].filter['payment.status'],'initiating');
-  assert.equal(failed.writes[0].update.$set['payment.status'],'failed');
-});
-
-test('gateway callback verifies stored amount and duplicate callbacks do not repeat notifications', async () => {
+test('legacy gateway callback verifies stored amount and duplicate callbacks do not repeat notifications', async (t) => {
+  const previous = process.env.ZARINPAL_MERCHANT_ID;
+  process.env.ZARINPAL_MERCHANT_ID = 'test-merchant';
+  t.after(() => {
+    if (previous === undefined) delete process.env.ZARINPAL_MERCHANT_ID;
+    else process.env.ZARINPAL_MERCHANT_ID = previous;
+  });
   let paid=false, notices=0, amount;
   const route=load('./app/api/appointments/payment/verify/route.ts', {
     '@/lib/mongodb': {default:async()=>{}}, '@/lib/baseUrl':{getSiteUrl:()=> 'https://example.test'},

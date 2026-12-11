@@ -2,8 +2,31 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { canShowCoupon } from "./lib/promotions/policy.ts";
 import { promotionSchema } from "./validations/promotion.validation.ts";
+import { createPromotionDisplayTracker } from "./lib/promotions/session-display.ts";
 
 const now = Date.parse("2026-11-02T10:00:00Z");
+function tabStorage() {
+  const values = new Map();
+  return { getItem: (key) => values.get(key), setItem: (key, value) => values.set(key, value) };
+}
+
+test("offer display is unique per ID across navigation, remount and refresh in the same tab", () => {
+  const storage = tabStorage();
+  const first = createPromotionDisplayTracker(() => storage);
+  assert.equal(first("sale"), true);
+  assert.equal(first("sale"), false);
+  const refreshed = createPromotionDisplayTracker(() => storage);
+  assert.equal(refreshed("sale"), false);
+  assert.equal(refreshed("second-sale"), true);
+  const newTab = createPromotionDisplayTracker(() => tabStorage());
+  assert.equal(newTab("sale"), true);
+});
+
+test("unavailable session storage still deduplicates within the current document", () => {
+  const mark = createPromotionDisplayTracker(() => { throw new Error("storage disabled"); });
+  assert.equal(mark("sale"), true);
+  assert.equal(mark("sale"), false);
+});
 const coupon = {
   isActive: true, scope: "public", perUserLimit: 1, allowedUsers: [], usedCount: 0,
   startsAt: "2026-11-01T00:00:00Z", expiresAt: "2026-11-08T00:00:00Z",

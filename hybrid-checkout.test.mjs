@@ -61,6 +61,8 @@ test("hybrid checkout commits and recovers on an isolated MongoDB replica set", 
   const Temp = load("model/TempPayment").default;
   const Category = load("model/Category").default;
   const Attempt = load("model/HybridCheckout").default;
+  const Appointment = load("model/Appointment").default;
+  const Comment = load("model/Comment").default;
   const Wallet = load("model/Loyalty Club/Wallet").default;
   const Ledger = load("model/Loyalty Club/WalletTransaction").default;
   const Log = load("model/Loyalty Club/WalletLog").default;
@@ -68,7 +70,7 @@ test("hybrid checkout commits and recovers on an isolated MongoDB replica set", 
   const Usage = load("model/Loyalty Club/CouponUsage").default;
   const Notification = load("model/Notification").default;
   const Change = load("model/PosCatalogChange").default;
-  await Promise.all([Product, User, Address, Order, Temp, Attempt, Wallet, Ledger, Log, Coupon, Usage, Change, Notification].map((model) => model.init()));
+  await Promise.all([Product, User, Address, Order, Temp, Attempt, Appointment, Comment, Wallet, Ledger, Log, Coupon, Usage, Change, Notification].map((model) => model.init()));
   const hybrid = load("lib/hybrid-checkout");
   const { debit, expireCredits } = load("lib/loyalty/wallet.service");
   const { POST } = load("app/api/payment-hybrid/route");
@@ -130,6 +132,135 @@ test("hybrid checkout commits and recovers on an isolated MongoDB replica set", 
     });
   const callbackRequest = (authority, status = "OK") => new NextRequest(process.env.SITE_URL
     + "/api/payment-zarinpal/verify?" + new URLSearchParams({ Authority: authority, Status: status }));
+
+  async function serviceFixture(balance, options) {
+    const f = await fixture(balance, options);
+    f.appointment = await Appointment.create({
+      user: f.user._id, trackingCode: "LOCAL-" + fixtureNumber, clientRequestKey: randomUUID(),
+      requestHash: "a".repeat(64), serviceType: "game_install", device: "ps5", installationType: "copy",
+      fulfillment: "courier", customerName: "Fixture customer", phone: f.user.mobile,
+      startsAt: new Date(), endsAt: new Date(Date.now() + 60_000), slotKey: randomUUID(),
+      status: "completed", reservationFinalizedAt: new Date(),
+      pricing: { known: true, serviceBaseAmount: 1100, serviceDiscountAmount: 100, serviceFinalAmount: 1000,
+        shippingBaseAmount: 200, shippingDiscountAmount: 200, shippingFinalAmount: 0, finalAmount: 1000 },
+    });
+    f.payload = { appointmentId: String(f.appointment._id) };
+    return f;
+  }
+
+  await t.test("service checkout settles the existing appointment in wallet, gateway and mixed modes", async () => {
+    for (const [balance, useWallet, walletAmount, gatewayAmount] of [
+      [1000, true, 1000, 0], [1000, false, 0, 1000], [400, true, 400, 600], [0, true, 0, 1000],
+    ]) {
+      const f = await serviceFixture(balance);
+      const q = await quote(f, useWallet);
+      assert.deepEqual([q.summary.payable, q.summary.shippingCost, q.walletAmount, q.gatewayAmount], [1000, 0, walletAmount, gatewayAmount]);
+      const before = requestCount;
+      const idempotency = randomUUID();
+      const attempts = await Promise.all([start(f, q, idempotency, useWallet), start(f, q, idempotency, useWallet)]);
+      if (gatewayAmount) {
+        assert.equal(requestCount, before + 1);
+        const resumed = await quote(f);
+        assert.equal(resumed.requestId, idempotency);
+        await assert.rejects(start(f, q, randomUUID(), useWallet), { code: "SERVICE_PAYMENT_IN_PROGRESS" });
+        const authority = attempts.find((attempt) => attempt.authority).authority;
+        const response = await callback(callbackRequest(authority));
+        assert.match(response.headers.get("location"), /servicePayment=paid/);
+        assert.match((await callback(callbackRequest(authority))).headers.get("location"), /servicePayment=paid/);
+        assert.equal((await Temp.findOne({ authority })).purpose, "appointment_checkout");
+        assert.equal(charges.get(authority).amount, gatewayAmount * 10);
+      } else {
+        assert.equal(requestCount, before);
+        assert.equal(attempts[0].appointmentId, f.payload.appointmentId);
+      }
+      const current = await Appointment.findById(f.appointment._id).lean();
+      assert.deepEqual([current.payment.status, current.payment.walletPaidAmount, current.payment.gatewayPaidAmount],
+        ["paid", walletAmount, gatewayAmount]);
+      assert.equal(await Order.countDocuments({ user: f.user._id }), 0);
+      assert.equal(await Ledger.countDocuments({ "ref.kind": "Appointment", "ref.item": f.appointment._id, status: "completed" }),
+        walletAmount ? 1 : 0);
+      assert.equal(await balanceOf(f), balance - walletAmount);
+      await assert.rejects(quote(f), { code: "SERVICE_NOT_PAYABLE" });
+    }
+  });
+
+  await t.test("service checkout rejects foreign IDs and client amounts; failures release the same hold", async () => {
+    const f = await serviceFixture(400);
+    const other = await fixture(0);
+    await assert.rejects(hybrid.quoteHybridCheckout(other.userId, f.payload), { code: "SERVICE_NOT_FOUND" });
+    sessionUser = { user: { id: f.userId } };
+    const tampered = await POST(request("/api/payment-hybrid", { action: "quote", payload: { ...f.payload, amount: 1 } }));
+    assert.equal(tampered.status, 400);
+    try {
+      requestMode = "reject";
+      await assert.rejects(start(f, await quote(f)), { code: "GATEWAY_REJECTED" });
+      assert.equal(await balanceOf(f), 400);
+      assert.equal((await Appointment.findById(f.appointment._id)).payment.status, "failed");
+      requestMode = "success";
+      const payment = await start(f, await quote(f));
+      assert.equal(await balanceOf(f), 0);
+      verifyMode = "unpaid";
+      assert.match((await callback(callbackRequest(payment.authority, "NOK"))).headers.get("location"), /servicePayment=failed/);
+      assert.equal(await balanceOf(f), 400);
+      assert.equal((await Appointment.findById(f.appointment._id)).payment.status, "failed");
+    } finally { requestMode = "success"; verifyMode = "success"; }
+  });
+
+  await t.test("service checkout uses live promotional credits and leaves expired credits outside the available balance", async () => {
+    const f = await serviceFixture(1000, { credits: [
+      { amount: 300, expiresAt: new Date(Date.now() - 60_000), sourceTx: new mongoose.Types.ObjectId() },
+      { amount: 350, expiresAt: new Date(Date.now() + 60_000), sourceTx: new mongoose.Types.ObjectId() },
+    ] });
+    const q = await quote(f);
+    assert.deepEqual([q.walletAmount, q.gatewayAmount], [700, 300]);
+    const { authority } = await start(f, q);
+    const attempt = await Attempt.findOne({ authority }).lean();
+    assert.equal(attempt.credits.reduce((sum, credit) => sum + credit.amount, 0), 350);
+    assert.match((await callback(callbackRequest(authority))).headers.get("location"), /servicePayment=paid/);
+  });
+
+  await t.test("order reviews enforce ownership, delivery, payment and rating; published buyer badges are based on orders", async () => {
+    const f = await fixture(0);
+    const other = await fixture(0);
+    const orderId = new mongoose.Types.ObjectId();
+    const order = {
+      _id: orderId, user: f.user._id, createdAt: new Date(), invoiceNumber: "LOCAL-REV-1", trackingCode: "LOCAL-REV-1",
+      status: "shipped", paymentStatus: "paid", totalPrice: 2000, finalPrice: 2000,
+      items: [{ product: f.product._id, productTitle: f.product.title, price: 1000, total: 1000, quantity: 1 },
+        { product: other.product._id, productTitle: other.product.title, price: 1000, total: 1000, quantity: 1 }],
+    };
+    await Order.collection.insertOne(order);
+    const { POST: submit } = load("app/api/products/comments/route");
+    const { GET: details } = load("app/api/products/[slug]/route");
+    const { GET: orders } = load("app/api/profile/orders/route");
+    const profileProduct = () => details(new Request(process.env.SITE_URL), { params: { slug: f.product.slug } });
+    const input = { productId: String(f.product._id), orderId: String(orderId), rating: 5, text: "Synthetic review" };
+    const send = (payload) => submit(request("/api/products/comments", payload));
+    sessionUser = { user: { id: f.userId } };
+    assert.equal((await send(input)).status, 403);
+    await Order.collection.updateOne({ _id: orderId }, { $set: { status: "delivered", paymentStatus: "unpaid" } });
+    assert.equal((await send(input)).status, 403);
+    await Order.collection.updateOne({ _id: orderId }, { $set: { paymentStatus: "paid" } });
+    assert.equal((await send({ ...input, rating: 6 })).status, 400);
+    sessionUser = { user: { id: other.userId } };
+    assert.equal((await send(input)).status, 403);
+    sessionUser = { user: { id: f.userId } };
+    const productsBefore = (await (await orders()).json())[0].reviewProducts;
+    assert.equal(productsBefore.length, 2);
+    assert.ok(productsBefore.every(({ review }) => review === null));
+    const attempts = await Promise.all([send(input), send(input)]);
+    assert.deepEqual(attempts.map(({ status }) => status).sort(), [201, 409]);
+    assert.equal(await Comment.countDocuments({ user: f.user._id, product: f.product._id }), 1);
+    const review = (await attempts.find(({ status }) => status === 201).json()).comment;
+    assert.equal((await (await profileProduct()).json()).comments.length, 0);
+    assert.equal((await (await orders()).json())[0].reviewProducts.find(({ id }) => id === input.productId).review.verified, false);
+    await Comment.updateOne({ _id: review._id }, { $set: { verified: true } });
+    const [published] = (await (await profileProduct()).json()).comments;
+    assert.equal(published.verifiedBuyer, true);
+    assert.deepEqual(Object.keys(published.user).sort(), ["_id", "username"]);
+    assert.equal((await (await orders()).json())[0].reviewProducts.find(({ id }) => id === input.productId).review.verified, true);
+    assert.equal((await send({ ...input, productId: String(other.product._id) })).status, 201);
+  });
 
   await t.test("exact and excess wallet settle digital carts with no gateway, no duplicate ledger or rewards", async () => {
     for (const balance of [1000, 1400]) {
