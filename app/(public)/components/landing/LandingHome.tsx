@@ -54,9 +54,9 @@ const quickAccess = [
     icon: Wrench,
   },
   {
-    title: "لوازم گیمینگ",
+    title: "لوازم جانبی",
     description: "دسته، کابل، پایه و بیشتر",
-    href: "/category/gaming-accessories",
+    href: "/category/accessories",
     icon: Headphones,
   },
   {

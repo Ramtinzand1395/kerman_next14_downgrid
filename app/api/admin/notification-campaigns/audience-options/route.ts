@@ -4,6 +4,7 @@ import { authOptions } from "@/app/api/auth/[...nextauth]/options";
 import dbConnect from "@/lib/mongodb";
 import Category from "@/model/Category";
 import Product from "@/model/Product";
+import { isRetiredGamingCategory } from "@/lib/catalog/category-seo";
 
 function escapeRegExp(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -20,7 +21,7 @@ export async function GET(req: NextRequest) {
   const search = query ? new RegExp(escapeRegExp(query), "i") : undefined;
   if (kind === "categories") {
     const items = await Category.find(search ? { name: search } : {}).select("name slug").sort({ name: 1 }).limit(30).lean();
-    return NextResponse.json({ items });
+    return NextResponse.json({ items: items.filter(({ name, slug }) => !isRetiredGamingCategory(name) && !isRetiredGamingCategory(slug)) });
   }
   if (kind === "products") {
     const items = await Product.find({ ...(search ? { title: search } : {}), deletedAt: null }).select("title slug sku").sort({ createdAt: -1 }).limit(30).lean();

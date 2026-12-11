@@ -9,6 +9,7 @@ import Tag from "@/model/Tag";
 import "@/model/Comment";
 import {
   buildCategoryEntries,
+  publicCategoryRows,
   descendantIds,
   type CategoryRow,
   type CatalogQuery,
@@ -29,7 +30,7 @@ export const getCategoryCatalog = cache(async () => {
     _id: String(row._id),
     parent: row.parent ? String(row.parent) : null,
   }));
-  return buildCategoryEntries(rows, counts);
+  return buildCategoryEntries(publicCategoryRows(rows), counts);
 });
 
 export const PAGE_SIZE = 12;

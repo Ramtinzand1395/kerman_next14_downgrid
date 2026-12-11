@@ -11,7 +11,6 @@ const categoryIcons: Record<string, LucideIcon> = {
   consoles: Gamepad2,
   games: Gamepad2,
   accessories: Headphones,
-  "gaming-accessories": Grid2x2,
   services: Wrench,
 };
 

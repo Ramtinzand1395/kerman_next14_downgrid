@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import mongoose from "mongoose";
 
 import Category from "@/model/Category";
+import { isRetiredGamingCategory } from "@/lib/catalog/category-seo";
 import Comment from "@/model/Comment";
 import Product from "@/model/Product";
 import Tag from "@/model/Tag";
@@ -86,6 +87,7 @@ export async function GET(req: Request) {
     }
 
     if (categorySlug) {
+      if (isRetiredGamingCategory(categorySlug)) return pageNotFound();
       const decodedCategory = decodeURIComponent(categorySlug).trim();
       const normalizedSlug = decodedCategory.toLowerCase().replace(/\s+/g, "-");
 
@@ -96,13 +98,13 @@ export async function GET(req: Request) {
           { slug: decodedCategory },
           { slug: normalizedSlug },
         ],
-      }).select("_id");
+      }).select("_id name slug");
 
       // 2. Case-insensitive slug match
       if (!mainCategory) {
         mainCategory = await Category.findOne({
           slug: { $regex: new RegExp(`^${escapeRegex(normalizedSlug)}$`, "i") },
-        }).select("_id");
+        }).select("_id name slug");
       }
 
       // 3. Name or ObjectId match
@@ -114,11 +116,11 @@ export async function GET(req: Request) {
               ? [{ _id: categorySlug }]
               : []),
           ],
-        }).select("_id");
+        }).select("_id name slug");
       }
 
       if (!mainCategory) {
-        if (page > 1) return pageNotFound();
+        if (page > 1 || mongoose.isValidObjectId(categorySlug)) return pageNotFound();
         return NextResponse.json({
           products: [],
           total: 0,
@@ -126,6 +128,9 @@ export async function GET(req: Request) {
           limit,
           filters: { tags: [], selectedTag: null },
         });
+      }
+      if (isRetiredGamingCategory(mainCategory.slug) || isRetiredGamingCategory(mainCategory.name)) {
+        return pageNotFound();
       }
 
       const subCategories = await Category.find({

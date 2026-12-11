@@ -89,14 +89,14 @@ export const HOME_HERO_SLIDES: HeroSlide[] = [
     buttonText: "#032251",
   },
   {
-    id: "gaming-accessories",
+    id: "accessories",
     image: "/hero/photo_2026-10-28_16-36-02.webp",
     imageAlt: "هدست، دسته و کابل پلی استیشن برای تکمیل ستاپ گیمینگ",
     title: "ستاپت رو کامل کن",
     description: "لوازم موردنیازت رو برای تجربه بهتر پیدا کن",
     primaryCta: {
       label: "دیدن لوازم جانبی",
-      href: "/category/gaming-accessories",
+      href: "/category/accessories",
     },
     accent: "#62e4ff",
     panel: "#061b44",

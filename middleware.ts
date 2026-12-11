@@ -1,8 +1,9 @@
 import { withAuth } from "next-auth/middleware";
-import { NextResponse } from "next/server";
+import { NextResponse, type NextRequest, type NextFetchEvent } from "next/server";
 import { canAccessDashboardPath } from "@/lib/dashboard-access";
+import { isRetiredGamingCategory } from "@/lib/catalog/category-seo";
 
-export default withAuth(
+const requireAccount = withAuth(
   function middleware(req) {
     const role = req.nextauth.token?.role;
 
@@ -29,6 +30,22 @@ export default withAuth(
   },
 );
 
+export default function middleware(req: NextRequest, event: NextFetchEvent) {
+  const { pathname, searchParams } = req.nextUrl;
+  const categoryPath = pathname === "/category" || pathname.startsWith("/category/");
+  if (categoryPath || pathname === "/products" || pathname === "/products/") {
+    const retired = (categoryPath ? /^\/category\/([^/]+)\/?$/.exec(pathname)?.[1] : searchParams.get("category")) ?? "";
+    if (!isRetiredGamingCategory(retired)) return NextResponse.next();
+    const destination = req.nextUrl.clone();
+    destination.pathname = "/category/accessories";
+    destination.searchParams.delete("category");
+    destination.searchParams.delete("page");
+    return NextResponse.redirect(destination, 301);
+  }
+  // NextAuth populates req.nextauth before calling the protected handler.
+  return requireAccount(req as Parameters<typeof requireAccount>[0], event);
+}
+
 export const config = {
-  matcher: ["/dashboard/:path*", "/my-profile/:path*", "/notifications/:path*"], // مسیرهای محافظت شده
+  matcher: ["/dashboard/:path*", "/my-profile/:path*", "/notifications/:path*", "/category/:path*", "/products"],
 };

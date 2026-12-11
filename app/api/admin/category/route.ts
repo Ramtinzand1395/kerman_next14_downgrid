@@ -4,6 +4,7 @@ import { authOptions } from "../../auth/[...nextauth]/options";
 import dbConnect from "@/lib/mongodb";
 import Category from "@/model/Category";
 import mongoose from "mongoose";
+import { isRetiredGamingCategory } from "@/lib/catalog/category-seo";
 
 // GET
 export const dynamic = "force-dynamic";
@@ -26,7 +27,7 @@ export async function GET() {
       .populate("parent")
       .sort({ _id: -1 }); // چون Prisma از id استفاده می‌کرد، اینجا _id
 
-    return NextResponse.json(categories);
+    return NextResponse.json(categories.filter(({ slug, name }) => !isRetiredGamingCategory(slug) && !isRetiredGamingCategory(name)));
   } catch (err) {
     console.error(err);
     return NextResponse.json(
@@ -51,6 +52,9 @@ export async function POST(req: Request) {
 
   try {
     const body = await req.json();
+    if ([body.name, body.slug].some((value) => typeof value === "string" && isRetiredGamingCategory(value))) {
+      return NextResponse.json({ error: "این دسته‌بندی از کاتالوگ حذف شده است." }, { status: 409 });
+    }
     const parentId = body.parentId ? String(body.parentId).trim() : null;
     if (parentId && !mongoose.isValidObjectId(parentId)) {
       return NextResponse.json(
@@ -58,7 +62,8 @@ export async function POST(req: Request) {
         { status: 400 },
       );
     }
-    if (parentId && !(await Category.exists({ _id: parentId }))) {
+    const parent = parentId ? await Category.findById(parentId).select("slug name").lean() : null;
+    if (parentId && (!parent || isRetiredGamingCategory(parent.slug) || isRetiredGamingCategory(parent.name))) {
       return NextResponse.json(
         { error: "دسته‌بندی والد وجود ندارد" },
         { status: 400 },

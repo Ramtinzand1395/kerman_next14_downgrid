@@ -43,14 +43,6 @@ export const categories: CategoryItem[] = [
       // todo
       // اسم درست بشه
       { name: "فلش مموری", slug: "flash-memories" },
-
-    ],
-  },
-  {
-    name: "لوازم گیمینگ",
-    slug: "gaming-accessories",
-    description: "تجهیزات جانبی حرفه‌ای برای گیمرها",
-    subcategories: [
       { name: "موس", slug: "mouse" },
       { name: "کیبورد", slug: "keyboard" },
       { name: "پاوربانک", slug: "powerbank" },

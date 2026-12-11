@@ -225,7 +225,6 @@ export async function getLandingData(): Promise<LandingData> {
     const usedConsoleCategoryIds = categories.filter((category) => isConsoleGeneration(category.slug)).map((category) => category._id);
     const equipmentCategoryIds = [
       ...descendantsFor(categories, "accessories"),
-      ...descendantsFor(categories, "gaming-accessories"),
     ];
 
     const categoryIdsFor = (slug: string) => descendantsFor(categories, slug);

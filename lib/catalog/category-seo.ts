@@ -39,6 +39,28 @@ export function decodeCategorySlug(value: string): string | null {
 export function categoryHref(slug: string) {
   return `/category/${encodeURIComponent(slug)}`;
 }
+
+export function isRetiredGamingCategory(value: unknown) {
+  if (typeof value !== "string") return false;
+  let decoded = value;
+  try {
+    for (let pass = 0; pass < 3 && /%[0-9a-f]{2}/i.test(decoded); pass++) decoded = decodeURIComponent(decoded);
+  } catch {
+    return false;
+  }
+  const normalized = decoded.trim().toLowerCase().replace(/ي/g, "ی").replace(/ك/g, "ک")
+    .replace(/[\s\u200c_-]+/g, "-");
+  return normalized === "gaming-accessories" || normalized === "لوازم-گیمینگ";
+}
+
+export function publicCategoryRows(rows: CategoryRow[]) {
+  const retired = new Set(rows.filter((row) => isRetiredGamingCategory(row.slug) || isRetiredGamingCategory(row.name))
+    .map((row) => row._id));
+  const accessories = rows.find((row) => row.slug === "accessories" && !row.parent);
+  return rows.filter((row) => !retired.has(row._id)).map((row) =>
+    row.parent && retired.has(row.parent) ? { ...row, parent: accessories?._id ?? null } : row,
+  );
+}
 // Legacy links used database IDs, Persian names and English labels with spaces.
 // Resolve those against the current catalog without relaxing route-slug rules.
 export function resolveLegacyCategory(value: unknown, rows: CategoryRow[]) {

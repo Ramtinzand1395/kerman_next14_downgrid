@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import Category from "@/model/Category";
 import Tag from "@/model/Tag";
+import { isRetiredGamingCategory } from "@/lib/catalog/category-seo";
 import { isConsoleGeneration, syncUsedConsoleTags, removeUsedConditionTag } from "@/lib/used-console";
 
 type ValidCatalogReferences = {
@@ -33,11 +34,11 @@ export async function validateCatalogReferences(
   }
 
   const [categoryExists, existingTagCount] = await Promise.all([
-    Category.findById(categoryId).select("slug").lean(),
+    Category.findById(categoryId).select("slug name").lean(),
     tagIds.length ? Tag.countDocuments({ _id: { $in: tagIds } }) : 0,
   ]);
 
-  if (!categoryExists) {
+  if (!categoryExists || isRetiredGamingCategory(categoryExists.slug) || isRetiredGamingCategory(categoryExists.name)) {
     return { ok: false, error: "دسته‌بندی انتخاب‌شده وجود ندارد." };
   }
   if (existingTagCount !== tagIds.length) {

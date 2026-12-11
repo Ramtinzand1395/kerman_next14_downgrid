@@ -5,6 +5,7 @@ import { NextResponse } from "next/server";
 import dbConnect from "@/lib/mongodb";
 import Product from "@/model/Product";
 import Category from "@/model/Category";
+import { isRetiredGamingCategory } from "@/lib/catalog/category-seo";
 import "@/model/Tag";
 import "@/model/Comment";
 
@@ -29,6 +30,7 @@ export async function GET(req: Request) {
 
     /* ================== CATEGORY FILTER ================== */
     if (categorySlug) {
+      if (isRetiredGamingCategory(categorySlug)) return NextResponse.json([]);
       const mainCategory = await Category.findOne({
         slug: categorySlug,
       }).select("_id");

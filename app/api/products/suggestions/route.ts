@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import dbConnect from "@/lib/mongodb";
-import { descendantIds } from "@/lib/catalog/category-seo";
+import { descendantIds, publicCategoryRows } from "@/lib/catalog/category-seo";
 import { buildSearchPattern } from "@/lib/catalog/product-search";
 import Category from "@/model/Category";
 import Product from "@/model/Product";
@@ -22,13 +22,15 @@ export async function GET(request: Request) {
     await dbConnect();
     const category = searchParams.get("category");
     if (category) {
-      const categories = await Category.find().select("slug parent").lean();
-      const root = categories.find(item => item.slug === category);
-      if (!root) return NextResponse.json([]);
-      const tree = categories.map(item => ({
+      const categories = await Category.find().select("slug name parent").lean();
+      const tree = publicCategoryRows(categories.map(item => ({
         _id: String(item._id),
+        slug: item.slug,
+        name: item.name,
         parent: item.parent ? String(item.parent) : null,
-      }));
+      })));
+      const root = tree.find(item => item.slug === category);
+      if (!root) return NextResponse.json([]);
       filter.category = { $in: descendantIds(String(root._id), tree) };
     }
 
