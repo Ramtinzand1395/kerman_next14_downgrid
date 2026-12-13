@@ -1,3 +1,4 @@
+import { approvedProductReviews } from "@/lib/review-status";
 import { toPublicInventory } from "@/lib/product-inventory";
 export * from "../_config";
 
@@ -60,7 +61,7 @@ export async function GET(req: Request) {
       .populate("tags")
       .populate({
         path: "comments",
-        match: { verified: true },
+        match: approvedProductReviews,
       });
 
     return NextResponse.json(products.map(toPublicInventory));

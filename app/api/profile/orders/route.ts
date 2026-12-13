@@ -1,3 +1,5 @@
+import { deliveryReviewSlots } from "@/lib/delivery-reviews";
+import type { ReviewState } from "@/lib/review-status";
 import dbConnect from "@/lib/mongodb";
 import Order from "@/model/Order";
 import { getServerSession } from "next-auth";
@@ -94,16 +96,22 @@ export async function GET() {
   const [products, comments] = productIds.length ? await Promise.all([
     Product.find({ _id: { $in: productIds }, status: "published", deletedAt: null }).select("_id").lean(),
     Comment.find({ user: session.user.id, product: { $in: productIds } })
-      .select("product text rating verified").sort({ verified: -1, createdAt: -1 }).lean(),
+      .select("product text rating verified status +rejectionReason").sort({ verified: -1, createdAt: -1 }).lean(),
   ]) : [[], []];
   const published = new Set(products.map((product) => String(product._id)));
-  const reviews = new Map<string, { text: string; rating: number; verified: boolean }>();
+  const reviews = new Map<string, ReviewState & { _id: string; text: string; rating: number }>();
   for (const comment of comments) {
     const id = String(comment.product);
-    if (!reviews.has(id)) reviews.set(id, { text: comment.text, rating: comment.rating, verified: comment.verified });
+    if (!reviews.has(id)) reviews.set(id, {
+      _id: String(comment._id), text: comment.text, rating: comment.rating, verified: comment.verified,
+      status: comment.status, rejectionReason: comment.rejectionReason,
+    });
   }
+  const deliverySlots = await deliveryReviewSlots("order", session.user.id,
+    mappedOrders.filter(({ status, shipping }) => status === "delivered" && shipping.method === "kerman_local").map(({ id }) => id));
   const mergedOrders = [...mappedOrders.map((order) => ({
     ...order,
+    deliveryReview: deliverySlots.get(order.id),
     reviewProducts: isReviewableOrder(order.payment.status, order.status)
       ? [...new Set(order.items.map((item) => item.productId))].filter((id) => published.has(id))
         .map((id) => ({ id, review: reviews.get(id) ?? null }))

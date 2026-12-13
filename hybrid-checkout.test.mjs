@@ -274,7 +274,7 @@ test("hybrid checkout commits and recovers on an isolated MongoDB replica set", 
     const review = (await attempts.find(({ status }) => status === 201).json()).comment;
     assert.equal((await (await profileProduct()).json()).comments.length, 0);
     assert.equal((await (await orders()).json())[0].reviewProducts.find(({ id }) => id === input.productId).review.verified, false);
-    await Comment.updateOne({ _id: review._id }, { $set: { verified: true } });
+    await Comment.updateOne({ _id: review._id }, { $set: { verified: true, status: "approved" } });
     const [published] = (await (await profileProduct()).json()).comments;
     assert.equal(published.verifiedBuyer, true);
     assert.deepEqual(Object.keys(published.user).sort(), ["_id", "username"]);

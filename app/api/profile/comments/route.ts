@@ -19,6 +19,7 @@ export async function GET() {
     await dbConnect();
 
     const comments = await Comment.find({ user: session.user.id })
+      .select("text rating verified status createdAt product +rejectionReason")
       .sort({ createdAt: -1 })
       .populate({
         path: "product",
@@ -26,7 +27,7 @@ export async function GET() {
         model: Product,
       })
       .lean();
-    return NextResponse.json(comments);
+    return NextResponse.json(comments, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error: any) {
     console.error(error);
     return NextResponse.json({ error: error.message }, { status: 500 });

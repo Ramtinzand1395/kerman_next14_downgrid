@@ -21,6 +21,7 @@ import {
   Trophy,
   Bell,
   CalendarClock,
+  MessageSquareText,
   Truck,
   Gamepad2,
   PanelRightClose,
@@ -48,6 +49,7 @@ interface NavItem {
 }
 
 const navItems: NavItem[] = [
+  { label: "مدیریت نظرات", href: "/dashboard/reviews", icon: MessageSquareText },
   { label: "بازگشت به سایت", href: "/", icon: Home },
   { label: "داشبورد", href: "/dashboard", icon: Layers3 },
   { label: "اعلان‌ها", href: "/dashboard/notifications", icon: Bell },
@@ -102,6 +104,29 @@ export default function DashboardSidebar() {
   const [expanded, setExpanded] = useState(true);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [pendingReviews, setPendingReviews] = useState(0);
+  useEffect(() => {
+    if (role !== "superadmin") return;
+    const controller = new AbortController();
+    const update = async () => {
+      try {
+        const response = await fetch("/api/admin/reviews?countOnly=1", { signal: controller.signal });
+        if (!response.ok) return;
+        const { pending } = await response.json();
+        setPendingReviews(pending.product + pending.delivery);
+      } catch {
+        // Retry on focus or when a review is moderated.
+      }
+    };
+    void update();
+    window.addEventListener("review-count-changed", update);
+    window.addEventListener("focus", update);
+    return () => {
+      controller.abort();
+      window.removeEventListener("review-count-changed", update);
+      window.removeEventListener("focus", update);
+    };
+  }, [role, pathname]);
   const [openMenus, setOpenMenus] = useState<string[]>(["محصولات", "سفارشات"]);
   const [activeDrawer, setActiveDrawer] = useState<DrawerAction>(null);
 
@@ -181,7 +206,7 @@ useEffect(() => {
         <nav aria-label="منوی مدیریت" className="flex-1 space-y-1.5 overflow-y-auto px-3 py-5 text-sm">
           {visibleNavItems.map((item) => {
             const isOpen = openMenus.includes(item.label);
-            const directActive = item.href && pathname === item.href;
+            const directActive = item.href && (pathname === item.href || (item.href === "/dashboard/reviews" && pathname.startsWith("/dashboard/reviews/")));
             const childActive = item.children?.some((child) => child.href && pathname === child.href);
 
             if (item.children) {
@@ -256,6 +281,7 @@ useEffect(() => {
                 <item.icon className="h-4 w-4" />
                 {(expanded || mobileOpen) && item.label}
 
+                {item.href === "/dashboard/reviews" && pendingReviews > 0 && <span aria-label="نظرات در انتظار بررسی" className="mr-auto rounded-full bg-rose-500 px-2 py-0.5 text-xs font-bold text-white">{pendingReviews.toLocaleString("fa-IR")}</span>}
                 {item.label === "اعلان‌ها" && unreadCount > 0 && (
                   <span className="mr-auto rounded-full bg-rose-500 px-2 py-0.5 text-xs font-bold text-white">
                     {unreadCount}

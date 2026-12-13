@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { reviewStatuses } from "../lib/review-status.ts";
 
 const commentSchema = new mongoose.Schema(
   {
@@ -16,6 +17,11 @@ const commentSchema = new mongoose.Schema(
       default: false,
     },
     order: { type: mongoose.Schema.Types.ObjectId, ref: "Order" },
+    status: { type: String, enum: reviewStatuses },
+    reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", select: false },
+    reviewedAt: { type: Date, select: false },
+    rejectionReason: { type: String, maxlength: 500, select: false },
+    firstApprovedAt: { type: Date, select: false },
 
     user: {
       type: mongoose.Schema.Types.ObjectId,
@@ -30,6 +36,7 @@ const commentSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+commentSchema.index({ status: 1, createdAt: -1 });
 
 export default mongoose.models.Comment ||
   mongoose.model("Comment", commentSchema);

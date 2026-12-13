@@ -50,12 +50,12 @@ async function loadPage(file, value = product) {
     '@/lib/shipping': { formatLocalShippingPolicyText: amount => `کرمان: ${amount}` },
     '@/lib/relatedProducts': { getRelatedProducts: async () => ({ relatedProducts: [] }) },
   };
-  const module = { exports: {} };
+  const loaded = { exports: {} };
   new Function('require', 'module', 'exports', 'fetch', compiled)(
-    name => dependencies[name] || genericModule, module, module.exports,
+    name => dependencies[name] || genericModule, loaded, loaded.exports,
     async () => ({ ok: true, status: 200, json: async () => value }),
   );
-  return module.exports.default;
+  return loaded.exports.default;
 }
 
 function jsonLd(element) {
@@ -121,4 +121,16 @@ test('merchant availability excludes physical products when store stock is zero'
     const data = jsonLd(await Page({ params: { slug: product.slug } }));
     assert.equal(data.offers.availability, 'https://schema.org/' + availability);
   }
+});
+
+test('structured product ratings include approved and legacy-approved reviews only', async () => {
+  const value = { ...product, comments: [
+    { verified: true, rating: 3 },
+    { verified: true, status: 'approved', rating: 5 },
+    { verified: false, status: 'pending', rating: 1 },
+    { verified: false, status: 'rejected', rating: 2 },
+  ] };
+  const Page = await loadPage('./app/(public)/product/[slug]/page.tsx', value);
+  const data = jsonLd(await Page({ params: { slug: value.slug } }));
+  assert.deepEqual(data.aggregateRating, { '@type': 'AggregateRating', ratingValue: 4, reviewCount: 2 });
 });

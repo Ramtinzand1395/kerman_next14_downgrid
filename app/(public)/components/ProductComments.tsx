@@ -3,18 +3,20 @@
 import { useState, type FormEvent } from "react";
 import { toast } from "react-toastify";
 import RatingStars from "./RatingStars";
+import type { ReviewState } from "@/lib/review-status";
 
-export type CustomerReview = { text: string; rating: number; verified: boolean };
+export type CustomerReview = ReviewState & { _id?: string; text: string; rating: number };
 
 export default function ProductComments({
-  productId, orderId, onSubmitted,
+  productId, orderId, onSubmitted, initial,
 }: {
-  productId: string;
+  productId?: string;
   orderId?: string;
+  initial?: CustomerReview;
   onSubmitted?: (review: CustomerReview) => void;
 }) {
-  const [text, setText] = useState("");
-  const [rating, setRating] = useState(5);
+  const [text, setText] = useState(initial?.text ?? "");
+  const [rating, setRating] = useState(initial?.rating ?? 5);
   const [loading, setLoading] = useState(false);
 
   const submitComment = async (event: FormEvent<HTMLFormElement>) => {
@@ -23,9 +25,9 @@ export default function ProductComments({
     setLoading(true);
     try {
       const response = await fetch("/api/products/comments", {
-        method: "POST",
+        method: initial ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ productId, text, rating, orderId }),
+        body: JSON.stringify(initial ? { id: initial._id, text, rating } : { productId, text, rating, orderId }),
       });
       const data = await response.json();
       if (!response.ok) {
@@ -46,7 +48,7 @@ export default function ProductComments({
 
   return (
     <form onSubmit={submitComment} className="rounded-2xl border border-indigo-100 bg-indigo-50/40 p-4 md:p-6">
-      <h3 className="font-bold text-zinc-800">ارسال دیدگاه</h3>
+      <h3 className="font-bold text-zinc-800">{initial ? "ویرایش دیدگاه" : "ارسال دیدگاه"}</h3>
       <RatingStars value={rating} onChange={setRating} />
       <textarea required maxLength={4000} rows={4} value={text} onChange={(event) => setText(event.target.value)}
         aria-label="متن دیدگاه" placeholder="نظر خود را بنویسید..."

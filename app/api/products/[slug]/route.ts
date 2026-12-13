@@ -1,3 +1,4 @@
+import { approvedProductReviews } from "@/lib/review-status";
 import { NextResponse } from "next/server";
 import dbConnect from "@/lib/mongodb";
 import { toPublicInventory } from "@/lib/product-inventory";
@@ -31,7 +32,7 @@ export async function GET(
       .populate("tags")
       .populate({
         path: "comments",
-        match: { verified: true },
+        match: approvedProductReviews,
         model: "Comment",
         populate: { path: "user", model: "User", select: "username" },
       })

@@ -8,6 +8,8 @@ import InstallationGameSummary from "@/app/components/games/InstallationGameSumm
 import { isCopyCourierInstallation } from "@/lib/appointments/games";
 import { COURIER_RETURN_DELIVERY_STAGES, courierReturnDeliveryProgress, courierStatusAfterService } from "@/lib/appointments/courier-policy";
 import type { AppointmentItem } from "@/types/appointments";
+import type { DeliveryReviewSlot } from "@/lib/review-status";
+import DeliveryReviewButton from "./DeliveryReviewButton";
 import { ButtonLoading, Skeleton } from "@/app/components/loading/LoadingSystem";
 import { serviceCheckoutPath } from "@/lib/profileRoutes";
 
@@ -61,7 +63,7 @@ function dateTime(value: string) {
 export default function MyGameOrders() {
   const search = useSearchParams();
   const paymentResult = search.get("servicePayment");
-  const [appointments, setAppointments] = useState<AppointmentItem[]>([]);
+  const [appointments, setAppointments] = useState<(AppointmentItem & { deliveryReview?: DeliveryReviewSlot })[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [working, setWorking] = useState("");
@@ -195,6 +197,7 @@ export default function MyGameOrders() {
                       </button>
                     )}
                   </div>
+                  {item.deliveryReview && <DeliveryReviewButton source="appointment" target={item._id} slot={item.deliveryReview} />}
                   {isCopyCourierInstallation(item) && item.pricing?.known && (
                     <Link href={`/my-profile/game-orders/${item._id}/invoice`} className="inline-flex rounded-xl border border-blue-200 px-3 py-2 text-xs font-bold text-blue-900">
                       مشاهده صورتحساب

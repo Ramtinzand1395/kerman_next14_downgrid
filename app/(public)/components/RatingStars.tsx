@@ -6,10 +6,12 @@ import { Star } from "lucide-react";
 const labels = ["خیلی ضعیف", "ضعیف", "معمولی", "خوب", "عالی"];
 
 export default function RatingStars({
-  value, onChange,
+  value, onChange, label = "امتیاز محصول", optional = false,
 }: {
   value: number;
   onChange?: (value: number) => void;
+  label?: string;
+  optional?: boolean;
 }) {
   const name = useId();
   const [hover, setHover] = useState<number | null>(null);
@@ -34,10 +36,11 @@ export default function RatingStars({
   }
   return (
     <fieldset dir="rtl" className="mt-4">
-      <legend className="text-sm font-bold text-slate-700">امتیاز محصول</legend>
+      <legend className="text-sm font-bold text-slate-700">{label}</legend>
       <div className="flex flex-wrap items-center" onPointerLeave={() => setHover(null)}>
         {stars}
         <span className="ms-2 text-sm text-slate-600">{labels[highlighted - 1]}</span>
+        {optional && value > 0 && <button type="button" onClick={() => onChange(0)} className="ms-2 text-xs underline">پاک کردن امتیاز</button>}
       </div>
     </fieldset>
   );

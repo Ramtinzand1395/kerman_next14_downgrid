@@ -1,3 +1,4 @@
+import { approvedProductReviews } from "@/lib/review-status";
 import { onlineStockExpression, toPublicInventory } from "@/lib/product-inventory";
 import { cache } from "react";
 import mongoose from "mongoose";
@@ -195,7 +196,7 @@ export async function getCategoryProducts(
     },
   ]);
   await Product.populate(result.products, [
-    { path: "comments", match: { verified: true } },
+    { path: "comments", match: approvedProductReviews },
     { path: "category" },
     { path: "tags" },
   ]);

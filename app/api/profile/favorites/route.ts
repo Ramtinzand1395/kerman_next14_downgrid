@@ -1,3 +1,4 @@
+import { approvedProductReviews } from "@/lib/review-status";
 import { toPublicInventory } from "@/lib/product-inventory";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
@@ -25,7 +26,7 @@ export async function GET(_req: NextRequest) {
           "title slug price discountPrice mainImage mainImageAlt shortDesc sku brand stock isDigital isOnlineGame productType variants comments",
         populate: {
           path: "comments",
-          match: { verified: true },
+          match: approvedProductReviews,
           // اسم فیلدها رو مطابق Comment schema خودت تنظیم کن
           select: "text rating user createdAt",
         },

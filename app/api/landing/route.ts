@@ -1,3 +1,4 @@
+import { approvedProductReviews } from "@/lib/review-status";
 
 import dbConnect from "@/lib/mongodb";
 import Comment from "@/model/Comment";
@@ -15,7 +16,7 @@ export async function GET() {
 
     const comments = await Comment.find({
       rating: 5,
-      verified: true,
+      ...approvedProductReviews,
     })
       .sort({ createdAt: -1 })
       .limit(3)

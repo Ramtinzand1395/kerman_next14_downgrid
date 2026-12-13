@@ -7,6 +7,7 @@ import ProductImage from "@/app/components/ProductImage";
 import PaymentBreakdown from "@/app/components/PaymentBreakdown";
 import OrderMoneySummaryView from "../components/OrderMoneySummary";
 import OrderReviewsDialog, { type ReviewableOrder } from "./OrderReviewsDialog";
+import DeliveryReviewButton from "./DeliveryReviewButton";
 
 const orderLabels: Record<string, string> = {
   initiated: "در انتظار پرداخت",
@@ -147,6 +148,7 @@ export default function MyStoreOrders() {
                 <button type="button" onClick={() => setExpanded(isExpanded ? null : order.id)} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-4 py-2 text-sm font-bold text-slate-800">
                   جزئیات سفارش <ChevronDown className={`h-4 w-4 transition ${isExpanded ? "rotate-180" : ""}`} />
                 </button>
+                {order.deliveryReview && <DeliveryReviewButton source="order" target={order.id} slot={order.deliveryReview} />}
                 {order.invoiceEligible && (
                   <>
                     <Link href={`/my-profile/orders/${order.id}/invoice`} className="inline-flex items-center gap-2 rounded-xl bg-blue-900 px-4 py-2 text-sm font-bold text-white"><FileText className="h-4 w-4" /> مشاهده فاکتور</Link>

@@ -6,6 +6,7 @@ import { requireUser } from "@/lib/loyalty/api";
 import { appointmentCreateSchema, appointmentUserUpdateSchema } from "@/validations/appointment.validation";
 import { createAppointment, cancelAppointment, rescheduleAppointment } from "@/lib/appointments/service";
 import { stripHtmlTags } from "@/helpers/stripHtmlTags";
+import { deliveryReviewSlots } from "@/lib/delivery-reviews";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -17,7 +18,12 @@ export async function GET() {
     .populate("selectedReward")
     .sort({ startsAt: -1 })
     .lean();
-  return NextResponse.json({ appointments });
+  const slots = await deliveryReviewSlots("appointment", auth.userId, appointments
+    .filter((appointment) => appointment.status === "completed" && appointment.fulfillment === "courier" && appointment.courier?.status === "delivered")
+    .map((appointment) => String(appointment._id)));
+  return NextResponse.json({ appointments: appointments.map((appointment) => ({
+    ...appointment, deliveryReview: slots.get(String(appointment._id)),
+  })) }, { headers: { "Cache-Control": "private, no-store" } });
 }
 
 export async function POST(req: Request) {

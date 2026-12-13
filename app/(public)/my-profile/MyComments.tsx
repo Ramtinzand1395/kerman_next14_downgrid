@@ -6,11 +6,12 @@ import "react-loading-skeleton/dist/skeleton.css";
 import { MessageSquareText, ShieldCheck, Star } from "lucide-react";
 import ProductImage from "@/app/components/ProductImage";
 
-interface Comment {
-  id: number;
-  text: string;
-  rating: number;
-  verified: boolean;
+import ProductComments, { type CustomerReview } from "../components/ProductComments";
+import ReviewDialog from "../components/ReviewDialog";
+import { reviewStatus, reviewStatusLabels } from "@/lib/review-status";
+
+interface Comment extends CustomerReview {
+  _id: string;
   createdAt: string;
   product: {
     title: string;
@@ -28,13 +29,14 @@ const formatDate = (date: string) =>
 export default function MyComments() {
   const [comments, setComments] = useState<Comment[]>([]);
   const [loading, setLoading] = useState(true);
+  const [editing, setEditing] = useState<Comment>();
 
   useEffect(() => {
     const fetchComments = async () => {
       try {
         const res = await fetch(`/api/profile/comments`);
         const data = await res.json();
-        setComments(data);
+        if (res.ok && Array.isArray(data)) setComments(data);
       } catch (err) {
         console.error(err);
       } finally {
@@ -102,7 +104,7 @@ export default function MyComments() {
 
       {comments.map((comment) => (
         <article
-          key={comment.id}
+          key={comment._id}
           className="p-4 border border-slate-200 rounded-xl bg-white shadow-sm"
         >
           <div className="flex flex-col md:flex-row gap-4">
@@ -124,28 +126,36 @@ export default function MyComments() {
               </div>
 
               <p className="text-sm text-slate-600 leading-7">{comment.text}</p>
+              {reviewStatus(comment) === "rejected" && comment.rejectionReason && <p className="text-sm text-rose-800">دلیل رد {comment.rejectionReason}</p>}
 
               <div className="flex flex-wrap items-center gap-3 pt-1">
                 <span
                   className={`text-xs font-medium inline-flex items-center gap-1 px-2.5 py-1 rounded-full ${
-                    comment.verified
+                    reviewStatus(comment) === "approved"
                       ? "bg-emerald-50 text-emerald-700"
                       : "bg-rose-50 text-rose-700"
                   }`}
                 >
                   <ShieldCheck className="w-3.5 h-3.5" />
-                  {comment.verified ? "تایید شده" : "در انتظار تایید"}
+                  {reviewStatusLabels[reviewStatus(comment)]}
                 </span>
 
                 <span className="text-xs inline-flex items-center gap-1 bg-amber-50 text-amber-700 px-2.5 py-1 rounded-full font-semibold">
                   <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500" />
                   {comment.rating} از 5
                 </span>
+                <button type="button" className="text-sm font-bold text-indigo-700 underline" onClick={() => setEditing(comment)}>ویرایش نظر</button>
               </div>
             </div>
           </div>
         </article>
       ))}
+      {editing && <ReviewDialog title="ویرایش نظر محصول" close={() => setEditing(undefined)}>
+        <ProductComments initial={editing} onSubmitted={(updated) => {
+          setComments((previous) => previous.map((comment) => comment._id === editing._id ? { ...comment, ...updated, _id: comment._id, rejectionReason: updated.rejectionReason } : comment));
+          setEditing(undefined);
+        }} />
+      </ReviewDialog>}
     </div>
   );
 }

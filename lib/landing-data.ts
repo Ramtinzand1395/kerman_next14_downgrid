@@ -1,3 +1,4 @@
+import { approvedProductReviews } from "@/lib/review-status";
 import { getOnlineStock, getProductOnlineStock, onlineStockExpression } from "@/lib/product-inventory";
 import dbConnect from "@/lib/mongodb";
 import Blog from "@/model/Blog";
@@ -130,7 +131,7 @@ function serializeProduct(document: any): Product {
       text: "",
       rating: Number(comment.rating || 0),
       userId: 0,
-      verified: true,
+      ...approvedProductReviews,
       createdAt: comment.createdAt
         ? new Date(comment.createdAt).toISOString()
         : "",
@@ -264,7 +265,7 @@ export async function getLandingData(): Promise<LandingData> {
             .populate("tags", "name slug")
             .populate({
               path: "comments",
-              match: { verified: true },
+              match: approvedProductReviews,
               select: "rating createdAt",
             })
             .sort({ createdAt: -1, _id: -1 })

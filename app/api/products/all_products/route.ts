@@ -1,3 +1,4 @@
+import { approvedProductReviews } from "@/lib/review-status";
 import { productOnlineStockExpression, toPublicInventory } from "@/lib/product-inventory";
 import { NextResponse } from "next/server";
 import mongoose from "mongoose";
@@ -193,9 +194,10 @@ export async function GET(req: Request) {
               {
                 $match: {
                   $expr: { $in: ["$_id", "$$commentIds"] },
-                  verified: true,
+                  ...approvedProductReviews,
                 },
               },
+              { $project: { text: 1, rating: 1, verified: 1, status: 1, createdAt: 1 } },
             ],
             as: "comments",
           },
@@ -269,7 +271,7 @@ export async function GET(req: Request) {
     const products = await Product.find(filter)
       .populate({
         path: "comments",
-        match: { verified: true },
+        match: approvedProductReviews,
       })
       .populate("tags")
       .populate("category")

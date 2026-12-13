@@ -128,11 +128,12 @@ function DetailsModal({
     const response = await fetch("/api/admin/notifications/approve", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: entityId }),
+      body: JSON.stringify({ id: entityId, revision: item.updatedAt }),
     });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.error || "تایید دیدگاه انجام نشد.");
     setApproved(true);
+    window.dispatchEvent(new Event("review-count-changed"));
     toast.success("دیدگاه تأیید شد و اکنون برای کاربران نمایش داده می‌شود.");
   });
 
