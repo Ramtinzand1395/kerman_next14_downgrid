@@ -31,7 +31,7 @@ function harness({ current, auth = {userId: id} } = {}) {
     '@/model/Appointment': {default:Appointment},
     '@/lib/mongodb': {default:async()=>{}},
     '@/lib/baseUrl': {getSiteUrl:()=> 'https://example.test'},
-    '@/lib/profileRoutes': {serviceCheckoutPath: appointmentId => `/my-profile/game-orders/${appointmentId}/checkout`},
+    '@/lib/profileRoutes': {serviceCheckoutPath: appointmentId => `/cart?appointment=${appointmentId}`},
     './checkout': checkout,
   }, gateway);
   const route = load('./app/api/profile/appointments/[id]/payment/route.ts', {
@@ -54,7 +54,7 @@ test('payment link leads to the existing service checkout without submitting a p
   const result=await h.post();
   assert.equal(result.status,200);
   assert.deepEqual(h.calls,[['read',{_id:id,reservationFinalizedAt:{$ne:null},user:id}]]);
-  assert.equal(result.data.url,`https://example.test/my-profile/game-orders/${id}/checkout`);
+  assert.equal(result.data.url,`https://example.test/cart?appointment=${id}`);
 });
 
 test('legacy gateway callback verifies stored amount and duplicate callbacks do not repeat notifications', async (t) => {

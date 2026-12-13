@@ -28,7 +28,7 @@ export async function POST(_req: Request, { params }: { params: { id: string } |
       category: "request",
       entityType: "Appointment",
       entityId: appointment._id,
-      link: new URL(result.url).pathname,
+      link: new URL(result.url).pathname + new URL(result.url).search,
       senderType: "admin",
       senderId: auth.userId,
       eventKey,

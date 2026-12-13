@@ -128,7 +128,7 @@ export default function SettlementModal({
             ) : (
               <Check className="h-4 w-4" />
             )}
-            {initialPricing ? "ثبت مبلغ اولیه" : "ثبت مبلغ نهایی و ارسال لینک پرداخت"}
+            {initialPricing ? "ثبت مبلغ اولیه" : "ثبت مبلغ نهایی و اطلاع‌رسانی پرداخت"}
           </button>
         </div>
       </section>

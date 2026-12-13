@@ -15,7 +15,7 @@ const headers = { "Cache-Control": "private, no-store, max-age=0", Vary: "Cookie
 export async function GET() {
   try {
     await dbConnect();
-    const session = await getServerSession(authOptions);
+    const session = await getServerSession(authOptions).catch(() => null);
     const userId = session?.user?.id ?? null;
     const modals = await PromotionModal.find({ isActive: true, deletedAt: null })
       .sort({ priority: -1, createdAt: -1 }).limit(100)
@@ -28,8 +28,16 @@ export async function GET() {
     let promotion: PromotionOffer | null = null;
     for (const modal of modals) {
       const coupon = modal.coupon;
-      if (!coupon || !canShowCoupon({ ...coupon, allowedUsers: coupon.allowedUsers.map(String) },
-        userId, usedIds.has(String(coupon._id)))) continue;
+      const allowedUsers = (coupon?.allowedUsers ?? []).map(String);
+      if (coupon?.scope === "private" && (!userId || !allowedUsers.includes(userId))) continue;
+      if (!coupon || !canShowCoupon({ ...coupon, allowedUsers }, userId, usedIds.has(String(coupon._id)))) {
+        promotion = {
+          id: String(modal._id), title: modal.title, body: modal.body,
+          ctaLabel: modal.ctaLabel, ctaHref: modal.ctaHref, dismissLabel: modal.dismissLabel,
+          code: "", discountLabel: "", conditions: [], expiresAt: null,
+        };
+        break;
+      }
       const conditions = ["کد رو کپی کن و موقع پرداخت، تخفیفت رو بگیر."];
       if (coupon.minPurchaseAmount) conditions.push(`حداقل خرید: ${coupon.minPurchaseAmount.toLocaleString("fa-IR")} تومان.`);
       if (coupon.maxDiscountAmount) conditions.push(`سقف تخفیف: ${coupon.maxDiscountAmount.toLocaleString("fa-IR")} تومان.`);

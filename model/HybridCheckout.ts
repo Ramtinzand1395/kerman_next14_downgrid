@@ -10,6 +10,8 @@ interface HybridCheckoutRecord {
   confirmation: string;
   walletOnlyRequest?: string;
   appointment?: Types.ObjectId;
+  appointmentAmount?: number;
+  serviceCartSignature?: string;
   serviceRequestId?: string;
   snapshot: Awaited<ReturnType<typeof priceCheckout>>;
   analyticsSession?: ReturnType<typeof parseAnalyticsSession>;
@@ -41,6 +43,8 @@ const schema = new Schema<HybridCheckoutRecord>({
   confirmation: { type: String, required: true },
   walletOnlyRequest: { type: String, immutable: true },
   appointment: { type: Schema.Types.ObjectId, ref: "Appointment", immutable: true },
+  appointmentAmount: { type: Number, min: 0, immutable: true },
+  serviceCartSignature: { type: String, immutable: true },
   serviceRequestId: { type: String, immutable: true },
   snapshot: { type: Schema.Types.Mixed, required: true, immutable: true },
   analyticsSession: Schema.Types.Mixed,

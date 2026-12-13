@@ -12,7 +12,12 @@ export function tracksStoreStock(product: ProductInventory) {
 }
 
 export function getOnlineStock(product: ProductInventory, item: Stock = product) {
+  if (tracksStoreStock(product) && item.storeStock === 0) return 0;
   return item.stock ?? 0;
+}
+
+export function enforceOnlineStock(product: ProductInventory, item: Stock = product) {
+  item.stock = getOnlineStock(product, item);
 }
 
 export function getStoreStock(product: ProductInventory, item: Stock = product) {
@@ -40,9 +45,10 @@ export function toPublicInventory<T extends ProductInventory>(product: T & { onl
     ...data,
     stock: getProductOnlineStock(product),
     ...(variants == null ? {} : {
-      variants: variants.map(({
-        storeStock: _variantStoreStock, onlineStock: _oldVariantOnlineStock, ...variant
-      }: Stock & { onlineStock?: unknown }) => variant),
+      variants: variants.map((item: Stock & { onlineStock?: unknown }) => {
+        const { storeStock: _variantStoreStock, onlineStock: _oldVariantOnlineStock, ...variant } = item;
+        return { ...variant, stock: getOnlineStock(product, item) };
+      }),
     }),
   };
 }
@@ -58,22 +64,26 @@ export function adjustInventory(
   const store = getStoreStock(product, item);
   const separate = tracksStoreStock(product);
   const field = separate && channel === "warehouse" ? "storeStock" : "stock";
-  const previous = field === "storeStock" ? store : item.stock ?? 0;
+  const previous = field === "storeStock" ? store : getOnlineStock(product, item);
   const next = previous + delta;
   if (!Number.isSafeInteger(next) || next < 0 || previous < Math.max(required, -delta)) return false;
 
   // Freeze the legacy fallback before changing the website count.
   if (separate && field === "stock" && item.storeStock == null) item.storeStock = store;
+  if (field === "storeStock" && store === 0) enforceOnlineStock(product, item);
   item[field] = next;
+  enforceOnlineStock(product, item);
   return true;
 }
 
 export function onlineStockExpression(path = "$") {
-  return { $ifNull: [`${path}stock`, 0] };
+  return { $cond: [{ $and: [
+    { $ne: ["$isDigital", true] }, { $ne: ["$isOnlineGame", true] }, { $eq: [`${path}storeStock`, 0] },
+  ] }, 0, { $ifNull: [`${path}stock`, 0] }] };
 }
 
 function storeStockExpression(path = "$") {
-  const stock = onlineStockExpression(path);
+  const stock = { $ifNull: [`${path}stock`, 0] };
   return {
     $cond: [
       { $or: [{ $eq: ["$isDigital", true] }, { $eq: ["$isOnlineGame", true] }] },

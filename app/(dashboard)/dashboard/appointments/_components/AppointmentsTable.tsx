@@ -219,7 +219,7 @@ export default function AppointmentsTable({
                   </button>
                 )}
                 {item.status === "completed" && item.payment?.status !== "paid" && Number(item.pricing?.finalAmount) > 0 && (
-                  <button type="button" disabled={workingId === item._id} onClick={() => onRequestPayment(item)} className="rounded-xl bg-emerald-700 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">ساخت / کپی / ارسال لینک پرداخت</button>
+                  <button type="button" disabled={workingId === item._id} onClick={() => onRequestPayment(item)} className="rounded-xl bg-emerald-700 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">کپی یا ارسال لینک سبد خرید</button>
                 )}
                 {["pending", "confirmed"].includes(item.status) && (!courier || ["pending", "scheduled"].includes(courier.status)) && item.payment?.status !== "paid" && (
                   <button type="button" disabled={workingId === item._id} onClick={() => onRequestStatus(item, "cancelled")} className="rounded-xl border border-rose-200 px-3 py-2 text-xs font-bold text-rose-700 disabled:opacity-50">لغو سفارش</button>

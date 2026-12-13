@@ -109,12 +109,12 @@ test('actual product offers and website link to the server-rendered store and re
   }
 });
 
-test('merchant availability follows website stock regardless of store stock', async () => {
+test('merchant availability excludes physical products when store stock is zero', async () => {
   for (const [inventory, availability] of [
     [{ stock: 0, storeStock: 5 }, 'OutOfStock'],
-    [{ stock: 5, storeStock: 0 }, 'InStock'],
+    [{ stock: 5, storeStock: 0 }, 'OutOfStock'],
     [{ productType: 'multi', stock: 0, variants: [{ _id: 'closed', price: 200000, stock: 0, storeStock: 5 }] }, 'OutOfStock'],
-    [{ productType: 'multi', stock: 5, variants: [{ _id: 'open', price: 200000, stock: 5, storeStock: 0 }] }, 'InStock'],
+    [{ productType: 'multi', stock: 5, variants: [{ _id: 'open', price: 200000, stock: 5, storeStock: 0 }] }, 'OutOfStock'],
   ]) {
     const value = toPublicInventory({ ...product, ...inventory });
     const Page = await loadPage('./app/(public)/product/[slug]/page.tsx', value);

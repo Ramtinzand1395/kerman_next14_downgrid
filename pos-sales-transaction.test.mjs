@@ -156,7 +156,7 @@ test('POS local replica-set integration', { skip: process.env.POS_LOCAL_TRANSACT
       assert.equal(await Change.countDocuments({ productId: unit._id }), 1);
       assert.equal(await adjustProductInventoriesWithCatalogChange([{ productId: String(unit._id), quantityDelta: 2, source: 'system' }]), null);
     });
-    await t.test('selling through POS never changes an ordinary product website stock', async () => {
+    await t.test('POS depletion zeros online stock and store restocking keeps it at zero', async () => {
       const { adjustProductInventoriesWithCatalogChange } = await import('./lib/pos/catalog-outbox.ts');
       const product = await makeProduct('allocated', { stock: 3, storeStock: 2 });
       const productId = String(product._id);
@@ -168,13 +168,10 @@ test('POS local replica-set integration', { skip: process.env.POS_LOCAL_TRANSACT
         return [row.stock, row.storeStock];
       };
       await registerPosSale(payload('allocated-pos-1', [line(product, 2)]), context);
-      assert.deepEqual(await inventory(), [3, 0]);
-      assert.ok(await web('allocation-web-1', 2));
-      assert.deepEqual(await inventory(), [1, 0]);
+      assert.deepEqual(await inventory(), [0, 0]);
+      assert.equal(await web('allocation-web-1', 2), null);
       await adjustProductInventoriesWithCatalogChange([{ productId, source: 'system', channel: 'warehouse', quantityDelta: 5 }]);
-      assert.deepEqual(await inventory(), [1, 5]);
-      const simultaneous = await Promise.all([web('allocation-web-2', 1), web('allocation-web-3', 1)]);
-      assert.equal(simultaneous.filter(Boolean).length, 1);
+      assert.deepEqual(await inventory(), [0, 5]);
       assert.deepEqual(await inventory(), [0, 5]);
       assert.equal(await web('allocation-web-4', 1), null);
 
@@ -228,7 +225,7 @@ test('POS local replica-set integration', { skip: process.env.POS_LOCAL_TRANSACT
       assert.ok(JSON.parse(dry.stdout).candidates >= 1);
       let raw = await Product.findById(product._id).lean();
       assert.equal(raw.variants[1].storeStock, undefined);
-      assert.deepEqual(toPublicInventory(raw).variants.map(variant => variant.stock), [4, 5]);
+      assert.deepEqual(toPublicInventory(raw).variants.map(variant => variant.stock), [0, 5]);
       const migrated = migration(['--apply']);
       assert.equal(migrated.status, 0, migrated.stderr);
       const replay = migration(['--apply']);
@@ -236,11 +233,11 @@ test('POS local replica-set integration', { skip: process.env.POS_LOCAL_TRANSACT
       assert.equal(JSON.parse(replay.stdout).updated, 0);
       raw = await Product.findById(product._id).lean();
       assert.deepEqual(raw.variants.map(item => item.storeStock), [0, 5]);
-      assert.ok(await adjustProductInventoriesWithCatalogChange([{
+      assert.equal(await adjustProductInventoriesWithCatalogChange([{
         productId: String(product._id), variantId: String(raw.variants[0]._id), quantityDelta: -1, source: 'wallet',
-      }]));
+      }]), null);
       raw = await Product.findById(product._id).lean();
-      assert.deepEqual(raw.variants.map(item => [item.stock, item.storeStock]), [[3, 0], [5, 5]]);
+      assert.deepEqual(raw.variants.map(item => [item.stock, item.storeStock]), [[0, 0], [5, 5]]);
     });
     await t.test('first snapshot in fresh process populates Category; Changes exposes decreased stock', async () => {
       const run = code => spawnSync(process.execPath, ['--import', './scripts/pos-test-loader.mjs', '--input-type=module', '-e', code], {

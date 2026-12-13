@@ -37,12 +37,12 @@ export async function POST(req: Request) {
     await dbConnect();
     const [product, purchase] = await Promise.all([
       Product.exists({ _id: productId, status: "published", deletedAt: null }),
-      orderId ? Order.exists({
-        _id: orderId,
+      Order.exists({
+        ...(orderId ? { _id: orderId } : {}),
         user, paymentStatus: "paid", status: { $in: reviewableOrderStatuses }, "items.product": productId,
-      }) : null,
+      }),
     ]);
-    if (orderId && !purchase) {
+    if (!purchase) {
       return NextResponse.json({ error: "این محصول در سفارش تحویل‌شدهٔ شما یافت نشد." }, { status: 403 });
     }
     if (!product) {
@@ -57,7 +57,7 @@ export async function POST(req: Request) {
       try {
         const now = new Date();
         const result = await Comment.updateOne({ _id: id }, {
-          $setOnInsert: { text, rating, user, product: productId, verified: false, createdAt: now, updatedAt: now },
+          $setOnInsert: { text, rating, user, product: productId, order: purchase._id, verified: false, createdAt: now, updatedAt: now },
         }, { upsert: true, timestamps: false, setDefaultsOnInsert: true });
         inserted = result.upsertedCount === 1;
       } catch (error) {

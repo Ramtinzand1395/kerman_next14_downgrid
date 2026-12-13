@@ -12,7 +12,10 @@ import { checkoutPayloadSchema } from "@/validations/checkout-payment";
 
 const payload = z.union([
   checkoutPayloadSchema,
-  z.object({ appointmentId: z.string().regex(/^[0-9a-f]{24}$/i).transform((id) => id.toLowerCase()) }).strict(),
+  checkoutPayloadSchema.extend({
+    appointmentId: z.string().regex(/^[0-9a-f]{24}$/i).transform((id) => id.toLowerCase()),
+    items: checkoutPayloadSchema.shape.items.min(0).optional(),
+  }),
 ]);
 
 const bodySchema = z.discriminatedUnion("action", [
@@ -34,7 +37,7 @@ export async function POST(req: Request) {
     if (!body.success) return errorResponse("درخواست پرداخت معتبر نیست.", 400, "INVALID_INPUT");
     const userId = session.user.id;
     const input = body.data.payload;
-    const checkout = "appointmentId" in input ? input : { ...input, shippingMethod: input.shippingMethod ?? undefined };
+    const checkout = { ...input, shippingMethod: input.shippingMethod ?? undefined };
     if (process.env.HYBRID_CHECKOUT_ENABLED !== "true" && body.data.action === "quote" && !("appointmentId" in checkout)) {
       return errorResponse("پرداخت ترکیبی موقتاً در دسترس نیست.", 503, "HYBRID_DISABLED");
     }

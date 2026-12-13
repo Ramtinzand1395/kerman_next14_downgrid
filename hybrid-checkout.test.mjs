@@ -206,6 +206,26 @@ test("hybrid checkout commits and recovers on an isolated MongoDB replica set", 
     } finally { requestMode = "success"; verifyMode = "success"; }
   });
 
+  await t.test("service checkout combines a product with the appointment in one charge and settles each original record", async () => {
+    const f = await serviceFixture(1200);
+    f.payload.items = [{ productId: String(f.product._id), quantity: 1 }];
+    const q = await quote(f);
+    assert.deepEqual([q.summary.payable, q.walletAmount, q.gatewayAmount], [2000, 1200, 800]);
+    const requestId = randomUUID();
+    const { authority } = await start(f, q, requestId);
+    const replay = await start(f, q, requestId);
+    assert.equal(replay.authority, authority);
+    const response = await callback(callbackRequest(authority));
+    assert.match(response.headers.get("location"), /payment-success/);
+    await callback(callbackRequest(authority));
+    const order = await Order.findOne({ user: f.user._id }).lean();
+    const appointment = await Appointment.findById(f.appointment._id).lean();
+    assert.deepEqual([order.finalPrice, order.walletPaidAmount, order.gatewayPaidAmount], [1000, 1000, 0]);
+    assert.deepEqual([appointment.payment.status, appointment.payment.walletPaidAmount, appointment.payment.gatewayPaidAmount], ["paid", 200, 800]);
+    assert.equal(await Order.countDocuments({ user: f.user._id }), 1);
+    assert.equal(await Ledger.countDocuments({ user: f.user._id, type: "payment", amount: 1200, status: "completed" }), 1);
+  });
+
   await t.test("service checkout uses live promotional credits and leaves expired credits outside the available balance", async () => {
     const f = await serviceFixture(1000, { credits: [
       { amount: 300, expiresAt: new Date(Date.now() - 60_000), sourceTx: new mongoose.Types.ObjectId() },
@@ -260,6 +280,10 @@ test("hybrid checkout commits and recovers on an isolated MongoDB replica set", 
     assert.deepEqual(Object.keys(published.user).sort(), ["_id", "username"]);
     assert.equal((await (await orders()).json())[0].reviewProducts.find(({ id }) => id === input.productId).review.verified, true);
     assert.equal((await send({ ...input, productId: String(other.product._id) })).status, 201);
+    const unrelated = await fixture(0);
+    assert.equal((await send({ ...input, productId: String(unrelated.product._id) })).status, 403);
+    assert.equal((await send({ ...input, orderId: undefined, productId: String(unrelated.product._id) })).status, 403);
+    assert.equal(await Comment.countDocuments({ order: orderId, user: f.user._id }), 2);
   });
 
   await t.test("exact and excess wallet settle digital carts with no gateway, no duplicate ledger or rewards", async () => {

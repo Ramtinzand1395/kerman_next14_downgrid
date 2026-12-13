@@ -123,6 +123,13 @@ const AppointmentSchema = new Schema(
       baseAmount: { type: Number, default: null, min: 0 },
       discountAmount: { type: Number, default: 0, min: 0 },
     },
+    legacyPaymentHistory: [{
+      _id: false,
+      authority: String,
+      amount: Number,
+      gatewayCode: Number,
+      checkedAt: Date,
+    }],
     payment: {
       status: { type: String, enum: ["unpaid", "initiating", "pending", "paid", "failed"], default: "unpaid" },
       amount: { type: Number, min: 0 },

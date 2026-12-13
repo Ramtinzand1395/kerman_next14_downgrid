@@ -15,6 +15,7 @@ const commentSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    order: { type: mongoose.Schema.Types.ObjectId, ref: "Order" },
 
     user: {
       type: mongoose.Schema.Types.ObjectId,

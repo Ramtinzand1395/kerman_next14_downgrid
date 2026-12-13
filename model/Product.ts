@@ -1,5 +1,5 @@
 import mongoose, { Schema, model } from "mongoose";
-import { getProductWarehouseStock, tracksStoreStock } from "../lib/product-inventory.ts";
+import { enforceOnlineStock, getProductWarehouseStock, tracksStoreStock } from "../lib/product-inventory.ts";
 
 const nonNegativeSafeIntegerField = (required = false) => ({
   type: Number,
@@ -265,6 +265,11 @@ productSchema.index({ catalogRevision: 1, _id: 1 });
 
 productSchema.pre("validate", function validateMoneyAndDerivedStock() {
   const product = this as any;
+  if (product.productType === "multi") {
+    for (const variant of product.variants) enforceOnlineStock(product, variant);
+  } else {
+    enforceOnlineStock(product);
+  }
 
   if (product.condition === "used" && (product.stock + (product.storeStock ?? 0) > 1 || product.productType !== "single" || product.isDigital || product.isOnlineGame)) {
     product.invalidate("stock", "هر کنسول کارکرده فقط می‌تواند در یکی از دو موجودی سایت یا فروشگاه ثبت شود.");

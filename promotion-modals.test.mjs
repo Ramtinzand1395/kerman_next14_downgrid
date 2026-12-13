@@ -27,6 +27,29 @@ test("unavailable session storage still deduplicates within the current document
   assert.equal(mark("sale"), true);
   assert.equal(mark("sale"), false);
 });
+
+test("active dashboard message is available to guests independently of coupon eligibility", async () => {
+  const active = { _id: "offer", title: "Test offer", body: "Test body", ctaLabel: "Continue",
+    ctaHref: "/products", dismissLabel: "Close", isActive: true, coupon: null };
+  const records = [active, { ...active, _id: "disabled", isActive: false }];
+  const chain = {
+    sort: () => chain, limit: () => chain, populate: () => chain,
+    lean: async () => records.filter((row) => row.isActive === true),
+  };
+  const { GET } = loadApplication({
+    "next-auth": { getServerSession: async () => { throw new Error("Session unavailable"); } },
+    "next/server": { NextResponse: Response },
+    "@/lib/mongodb": async () => null,
+    "@/model/PromotionModal": { find(filter) { assert.deepEqual(filter, { isActive: true, deletedAt: null }); return chain; } },
+    "@/model/Loyalty Club/Coupon": {},
+    "@/model/Loyalty Club/CouponUsage": {},
+  })("app/api/promotions/route");
+  const response = await GET();
+  assert.match(response.headers.get("cache-control"), /no-store/);
+  assert.equal((await response.json()).promotion.id, "offer");
+  active.isActive = false;
+  assert.equal((await (await GET()).json()).promotion, null);
+});
 const coupon = {
   isActive: true, scope: "public", perUserLimit: 1, allowedUsers: [], usedCount: 0,
   startsAt: "2026-11-01T00:00:00Z", expiresAt: "2026-11-08T00:00:00Z",
@@ -77,3 +100,4 @@ test("empty copy, unexpected fields and invalid priorities are rejected", () => 
   for (const changed of [{ title: " " }, { body: "" }, { priority: -1 }, { priority: 101 }, { priority: 1.5 }, { html: "<script>" }])
     assert.equal(promotionSchema.safeParse({ ...modal, ...changed }).success, false);
 });
+import { loadApplication } from "./scripts/test-load-application.mjs";

@@ -2,7 +2,6 @@
 
 import dynamic from "next/dynamic";
 import { usePathname } from "next/navigation";
-import { useSession } from "next-auth/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PromotionOffer } from "@/lib/promotions/policy";
 import { createPromotionDisplayTracker } from "@/lib/promotions/session-display";
@@ -12,11 +11,9 @@ const PromotionDialog = dynamic(() => import("./PromotionDialog"), { ssr: false 
 const markFirstDisplay = createPromotionDisplayTracker(() => window.sessionStorage);
 
 export default function PromotionModalHost() {
-  const { data: session, status } = useSession();
   const pathname = usePathname();
   const blocked = /^\/(auth|checkout|payment)(\/|$)/.test(pathname)
     || /^\/my-profile\/game-orders\/[^/]+\/checkout\/?$/.test(pathname);
-  const identity = status === "authenticated" ? session?.user?.id : "guest";
   const shown = useRef<string | null>(null);
   const [offer, setOffer] = useState<PromotionOffer | null>(null);
   const close = useCallback(() => setOffer(null), []);
@@ -24,7 +21,7 @@ export default function PromotionModalHost() {
   useEffect(() => {
     shown.current = null;
     setOffer(null);
-    if (status === "loading" || blocked) return;
+    if (blocked) return;
     const controller = new AbortController();
     let disposed = false;
     let requestNumber = 0;
@@ -59,7 +56,7 @@ export default function PromotionModalHost() {
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("pageshow", onPageShow);
     };
-  }, [status, identity, blocked, pathname]);
+  }, [blocked]);
 
   useEffect(() => {
     if (!offer?.expiresAt) return;

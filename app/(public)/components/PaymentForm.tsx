@@ -20,9 +20,11 @@ import { toast } from "react-toastify";
 import { ButtonLoading } from "@/app/components/loading/LoadingSystem";
 import { COLLECT_SHIPPING_NOTE, type ShippingCalculation, type ShippingMethod } from "@/lib/shipping";
 import { summarizeOrderMoney, type OrderMoneySummary } from "@/lib/orderSummary";
+import { profileRoute, serviceCartKey, serviceCheckoutPath } from "@/lib/profileRoutes";
 import OrderMoneySummaryView from "./OrderMoneySummary";
 
 interface PaymentFormProps {
+  appointmentId?: string;
   selectedAddress: Address | null;
   appliedCoupon: AppliedCoupon | null;
   setAppliedCoupon: (coupon: AppliedCoupon | null) => void;
@@ -43,6 +45,7 @@ type HybridQuote = {
   blocked: boolean;
   adjusted: boolean;
   confirmation: string;
+  requestId?: string;
 };
 
 type HeldCheckout = { signature: string; requestId: string; quote: HybridQuote; useWallet: boolean };
@@ -50,6 +53,7 @@ const pendingKey = "hybrid-checkout-pending";
 
 export default function PaymentForm({
   selectedAddress,
+  appointmentId,
   appliedCoupon,
   setAppliedCoupon,
 }: PaymentFormProps) {
@@ -211,7 +215,7 @@ export default function PaymentForm({
     [cart],
   );
 
-  const signature = JSON.stringify([selectedAddressId, selectedShippingMethod, cartValidationKey, appliedCoupon?.code]);
+  const signature = JSON.stringify([appointmentId, selectedAddressId, selectedShippingMethod, cartValidationKey, appliedCoupon?.code]);
   const activeHold = held?.signature === signature ? held : null;
 
   useEffect(() => {
@@ -274,6 +278,7 @@ export default function PaymentForm({
   }, [appliedCoupon?.code, cart, cartValidationKey, setAppliedCoupon]);
 
   const buildPayload = useMemo(() => ({
+    appointmentId,
     addressId: selectedAddressId,
     shippingMethod: selectedAddressId ? selectedShippingMethod : null,
     couponCode: appliedCoupon?.code,
@@ -282,14 +287,14 @@ export default function PaymentForm({
       variantId: item.variantId || undefined,
       quantity: item.quantity,
     })),
-  }), [selectedAddressId, selectedShippingMethod, appliedCoupon?.code, cart]);
+  }), [appointmentId, selectedAddressId, selectedShippingMethod, appliedCoupon?.code, cart]);
 
-  const quoteNeeded = useWallet || (hybridEnabled && (gatewaySummary ?? orderSummary).payable === 0);
+  const quoteNeeded = Boolean(appointmentId) || useWallet || (hybridEnabled && (gatewaySummary ?? orderSummary).payable === 0);
 
   useEffect(() => {
     setHybridQuote(null);
     setQuoteError("");
-    if (!quoteNeeded || activeHold || !hybridEnabled || !shippingReady || !buildPayload.items.length) {
+    if (!quoteNeeded || activeHold || (!hybridEnabled && !appointmentId) || !shippingReady || (!buildPayload.items.length && !appointmentId)) {
       setQuoteLoading(false);
       return;
     }
@@ -310,7 +315,7 @@ export default function PaymentForm({
       if (!controller.signal.aborted) setQuoteLoading(false);
     });
     return () => controller.abort();
-  }, [activeHold, buildPayload, hybridEnabled, quoteNeeded, quoteRefresh, shippingReady, useWallet]);
+  }, [activeHold, appointmentId, buildPayload, hybridEnabled, quoteNeeded, quoteRefresh, shippingReady, useWallet]);
 
   function rememberHold(record: HeldCheckout | null) {
     setHeld(record);
@@ -328,7 +333,7 @@ export default function PaymentForm({
   const redirectToLogin = () => {
     toast.info("نشست کاربری شما منقضی شده است؛ لطفاً دوباره وارد شوید.");
     router.push(
-      `/auth/login?callbackUrl=${encodeURIComponent("/cart?step=3")}`,
+      `/auth/login?callbackUrl=${encodeURIComponent(appointmentId ? serviceCheckoutPath(appointmentId) + "&step=3" : "/cart?step=3")}`,
     );
   };
 
@@ -390,13 +395,13 @@ export default function PaymentForm({
 
   const submitHybrid = async () => {
     if (submitting.current || !displayedQuote || displayedQuote.blocked || !shippingReady) return;
-    if (!displayedQuote.walletAmount && displayedQuote.gatewayAmount) {
+    if (!appointmentId && !displayedQuote.walletAmount && displayedQuote.gatewayAmount) {
       await submitOrder();
       return;
     }
     submitting.current = true;
     setWalletLoading(true);
-    const pending = activeHold ?? { signature, requestId: crypto.randomUUID(), quote: displayedQuote, useWallet };
+    const pending = activeHold ?? { signature, requestId: displayedQuote.requestId ?? crypto.randomUUID(), quote: displayedQuote, useWallet };
     rememberHold(pending);
     try {
       const response = await fetch("/api/payment-hybrid", {
@@ -422,7 +427,14 @@ export default function PaymentForm({
       }
       if (result.orderId) {
         rememberHold(null);
+        if (appointmentId) {
+          try { sessionStorage.removeItem(serviceCartKey); } catch { /* Storage is optional. */ }
+        }
         router.push("/payment-success?orderId=" + result.orderId);
+      } else if (result.appointmentId) {
+        rememberHold(null);
+        try { sessionStorage.removeItem(serviceCartKey); } catch { /* Storage is optional. */ }
+        router.push(profileRoute("orders", { ordersTab: "games", servicePayment: "paid" }));
       } else if (result.url) {
         router.push(result.url);
       } else if (result.pending && result.authority) {
@@ -678,7 +690,7 @@ export default function PaymentForm({
                 <span className="flex items-center gap-1.5"><Wallet className="h-4 w-4 text-cyan-700" /> موجودی قابل استفاده کیف پول</span>
                 <strong>{formatPrice(useWallet && displayedQuote ? displayedQuote.availableBalance : walletBalance)} تومان</strong>
               </div>
-              {(hybridEnabled || activeHold) && <label className="flex items-center gap-2">
+              {(hybridEnabled || appointmentId || activeHold) && <label className="flex items-center gap-2">
                 <input type="checkbox" checked={useWallet} disabled={Boolean(activeHold) || loading || walletLoading || !walletActive || !walletBalance}
                   onChange={(event) => setUseWallet(event.target.checked)} />
                 استفاده از موجودی کیف پول
@@ -706,7 +718,7 @@ export default function PaymentForm({
         <button
           type="button"
           onClick={quoteNeeded || activeHold ? submitHybrid : submitOrder}
-          disabled={loading || walletLoading || cart.length === 0 || !shippingReady || (
+          disabled={loading || walletLoading || (!cart.length && !appointmentId) || !shippingReady || (
             (quoteNeeded || Boolean(activeHold)) && (!displayedQuote || displayedQuote.blocked || quoteLoading)
           )}
           className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-900 py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:bg-slate-300"
@@ -727,7 +739,7 @@ export default function PaymentForm({
           )}
         </button>
 
-        {!hybridEnabled && !activeHold && <button
+        {!hybridEnabled && !appointmentId && !activeHold && <button
           type="button"
           onClick={payWithWallet}
           disabled={

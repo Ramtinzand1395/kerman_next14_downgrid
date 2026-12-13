@@ -38,7 +38,7 @@ const date = (value: string | null) =>
 
 export default function MyStoreOrders() {
   const [orders, setOrders] = useState<ReviewableOrder[]>([]);
-  const [reviewOrderId, setReviewOrderId] = useState<string | null>(null);
+  const [reviewTarget, setReviewTarget] = useState<{ orderId: string; productId: string } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -75,7 +75,7 @@ export default function MyStoreOrders() {
     () => [...orders].sort((a, b) => Date.parse(b.createdAt || "") - Date.parse(a.createdAt || "")),
     [orders],
   );
-  const reviewOrder = orders.find((order) => order.id === reviewOrderId && order.source === "order");
+  const reviewOrder = orders.find((order) => order.id === reviewTarget?.orderId && order.source === "order");
 
   if (loading) {
     return <div className="space-y-4">{[1, 2, 3].map((item) => <div key={item} className="h-44 animate-pulse rounded-2xl border border-slate-200 bg-slate-100" />)}</div>;
@@ -98,9 +98,9 @@ export default function MyStoreOrders() {
 
   return (
     <section className="space-y-4">
-      {reviewOrder && <OrderReviewsDialog key={reviewOrder.id} order={reviewOrder} close={() => setReviewOrderId(null)}
+      {reviewOrder && reviewTarget && <OrderReviewsDialog key={reviewTarget.productId} order={reviewOrder} productId={reviewTarget.productId} close={() => setReviewTarget(null)}
         onSubmitted={(id, review) => setOrders((current) => current.map((order) =>
-          order.id === reviewOrder.id ? { ...order, reviewProducts: order.reviewProducts?.map((entry) =>
+          order.reviewProducts?.some((entry) => entry.id === id) ? { ...order, reviewProducts: order.reviewProducts.map((entry) =>
             entry.id === id ? { ...entry, review } : entry) } : order,
         ))} />}
       {sorted.map((order) => {
@@ -147,10 +147,6 @@ export default function MyStoreOrders() {
                 <button type="button" onClick={() => setExpanded(isExpanded ? null : order.id)} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-4 py-2 text-sm font-bold text-slate-800">
                   جزئیات سفارش <ChevronDown className={`h-4 w-4 transition ${isExpanded ? "rotate-180" : ""}`} />
                 </button>
-                {Boolean(order.reviewProducts?.length) && <button type="button" onClick={() => setReviewOrderId(order.id)}
-                  className="rounded-xl border border-blue-200 px-4 py-2 text-sm font-bold text-blue-900">
-                  {order.reviewProducts?.every((entry) => entry.review) ? "نظرات ثبت شدند" : "ثبت نظر"}
-                </button>}
                 {order.invoiceEligible && (
                   <>
                     <Link href={`/my-profile/orders/${order.id}/invoice`} className="inline-flex items-center gap-2 rounded-xl bg-blue-900 px-4 py-2 text-sm font-bold text-white"><FileText className="h-4 w-4" /> مشاهده فاکتور</Link>
@@ -165,7 +161,21 @@ export default function MyStoreOrders() {
                     {order.address && <section className="rounded-xl bg-slate-50 p-4 text-sm leading-7 text-slate-700"><h3 className="font-black text-slate-900">آدرس تحویل</h3><p className="mt-2">{order.address.province}، {order.address.city}، {order.address.address}{order.address.plaque ? `، پلاک ${order.address.plaque}` : ""}{order.address.unit ? `، واحد ${order.address.unit}` : ""}</p></section>}
                     <section className="space-y-2">
                       <h3 className="font-black text-slate-900">محصولات</h3>
-                      {order.items.map((item) => <div key={item.id} className="rounded-xl border border-slate-200 p-3 text-sm"><p className="font-bold text-slate-900">{item.title}</p><p className="mt-1 text-xs text-slate-500">{item.variantAttributes?.length ? `${item.variantAttributes.map((attribute) => `${attribute.label}: ${attribute.optionLabel}`).join("، ")} · ` : item.variantTitle ? `مدل ${item.variantTitle} · ` : ""}تعداد {item.quantity.toLocaleString("fa-IR")} · {item.total.toLocaleString("fa-IR")} تومان</p></div>)}
+                      {order.items.map((item, index) => {
+                        const review = order.reviewProducts?.find((entry) => entry.id === item.productId);
+                        const firstProductLine = order.items.findIndex((entry) => entry.productId === item.productId) === index;
+                        const variant = item.variantAttributes?.map((attribute) => attribute.label + ": " + attribute.optionLabel).join("، ") || item.variantTitle;
+                        return <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 p-3 text-sm">
+                          <div>
+                            <p className="font-bold text-slate-900">{item.title}</p>
+                            <p className="mt-1 text-xs text-slate-500">{variant && variant + " · "}تعداد {item.quantity.toLocaleString("fa-IR")} · {item.total.toLocaleString("fa-IR")} تومان</p>
+                          </div>
+                          {review && firstProductLine && <button type="button" className="rounded-lg bg-blue-50 px-3 py-2 font-bold text-blue-900"
+                            onClick={() => setReviewTarget({ orderId: order.id, productId: item.productId })}>
+                            {review.review ? "مشاهده نظر ثبت‌شده" : "ثبت نظر"}
+                          </button>}
+                        </div>;
+                      })}
                     </section>
                   </div>
                   <div className="space-y-4">

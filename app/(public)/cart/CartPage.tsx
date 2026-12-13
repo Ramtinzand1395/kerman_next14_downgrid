@@ -28,6 +28,7 @@ import { calculateShippingInfo } from "@/lib/shipping";
 import { summarizeOrderMoney } from "@/lib/orderSummary";
 import OrderMoneySummaryView from "../components/OrderMoneySummary";
 import ShippingPoster from "../components/ShippingPoster";
+import { serviceCheckoutPath, serviceCartKey } from "@/lib/profileRoutes";
 import type { StoreShippingSettings } from "@/lib/shipping";
 
 const checkoutSteps = [
@@ -51,7 +52,9 @@ const checkoutSteps = [
   },
 ] as const;
 
-export default function CartPage({ shippingSettings }: { shippingSettings: StoreShippingSettings }) {
+type ServiceLine = { id: string; amount: number; fulfillment: string; trackingCode: string };
+
+export default function CartPage({ shippingSettings, service, invalidService }: { shippingSettings: StoreShippingSettings; service: ServiceLine | null; invalidService: boolean }) {
   const searchParams = useSearchParams();
   const router = useRouter();
   const [selectedAddress, setSelectedAddress] = useState<Address | null>(null);
@@ -61,7 +64,21 @@ export default function CartPage({ shippingSettings }: { shippingSettings: Store
   const { cart, hasHydrated, removeFromCart, increaseQty, decreaseQty, refreshAvailability } = useCartStore();
   const productIds = [...new Set(cart.map(item => item.productId))].sort().join(",");
   const [digitalCartKey, setDigitalCartKey] = useState("");
-  const digitalOnly = !!productIds && digitalCartKey === productIds;
+  const digitalOnly = productIds ? digitalCartKey === productIds : Boolean(service);
+  const hasItems = cart.length > 0 || Boolean(service);
+  useEffect(() => {
+    try {
+      if (service) sessionStorage.setItem(serviceCartKey, service.id);
+      else if (invalidService) sessionStorage.removeItem(serviceCartKey);
+      else {
+        const saved = sessionStorage.getItem(serviceCartKey);
+        if (saved && /^[a-f0-9]{24}$/.test(saved)) router.replace(serviceCheckoutPath(saved));
+      }
+    } catch { /* The cart URL retains the selection when storage is disabled. */ }
+  }, [service, invalidService, router]);
+  function stepPath(step: number) {
+    return service ? serviceCheckoutPath(service.id) + "&step=" + step : "/cart?step=" + step;
+  }
   useEffect(() => {
     if (!productIds) return;
     const ids = productIds.split(",");
@@ -129,7 +146,7 @@ export default function CartPage({ shippingSettings }: { shippingSettings: Store
       quantity: item.quantity,
       total: (item.discountPrice ?? item.price) * item.quantity,
     }));
-    const totalPrice = items.reduce((sum, item) => sum + item.total, 0);
+    const totalPrice = items.reduce((sum, item) => sum + item.total, 0) + (service?.amount ?? 0);
     const shippingCost = shippingInfo?.feeToman ?? 0;
     const couponDiscount = appliedCoupon?.discountAmount ?? 0;
 
@@ -140,7 +157,7 @@ export default function CartPage({ shippingSettings }: { shippingSettings: Store
       shippingCost,
       finalPrice: Math.max(0, totalPrice - couponDiscount + shippingCost),
     });
-  }, [cart, shippingInfo, appliedCoupon]);
+  }, [cart, shippingInfo, appliedCoupon, service]);
 
   useEffect(() => {
     if (previousCouponCartKeyRef.current === couponCartKey) return;
@@ -203,14 +220,14 @@ export default function CartPage({ shippingSettings }: { shippingSettings: Store
 
   useEffect(() => {
     if (!hasHydrated || !addressHydrated) return;
-    if (activeStep > 1 && cart.length === 0) {
+    if (activeStep > 1 && !hasItems) {
       router.replace("/cart?step=1", { scroll: false });
       return;
     }
     if (activeStep === 3 && !digitalOnly && !selectedAddress) {
-      router.replace("/cart?step=2", { scroll: false });
+      router.replace(service ? serviceCheckoutPath(service.id) + "&step=2" : "/cart?step=2", { scroll: false });
     }
-  }, [activeStep, addressHydrated, cart.length, hasHydrated, router, selectedAddress, digitalOnly]);
+  }, [activeStep, addressHydrated, hasItems, hasHydrated, router, selectedAddress, digitalOnly, service]);
 
   useEffect(() => {
     if (!selectedAddress) {
@@ -226,17 +243,17 @@ export default function CartPage({ shippingSettings }: { shippingSettings: Store
 
   const goToStep = (step: number) => {
     if (digitalOnly && step === 2) step = activeStep === 3 ? 1 : 3;
-    if (step > 1 && cart.length === 0) {
+    if (step > 1 && !hasItems) {
       router.push("/cart?step=1", { scroll: false });
       return;
     }
 
     if (step === 3 && !digitalOnly && !selectedAddress) {
-      router.push("/cart?step=2", { scroll: false });
+      router.push(stepPath(2), { scroll: false });
       return;
     }
 
-    router.push(`/cart?step=${step}`, { scroll: false });
+    router.push(stepPath(step), { scroll: false });
   };
 
   if (!hasHydrated) return <PageLoading />;
@@ -244,6 +261,17 @@ export default function CartPage({ shippingSettings }: { shippingSettings: Store
 
   return (
     <div className="mx-auto mt-6 w-full max-w-7xl px-4 pb-36 md:mt-10 xl:pb-16">
+      {invalidService && <p role="status" className="mb-4 rounded-xl bg-amber-50 p-3">این نوبت در حال حاضر قابل پرداخت نیست.</p>}
+      {service && <section className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-blue-100 bg-white p-4">
+        <div>
+          <h2 className="font-bold">خدمات نوبت {service.trackingCode}</h2>
+          <p className="text-sm">{service.fulfillment === "courier" ? "با پیک" : "حضوری"} · {formatPrice(service.amount)} تومان</p>
+        </div>
+        <button type="button" className="rounded-lg border px-3 py-2 text-sm" onClick={() => {
+          try { sessionStorage.removeItem(serviceCartKey); } catch { /* Storage is optional. */ }
+          router.push("/cart");
+        }}>حذف خدمات از سبد</button>
+      </section>}
       {unavailable.length > 0 && (
         <p role="status" className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
           موجودی فروش آنلاین برای {unavailable.map(item => `«${item.title}»`).join("، ")} کافی نیست. تعداد را تغییر دهید یا کالا را از سبد حذف کنید.
@@ -325,7 +353,7 @@ export default function CartPage({ shippingSettings }: { shippingSettings: Store
               {cart.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 px-4 py-8 text-center">
                   <p className="font-medium text-slate-800">
-                    سبد خرید شما خالی است.
+                    {service ? "کالایی به این نوبت اضافه نشده است." : "سبد خرید شما خالی است."}
                   </p>
                   <p className="mt-2 text-sm text-slate-500">
                     برای شروع خرید، محصول موردنظر خود را اضافه کنید.
@@ -470,6 +498,7 @@ export default function CartPage({ shippingSettings }: { shippingSettings: Store
             (digitalOnly || selectedAddress ? (
               <PaymentForm
                 selectedAddress={digitalOnly ? null : selectedAddress}
+                appointmentId={service?.id}
                 appliedCoupon={appliedCoupon}
                 setAppliedCoupon={setAppliedCoupon}
               />
@@ -528,7 +557,7 @@ export default function CartPage({ shippingSettings }: { shippingSettings: Store
                   type="button"
                   onClick={() => goToStep(activeStep + 1)}
                   disabled={
-                    (activeStep === 1 && cart.length === 0) ||
+                    (activeStep === 1 && !hasItems) ||
                     (activeStep === 2 && !selectedAddress)
                   }
                   className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-900 px-4 py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:bg-slate-300"
@@ -542,7 +571,7 @@ export default function CartPage({ shippingSettings }: { shippingSettings: Store
         </aside>
       </section>
 
-      {cart.length > 0 && (
+      {hasItems && (
         <div className="fixed inset-x-0 bottom-[var(--mobile-nav-offset,0px)] z-40 border-t border-blue-100 bg-white/95 px-4 py-3 shadow-[0_-12px_35px_rgba(15,23,42,0.12)] backdrop-blur xl:hidden">
           <div className="mx-auto flex max-w-2xl items-center gap-3">
             <div className="min-w-0 flex-1">
