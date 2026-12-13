@@ -3,22 +3,33 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import ts from "typescript";
+import { YALDA_SMS_CAMPAIGN } from "./lib/campaigns/yalda-sms.ts";
 
 const source = await readFile("app/api/admin/user/route.ts", "utf8");
 const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
 }).outputText;
 
-async function requestReport({ users = [], orderStats = [], orderCount = 0, role = "superadmin" } = {}) {
+async function requestReport({ users = [], orderStats = [], orderCount = 0, role = "superadmin", campaign } = {}) {
   const calls = [];
+  const userFilters = [];
+  const matches = (user, filter) => !filter.yaldaSmsVipJoinedAt || Boolean(user.yaldaSmsVipJoinedAt);
+  let matchingUsers = users;
   const query = {
     sort() { return this; }, skip() { return this; }, limit() { return this; },
     select() { return this; }, populate() { return this; },
-    async lean() { return users; },
+    async lean() { return matchingUsers; },
   };
   const userModel = {
-    find() { return query; },
-    async countDocuments() { return users.length; },
+    find(filter) {
+      userFilters.push(filter);
+      matchingUsers = users.filter((user) => matches(user, filter));
+      return query;
+    },
+    async countDocuments(filter) {
+      userFilters.push(filter);
+      return users.filter((user) => matches(user, filter)).length;
+    },
     async aggregate() {
       return [{ totalUsers: users.length, regularUsers: users.length, admins: 0,
         missingVerificationRecords: users.filter((user) => !(user.phoneVerifiedAt instanceof Date)).length }];
@@ -32,6 +43,7 @@ async function requestReport({ users = [], orderStats = [], orderCount = 0, role
   const favoriteQuery = { ...query, async lean() { return []; } };
   const mocks = {
     "@/lib/mongodb": async () => {},
+    "@/lib/campaigns/yalda-sms": { YALDA_SMS_CAMPAIGN },
     "next-auth": { getServerSession: async () => role ? { user: { role } } : null },
     "../../auth/[...nextauth]/options": { authOptions: {} },
     "next/server": { NextResponse: { json: (body, init) => Response.json(body, init) } },
@@ -50,8 +62,10 @@ async function requestReport({ users = [], orderStats = [], orderCount = 0, role
       return mocks[id];
     },
   });
-  const response = await module.exports.GET(new Request("https://example.test/api/admin/user"));
-  return { status: response.status, data: await response.json(), calls };
+  const url = new URL("https://example.test/api/admin/user");
+  if (campaign) url.searchParams.set("campaign", campaign);
+  const response = await module.exports.GET(new Request(url));
+  return { status: response.status, data: await response.json(), calls, userFilters };
 }
 
 test("deleted orders cannot leak stale loyalty purchase counters into the user report", async () => {
@@ -103,4 +117,23 @@ test("purchase reports remain restricted to superadmins", async () => {
     assert.equal(result.status, status);
     assert.equal(result.calls.length, 0);
   }
+});
+
+test("the Yalda SMS list displays only members and can start empty", async () => {
+  const ordinary = { _id: "ordinary" };
+  const joinedAt = "2026-12-13T10:00:00.000Z";
+  const member = { _id: "yalda-member", yaldaSmsVipJoinedAt: new Date(joinedAt) };
+  const empty = await requestReport({ campaign: YALDA_SMS_CAMPAIGN, users: [ordinary] });
+  assert.equal(empty.data.total, 0);
+  assert.deepEqual(empty.data.users, []);
+
+  const result = await requestReport({ campaign: YALDA_SMS_CAMPAIGN, users: [ordinary, member] });
+  assert.equal(result.data.total, 1);
+  assert.deepEqual(result.data.users.map((user) => [user._id, user.yaldaSmsVipJoinedAt]), [["yalda-member", joinedAt]]);
+  assert.equal(result.userFilters[0], result.userFilters[1]);
+  assert.equal(result.userFilters[0].yaldaSmsVipJoinedAt.$exists, true);
+
+  const unauthorized = await requestReport({ campaign: YALDA_SMS_CAMPAIGN, role: "admin" });
+  assert.equal(unauthorized.status, 403);
+  assert.deepEqual(unauthorized.userFilters, []);
 });

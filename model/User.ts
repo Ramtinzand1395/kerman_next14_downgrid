@@ -38,6 +38,7 @@ interface IUser extends Document {
   /** زمان تکمیل احراز شماره و ثبت نام */
   phoneVerifiedAt?: Date;
   registrationCompletedAt?: Date;
+  yaldaSmsVipJoinedAt?: Date;
   /** کد دعوت ثبت شده در جریان OTP؛ فقط سرور می تواند آن را مصرف کند */
   pendingReferralCode?: string;
   /** شناسه امن جریان ثبت نام برای retry مزایای باشگاه */
@@ -104,6 +105,7 @@ const UserSchema = new Schema<IUser>(
     successfulOrders: { type: Number, default: 0, min: 0 },
     phoneVerifiedAt: Date,
     registrationCompletedAt: Date,
+    yaldaSmsVipJoinedAt: { type: Date, index: true, sparse: true, select: false },
     pendingReferralCode: { type: String, maxlength: 32 },
     signupIntentId: { type: String, maxlength: 64, index: true, sparse: true },
     loyaltySignupCompletedAt: Date,
@@ -128,7 +130,8 @@ UserSchema.index({ barcodes: 1 }, { unique: true, partialFilterExpression: { "ba
 if (mongoose.models.User && process.env.NODE_ENV === "development" &&
     (!mongoose.models.User.schema.path("firstName") ||
      !mongoose.models.User.schema.path("verifiedEmailKey") ||
-     !mongoose.models.User.schema.path("storeProfile"))) {
+     !mongoose.models.User.schema.path("storeProfile") ||
+     !mongoose.models.User.schema.path("yaldaSmsVipJoinedAt"))) {
   mongoose.deleteModel("User");
 }
 

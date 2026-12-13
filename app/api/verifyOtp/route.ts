@@ -1,4 +1,5 @@
 import dbConnect from "@/lib/mongodb";
+import { YALDA_SMS_CAMPAIGN } from "@/lib/campaigns/yalda-sms";
 import { onUserSignup } from "@/lib/loyalty/purchase.hooks";
 import {
   ownsSignupIntent,
@@ -41,7 +42,7 @@ export async function POST(req: Request) {
     return completeRegistration(body);
   }
 
-  const { otpId, enteredOtp } = body;
+  const { otpId, enteredOtp, campaign } = body;
 
   const normalizedOtp = String(enteredOtp ?? "")
     .replace(/[۰-۹]/g, (digit) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(digit)))
@@ -70,6 +71,7 @@ export async function POST(req: Request) {
         $unset: { otp: 1 },
         $set: {
           verifiedAt: now,
+          ...(campaign === YALDA_SMS_CAMPAIGN ? { yaldaSmsSignup: true } : {}),
           createdAt: now,
           registrationTokenHash: hashToken(registrationToken),
           registrationTokenExpiresAt: registrationExpiresAt,
@@ -144,6 +146,7 @@ async function completeRegistration(body: {
         username: `${firstName} ${lastName}`,
         phoneVerifiedAt: ticket.verifiedAt,
         registrationCompletedAt: now,
+        ...(ticket.yaldaSmsSignup === true ? { yaldaSmsVipJoinedAt: now } : {}),
         pendingReferralCode: referralCode?.trim().toUpperCase() || undefined,
         signupIntentId: signupIntentId || undefined,
       });
@@ -169,14 +172,17 @@ async function finishLogin(
   const mobile = otpDoc.mobile;
   const pendingReferralCode = otpDoc.referralCode?.trim().toUpperCase();
   const otpSignupIntentId = otpDoc.signupIntentId;
-  if (user.storeOrderPendingSignup === true) {
+  if (user.storeOrderPendingSignup === true && profile) {
+    const registeredAt = new Date();
     const claimed = await User.findOneAndUpdate(
       { _id: user._id, mobile, storeOrderPendingSignup: true },
       {
         $set: {
           phoneVerifiedAt: otpDoc.verifiedAt,
-          registrationCompletedAt: new Date(),
-          ...(profile ? { ...profile, username: `${profile.firstName} ${profile.lastName}` } : {}),
+          registrationCompletedAt: registeredAt,
+          ...profile,
+          username: `${profile.firstName} ${profile.lastName}`,
+          ...(otpDoc.yaldaSmsSignup === true ? { yaldaSmsVipJoinedAt: registeredAt } : {}),
           ...(pendingReferralCode ? { pendingReferralCode } : {}),
           ...(otpSignupIntentId ? { signupIntentId: otpSignupIntentId } : {}),
         },

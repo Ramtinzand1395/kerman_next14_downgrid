@@ -5,6 +5,7 @@ interface IOtp extends Document {
   otp: string;
   referralCode?: string;
   signupIntentId?: string;
+  yaldaSmsSignup?: boolean;
   verifiedAt?: Date;
   registrationTokenHash?: string;
   registrationTokenExpiresAt?: Date;
@@ -18,6 +19,7 @@ const OtpSchema = new Schema<IOtp>({
   otp: { type: String, required: true },
   referralCode: { type: String, maxlength: 32 },
   signupIntentId: { type: String, maxlength: 64 },
+  yaldaSmsSignup: Boolean,
   verifiedAt: Date,
   registrationTokenHash: String,
   registrationTokenExpiresAt: Date,
@@ -31,7 +33,8 @@ OtpSchema.index({ createdAt: 1 }, { expireAfterSeconds: 120 });
 
 // Next.js development hot reload can keep the model from before the signup fields were added.
 if (mongoose.models.Otp && process.env.NODE_ENV === "development" &&
-    !mongoose.models.Otp.schema.path("registrationTokenHash")) {
+    (!mongoose.models.Otp.schema.path("registrationTokenHash") ||
+     !mongoose.models.Otp.schema.path("yaldaSmsSignup"))) {
   mongoose.deleteModel("Otp");
 }
 

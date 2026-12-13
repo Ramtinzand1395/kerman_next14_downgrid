@@ -7,6 +7,7 @@ import { signIn } from "next-auth/react";
 import { toast } from "react-toastify";
 import * as yup from "yup";
 import { sendOtpToUser } from "@/helpers/sendSms";
+import { YALDA_SMS_CAMPAIGN } from "@/lib/campaigns/yalda-sms";
 import {
   isValidReferralCode,
   normalizeReferralCode,
@@ -255,10 +256,15 @@ export default function LoginWithOtp() {
     verificationAbortRef.current = controller;
 
     try {
+      const campaign = new URLSearchParams(window.location.search).get("campaign");
       const res = await fetch("/api/verifyOtp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ otpId, enteredOtp: code }),
+        body: JSON.stringify({
+          otpId,
+          enteredOtp: code,
+          campaign: campaign === YALDA_SMS_CAMPAIGN ? campaign : undefined,
+        }),
         signal: controller.signal,
       });
       const data = await res.json().catch(() => ({}));

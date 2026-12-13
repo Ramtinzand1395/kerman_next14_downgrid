@@ -14,11 +14,19 @@ const options = {
   },
 };
 
-const [route, policy] = await Promise.all(
-  ["app/api/verifyOtp/route.ts", "lib/loyalty/referral.policy.ts"].map(async (path) =>
+const [route, policy, campaign] = await Promise.all(
+  [
+    "app/api/verifyOtp/route.ts",
+    "lib/loyalty/referral.policy.ts",
+    "lib/campaigns/yalda-sms.ts",
+  ].map(async (path) =>
     ts.transpileModule(await readFile(path, "utf8"), options).outputText,
   ),
 );
+
+const campaignExports = {};
+vm.runInNewContext(campaign, { exports: campaignExports });
+const { YALDA_SMS_CAMPAIGN } = campaignExports;
 
 function setup(user) {
   let ticket = {
@@ -36,6 +44,7 @@ function setup(user) {
   vm.runInNewContext(policy, { exports: referralPolicy });
   const mocks = {
     "@/lib/mongodb": async () => {},
+    "@/lib/campaigns/yalda-sms": campaignExports,
     "@/lib/loyalty/referral.policy": referralPolicy,
     "@/lib/loyalty/purchase.hooks": {
       onUserSignup: async (id, code) => {
@@ -98,9 +107,9 @@ function setup(user) {
     body: JSON.stringify({ otpId: ticket._id, ...body }),
   }));
   return {
-    verify: () => post({ enteredOtp: "۱۲۳۴۵" }),
-    complete: (registrationToken, firstName, lastName) =>
-      post({ registrationToken, firstName, lastName, mobile: "09000000000" }),
+    verify: (campaign) => post({ enteredOtp: "۱۲۳۴۵", campaign }),
+    complete: (registrationToken, firstName, lastName, campaign) =>
+      post({ registrationToken, firstName, lastName, mobile: "09000000000", campaign }),
     getUser: () => user,
     getTicket: () => ticket,
     otpUpdates,
@@ -174,6 +183,41 @@ test("a new mobile must finish the name form before account creation and login",
   assert.equal(flow.getUser().firstName, "رامتین");
   assert.equal(flow.notifications.length, 1);
   assert.equal(flow.signups.length, 1);
+});
+
+test("Yalda SMS membership starts only when a new account is created", async () => {
+  const flow = setup();
+  const { registrationToken } = await (await flow.verify(YALDA_SMS_CAMPAIGN)).json();
+  assert.equal(flow.getUser(), undefined);
+  assert.equal(flow.getTicket().yaldaSmsSignup, true);
+
+  assert.equal((await flow.complete(registrationToken, "رامتین", "زند")).status, 200);
+  const joinedAt = flow.getUser().yaldaSmsVipJoinedAt;
+  assert.ok(joinedAt);
+  assert.equal(joinedAt, flow.getUser().registrationCompletedAt);
+  assert.equal((await flow.complete(registrationToken, "رامتین", "زند")).status, 200);
+  assert.equal(flow.getUser().yaldaSmsVipJoinedAt, joinedAt);
+});
+
+test("Yalda SMS membership is saved when a store customer's online account is activated", async () => {
+  const flow = setup({ _id: "store-user", mobile: "09123456789", storeOrderPendingSignup: true });
+  const { registrationToken } = await (await flow.verify(YALDA_SMS_CAMPAIGN)).json();
+  assert.equal((await flow.complete(registrationToken, "رامتین", "زند")).status, 200);
+  assert.equal(flow.getUser()._id, "store-user");
+  assert.ok(flow.getUser().yaldaSmsVipJoinedAt);
+  assert.equal(flow.getUser().yaldaSmsVipJoinedAt, flow.getUser().registrationCompletedAt);
+});
+
+test("an existing login and an untagged registration do not join the Yalda SMS list", async () => {
+  const existing = setup({ _id: "existing", mobile: "09123456789" });
+  const login = await (await existing.verify(YALDA_SMS_CAMPAIGN)).json();
+  assert.ok(login.verificationToken);
+  assert.equal(existing.getUser().yaldaSmsVipJoinedAt, undefined);
+
+  const untagged = setup();
+  const { registrationToken } = await (await untagged.verify("another-campaign")).json();
+  assert.equal((await untagged.complete(registrationToken, "رامتین", "زند", YALDA_SMS_CAMPAIGN)).status, 200);
+  assert.equal(untagged.getUser().yaldaSmsVipJoinedAt, undefined);
 });
 
 test("forged and expired registration tokens cannot create accounts", async () => {
