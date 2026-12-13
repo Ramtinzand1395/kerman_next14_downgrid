@@ -1,4 +1,5 @@
 import dbConnect from "@/lib/mongodb";
+import { YALDA_SMS_CAMPAIGN } from "@/lib/campaigns/yalda-sms";
 import { getServerSession } from "next-auth";
 import { authOptions } from "../../auth/[...nextauth]/options";
 import { NextResponse } from "next/server";
@@ -52,9 +53,11 @@ export async function GET(req: Request) {
   const requestedRole = searchParams.get("role");
   const role = USER_ROLES.find((item) => item === requestedRole);
   const skip = (page - 1) * limit;
+  const yaldaSmsVip = searchParams.get("campaign") === YALDA_SMS_CAMPAIGN;
 
   const filter: Record<string, unknown> = {};
   if (role) filter.role = role;
+  if (yaldaSmsVip) filter.yaldaSmsVipJoinedAt = { $exists: true };
   if (query) {
     const pattern = new RegExp(escapeRegex(query), "i");
     filter.$or = [
@@ -66,11 +69,13 @@ export async function GET(req: Request) {
 
   const [userDocuments, total, summaryRows, totalComments, successfulOrders] = await Promise.all([
     User.find(filter)
-      .sort({ createdAt: -1 })
+      .sort(yaldaSmsVip ? { yaldaSmsVipJoinedAt: -1, _id: -1 } : { createdAt: -1 })
       .skip(skip)
       .limit(limit)
       .select(
-        "username email mobile role createdAt updatedAt phoneVerifiedAt",
+        yaldaSmsVip
+          ? "username email mobile role createdAt updatedAt phoneVerifiedAt +yaldaSmsVipJoinedAt"
+          : "username email mobile role createdAt updatedAt phoneVerifiedAt",
       )
       .lean(),
     User.countDocuments(filter),

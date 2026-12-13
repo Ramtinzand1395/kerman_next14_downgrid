@@ -5,6 +5,7 @@ import { toast } from "react-toastify";
 import Skeleton from "react-loading-skeleton";
 import "react-loading-skeleton/dist/skeleton.css";
 import ProductImage from "@/app/components/ProductImage";
+import { YALDA_SMS_CAMPAIGN, YALDA_SMS_VIP_LABEL } from "@/lib/campaigns/yalda-sms";
 
 interface Favorite {
   _id: string;
@@ -30,6 +31,7 @@ interface User {
   totalPurchase: number;
   createdAt: string;
   updatedAt?: string;
+  yaldaSmsVipJoinedAt?: string;
 }
 
 interface Summary {
@@ -73,6 +75,8 @@ const roleBadge: Record<User["role"], string> = {
 export default function UsersPage() {
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [yaldaSmsVip, setYaldaSmsVip] = useState(false);
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [roleFilter, setRoleFilter] = useState<"all" | User["role"]>("all");
@@ -91,6 +95,7 @@ export default function UsersPage() {
 
     const fetchUsers = async () => {
       setLoading(true);
+      setLoadError(false);
       try {
         const params = new URLSearchParams({
           page: String(page),
@@ -98,6 +103,7 @@ export default function UsersPage() {
         });
         if (debouncedQuery) params.set("query", debouncedQuery);
         if (roleFilter !== "all") params.set("role", roleFilter);
+        if (yaldaSmsVip) params.set("campaign", YALDA_SMS_CAMPAIGN);
 
         const res = await fetch(`/api/admin/user?${params.toString()}`, {
           cache: "no-store",
@@ -105,12 +111,17 @@ export default function UsersPage() {
         });
         if (!res.ok) throw new Error("فهرست کاربران دریافت نشد.");
         const data: UsersResponse = await res.json();
+        if (controller.signal.aborted) return;
         setUsers(data.users);
         setSummary(data.summary);
         setTotal(data.total);
         setPages(data.pages);
       } catch (error) {
         if (controller.signal.aborted) return;
+        setLoadError(true);
+        setUsers([]);
+        setTotal(0);
+        setPages(1);
         console.error(error);
         toast.error("فهرست کاربران دریافت نشد؛ صفحه را تازه‌سازی کنید.");
       } finally {
@@ -120,7 +131,7 @@ export default function UsersPage() {
 
     fetchUsers();
     return () => controller.abort();
-  }, [debouncedQuery, page, roleFilter]);
+  }, [debouncedQuery, page, roleFilter, yaldaSmsVip]);
 
   const overview = useMemo(() => {
     return [
@@ -201,6 +212,26 @@ export default function UsersPage() {
       </div>
 
       <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm md:p-5">
+        <div className="mb-4 flex flex-wrap gap-2">
+          {[false, true].map((campaign) => (
+            <button
+              key={String(campaign)}
+              type="button"
+              aria-pressed={yaldaSmsVip === campaign}
+              onClick={() => {
+                if (yaldaSmsVip === campaign) return;
+                setLoading(true);
+                setYaldaSmsVip(campaign);
+                setPage(1);
+              }}
+              className={`rounded-xl border px-4 py-2 text-sm font-medium ${yaldaSmsVip === campaign
+                ? "border-teal-700 bg-teal-700 text-white"
+                : "border-slate-200 text-slate-700 hover:border-teal-600"}`}
+            >
+              {campaign ? YALDA_SMS_VIP_LABEL : "همه کاربران"}
+            </button>
+          ))}
+        </div>
         <div className="grid gap-3 md:grid-cols-3">
           <input
             value={query}
@@ -229,7 +260,9 @@ export default function UsersPage() {
           <div className="flex h-11 items-center justify-center rounded-xl bg-slate-100 px-4 text-sm text-slate-600">
             {loading
               ? "در حال بارگذاری..."
-              : `${total.toLocaleString("fa-IR")} کاربر یافت شد`}
+              : loadError
+                ? "فهرست دریافت نشد"
+                : `${total.toLocaleString("fa-IR")} کاربر یافت شد`}
           </div>
         </div>
       </div>
@@ -299,6 +332,12 @@ export default function UsersPage() {
                     تاریخ عضویت:{" "}
                     {new Date(user.createdAt).toLocaleDateString("fa-IR")}
                   </p>
+                  {user.yaldaSmsVipJoinedAt && (
+                    <p>
+                      عضویت در کمپین یلدا{" "}
+                      {new Date(user.yaldaSmsVipJoinedAt).toLocaleDateString("fa-IR", { timeZone: "Asia/Tehran" })}
+                    </p>
+                  )}
                   <p>
                     مجموع خرید:{" "}
                     {(user.totalPurchase ?? 0).toLocaleString("fa-IR")}{" "}
@@ -333,9 +372,11 @@ export default function UsersPage() {
             ))}
       </div>
 
-      {!loading && users.length === 0 && (
+      {!loading && !loadError && users.length === 0 && (
         <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center text-slate-500">
-          کاربری با این مشخصات پیدا نشد.
+          {yaldaSmsVip && !query.trim() && roleFilter === "all"
+            ? "هنوز کسی عضو فهرست کمپین یلدا نشده است."
+            : "کاربری با این مشخصات پیدا نشد."}
         </div>
       )}
 
