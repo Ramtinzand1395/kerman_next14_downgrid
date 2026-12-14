@@ -1,0 +1,10 @@
+Approval-Reference: #84
+Approval-URL: https://github.com/Ramtinzand1395/kerman_next14_downgrid/issues/84
+Approved-By: Ramtinzand1395
+Reviewed-Application: e02e53a39328cc636992dc375fec41b5114e387b
+
+The owner approved supervised release review of the financial and database
+changes for Zarinpal, wallet, game installation, product stock and MongoDB models.
+Production activation requires live financial audit, a verified backup, successful
+CI, rollback evidence and separate owner authorization for the production switch.
+Push, merge and any explicit database migration require separate authorization.
