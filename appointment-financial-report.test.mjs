@@ -41,10 +41,13 @@ test('service receipts are bucketed by payment date and exposed separately from 
   assert.equal(receipts[1].$group.amount.$sum, '$payment.amount');
 });
 
+const courierPolicy = load('./lib/appointments/courier-policy.ts');
 const ui = load('./app/(dashboard)/dashboard/appointments/_components/appointment-ui.ts', {
-  '@/lib/appointments/courier-policy': load('./lib/appointments/courier-policy.ts'),
+  '@/lib/appointments/courier-policy': courierPolicy,
 });
 const {default: Drawer} = load('./app/(dashboard)/dashboard/appointments/_components/AppointmentDetailsDrawer.tsx', {
+  '@/app/components/appointments/CourierProgress': load('./app/components/appointments/CourierProgress.tsx'),
+  '@/lib/appointments/courier-policy': courierPolicy,
   '@/app/components/games/InstallationGameSummary': {__esModule: true, default: () => null},
   '@/lib/appointments/games': load('./lib/appointments/games.ts'),
   './appointment-ui': ui,

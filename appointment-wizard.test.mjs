@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { validateAppointmentWizard, normalizeAppointmentPhone } from './lib/appointments/wizard-validation.ts';
 import { saveAppointmentDraft, readAppointmentDraft } from './lib/appointments/draft.ts';
+import { orderActivitySort } from './lib/order-activity.ts';
 
 const valid = { serviceType:'game_install',device:'ps5',installationType:'account',repairIssue:'',description:'',gameCount:2,fulfillment:'courier',hasAddress:true,previewLoading:false,previewEligible:true,previewError:'',selectedDate:'2026-11-05',hasTime:true,timeLoading:false,timeError:'' };
 test('a complete order has no hidden contact-field blocker', () => {
@@ -38,6 +39,7 @@ function routeHarness({auth={userId:'owned-user'},user={username:'نام حسا�
   const deps={
     'next/server':{NextResponse:{json:(body,{status=200}={})=>({body,status})}},
     '@/model/Appointment':{default:{}},
+    '@/lib/order-activity':{orderActivitySort},
     '@/model/User':{default:{findById(id){lookups++;assert.equal(id,'owned-user');return {select:()=>({lean:async()=>user})};}}},
     '@/lib/loyalty/api':{requireUser:async()=>auth},
     '@/helpers/stripHtmlTags':{stripHtmlTags:value=>value.replace(/<[^>]*>/g,'')},

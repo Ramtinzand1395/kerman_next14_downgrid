@@ -24,6 +24,8 @@ function load(path, deps = {}) {
   new Function("require", "module", "exports", code)((name) => {
     if (Object.hasOwn(deps, name)) return deps[name];
     if (name === "@/lib/dashboard-access") return load("./lib/dashboard-access.ts");
+    if (name === "@/lib/account-email") return load("./lib/account-email.ts");
+    if (name === "@/lib/baseUrl") return load("./lib/baseUrl.ts");
     if (name === "@/types/loyalty") return load("./types/loyalty.ts");
     // Unused business dependencies must never be reached by denied requests.
     if (name.startsWith("@/")) return { __esModule: true, default: {} };
@@ -102,6 +104,8 @@ test("staff online-order access is restricted to their own orders", async () => 
   }
 });
 
+const { getSiteUrl } = load("./lib/baseUrl.ts");
+const sameOrigin = new URL(process.env.NEXTAUTH_URL || getSiteUrl()).origin;
 const managementRoutes = filesUnder("./app/api/admin").filter((path) =>
   path.endsWith("/route.ts") && /\b(?:requireAdmin|requireAppointmentOperator)\(/.test(readFileSync(new URL(path, import.meta.url), "utf8")),
 );
@@ -117,8 +121,8 @@ for (const path of managementRoutes) {
       assert.ok(methods.length > 0);
       for (const method of methods) {
         const { NextRequest } = require("next/server");
-        const req = new NextRequest("https://example.test/api/admin/test", {
-          method, ...(method === "GET" ? {} : { body: "{}" }),
+        const req = new NextRequest(`${sameOrigin}/api/admin/test`, {
+          method, ...(method === "GET" ? {} : { body: "{}", headers: { origin: sameOrigin } }),
         });
         const response = await route[method](req, { params: Promise.resolve({ id }) });
         assert.equal(response.status, role === null ? 401 : 403, `${method}, role=${role}`);

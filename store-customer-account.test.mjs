@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
 import ts from "typescript";
+import { newestOrderActivityFirst } from "./lib/order-activity.ts";
 
 const require = createRequire(import.meta.url);
 const id = "a".repeat(24);
@@ -27,6 +28,7 @@ const storeOrderPayload = load("./lib/print/store-order-payload.ts", {
 
 function loadOrderRoute({ StoreOrder, account, sendStoreOrderReceiptSms, printQueue }) {
   return load("./app/api/admin/store-order/route.ts", {
+    "@/lib/order-activity": { newestOrderActivityFirst },
     "next-auth": { getServerSession: async () => ({ user: { id, role: "admin" } }) },
     "../../auth/[...nextauth]/options": { authOptions: {} },
     "@/lib/mongodb": async () => {},
