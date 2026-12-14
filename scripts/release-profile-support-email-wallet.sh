@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run on the production VPS as the existing PM2 owner.
 # deploy INDEX_CHANGE APPROVED_ATLAS_SRV_HOST
+# deploy-prepared-e02 RELEASE_APPROVAL_REFERENCE APPROVED_ATLAS_SRV_HOST
 # enable-auto RELEASE_RECORD_DIR APPROVED_ACCEPTANCE_REFERENCE
 # enable-auto-compatible RELEASE_RECORD_DIR APPROVED_ACCEPTANCE_REFERENCE
 set +x
@@ -10,6 +11,7 @@ umask 077
 candidate="${RELEASE_CANDIDATE_SHA:-}"
 rollback=abd93c22f3ec5ddab6c7683e6cdc9fd07243dd54
 baseline=7a4c7cad89aff25b3a818cdb0fdc3b416e89ab20
+reviewed_application=e02e53a39328cc636992dc375fec41b5114e387b
 origin=https://kermanatari.ir
 private="$HOME/.config/kermanatari"
 repo="${REPO_DIR:-$HOME/projects/kerman_next14_downgrid}"
@@ -73,8 +75,8 @@ candidate_health() {
     http_200 "$origin/" && http_200 "$origin/auth/login" || die 'Production HTTP acceptance checks failed.'
 }
 
-[[ "$#" == 3 && ( "$1" == deploy || "$1" == enable-auto || "$1" == enable-auto-compatible ) ]] ||
-  die 'Use deploy INDEX_CHANGE ATLAS_SRV_HOST or enable-auto[-compatible] RELEASE_RECORD_DIR ACCEPTANCE_REFERENCE'
+[[ "$#" == 3 && ( "$1" == deploy || "$1" == deploy-prepared-e02 || "$1" == enable-auto || "$1" == enable-auto-compatible ) ]] ||
+  die 'Use deploy INDEX_CHANGE ATLAS_SRV_HOST, deploy-prepared-e02 RELEASE_APPROVAL_REFERENCE ATLAS_SRV_HOST, or enable-auto[-compatible] RELEASE_RECORD_DIR ACCEPTANCE_REFERENCE'
 [[ "$candidate" =~ ^[0-9a-f]{40}$ ]] || die 'Set RELEASE_CANDIDATE_SHA to the full reviewed compatibility release SHA.'
 [[ "$(uname -s)" == Linux ]] || die 'Run this script on the production Linux VPS.'
 [[ "$port" =~ ^[0-9]{2,5}$ ]] || die 'Invalid production port.'
@@ -104,6 +106,7 @@ exec 9>>"$state/deploy.lock"
 flock -n 9 || die 'Another deployment is in progress.'
 absent "$auto" || die 'Disable automatic deployment before starting the supervised release.'
 absent "$state/pinned-transition" || die 'An interrupted pinned transition requires operator review.'
+absent "$state/auto-transition" || die 'An interrupted automatic activation requires operator review.'
 
 ref fetch --quiet --no-tags origin refs/heads/main:refs/remotes/origin/main \
   refs/heads/vps-release:refs/remotes/origin/vps-release
@@ -115,7 +118,6 @@ if [[ "$1" == enable-auto || "$1" == enable-auto-compatible ]]; then
   [[ "${AUTO_WORKFLOW_SHA:-}" == "$published" ]] &&
     git -C "$repo" merge-base --is-ancestor "$candidate" "$published" ||
     die 'Set AUTO_WORKFLOW_SHA to the reviewed, published main SHA descended from the accepted live release.'
-  absent "$state/auto-transition" || die 'An interrupted automatic activation requires operator review.'
   record=$(readlink -e -- "$2")
   [[ "$(dirname -- "$record")" == "$private" && "${record##*/}" == profile-release.* &&
      -d "$record" && -O "$record" && "$(stat -c '%a' -- "$record")" == 700 ]] ||
@@ -190,13 +192,35 @@ fi
 [[ "$published" == "$candidate" ]] || die 'Wait for GitHub to publish this exact supervised release.'
 change="$2"
 atlas_host="$3"
-[[ "$change" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{2,79}$ ]] || die 'Supply the approved additive-index change ID.'
+if [[ "$1" == deploy-prepared-e02 ]]; then
+  [[ "$change" =~ ^#[1-9][0-9]*$ || "$change" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{2,119}$ ]] ||
+    die 'Supply the owner-approved release reference.'
+  git -C "$repo" merge-base --is-ancestor "$reviewed_application" "$candidate" &&
+    git -C "$repo" diff --quiet "$reviewed_application" "$candidate" -- . \
+      ':(exclude)docs/supervised-release-e02e53a.md' ':(exclude)hybrid-checkout.test.mjs' \
+      ':(exclude)ops/vps-manual-approval' ':(exclude)scripts/audit-supervised-payment-drain.mjs' \
+      ':(exclude)scripts/release-profile-support-email-wallet.sh' ||
+    die 'This procedure only accepts the reviewed e02e53a application with its release tooling.'
+  git -C "$repo" show "$candidate:ops/vps-manual-approval" |
+    grep -Fx -- "Approval-Reference: $change" >/dev/null ||
+    die 'Published ops/vps-manual-approval does not record this owner approval.'
+  baseline=768b24b5372a04d48e1a06156a5ad723787bd77c
+else
+  [[ "$change" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{2,79}$ ]] || die 'Supply the approved additive-index change ID.'
+  protected_file "$credentials" || die 'Scoped migration credential must be a private mode-0600 file.'
+fi
 [[ "$atlas_host" =~ ^[a-z0-9.-]+\.mongodb\.net$ ]] || die 'Supply the approved production Atlas SRV host.'
 protected_file "$approval" || die 'Owner-approved pinned fallback and live payment drain are required.'
-protected_file "$credentials" || die 'Scoped migration credential must be a private mode-0600 file.'
-[[ "$(git -C "$audit" rev-parse "HEAD:package-lock.json")" == "$(git -C "$repo" rev-parse "$candidate:package-lock.json")" &&
-   -r "$audit/node_modules/mongodb/package.json" ]] || die 'The audit checkout needs the candidate lockfile and its installed MongoDB driver.'
-git -C "$audit" diff --quiet HEAD -- package-lock.json || die 'The audit checkout lockfile has local changes.'
+if [[ "$1" == deploy-prepared-e02 ]]; then
+  protected_file "$review_credentials" || die 'Use the protected read-only payment audit credential.'
+  prepared_build=$(<"$release/.next/BUILD_ID")
+  [[ "$prepared_build" =~ ^[A-Za-z0-9_-]+$ ]] || die 'The prepared BUILD_ID is missing or invalid.'
+  audit="$release"
+else
+  [[ "$(git -C "$audit" rev-parse "HEAD:package-lock.json")" == "$(git -C "$repo" rev-parse "$candidate:package-lock.json")" &&
+     -r "$audit/node_modules/mongodb/package.json" ]] || die 'The audit checkout needs the candidate lockfile and its installed MongoDB driver.'
+  git -C "$audit" diff --quiet HEAD -- package-lock.json || die 'The audit checkout lockfile has local changes.'
+fi
 live=$(pm2_view) || die 'Cannot verify the running web process.'
 running="${live%%$'\n'*}"
 [[ "$(git -C "$running" rev-parse HEAD)" == "$baseline" ]] || die 'Live web SHA changed from the approved production baseline.'
@@ -219,9 +243,12 @@ http_200 "$origin/" && http_200 "$origin/auth/login" || die 'The existing produc
 
 record=$(mktemp -d "$private/profile-release.XXXXXXXX")
 printf 'Private release record: %s\n' "$record"
-for file in migrate-payment-readiness.mjs payment-readiness-indexes.mjs reconcile-owner-wallet-test-charges.mjs deploy-vps.sh; do
-  git -C "$repo" show "$candidate:scripts/$file" > "$record/$file"
-done
+git -C "$repo" show "$candidate:scripts/deploy-vps.sh" > "$record/deploy-vps.sh"
+if [[ "$1" == deploy ]]; then
+  for file in migrate-payment-readiness.mjs payment-readiness-indexes.mjs reconcile-owner-wallet-test-charges.mjs; do
+    git -C "$repo" show "$candidate:scripts/$file" > "$record/$file"
+  done
+fi
 mkdir -- "$record/scripts" "$record/lib"
 for file in verify-pinned-fallback.mjs check-historical-payment-review.mjs reconcile-owner-wallet-test-charges.mjs; do
   git -C "$repo" show "$candidate:scripts/$file" > "$record/scripts/$file"
@@ -232,45 +259,67 @@ shared=$(readlink -e -- "$shared")
 verify() { clean node "$record/scripts/verify-pinned-fallback.mjs" "$1" "$root" "$shared" "$approval" "$candidate" "$port"; }
 verify verify ||
   die 'Pinned rollback verification failed. MongoDB was left untouched.'
-protected_file "$state/prepared-$candidate" || die 'Prepare the validated VPS build before running the migration.'
+protected_file "$state/prepared-$candidate" || die 'The validated prepared build stamp is required.'
 clean node "$record/scripts/verify-pinned-fallback.mjs" candidate "$root" "$shared" "$approval" "$candidate" "$port" "$release" ||
   die 'Prepared candidate runtime verification failed. MongoDB was left untouched.'
 verify backup || die 'The approved existing backup failed verification. MongoDB was left untouched.'
-if clean node -e 'const { historicalPaymentReview } = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); process.exitCode = historicalPaymentReview ? 0 : 1' "$approval"; then
-  protected_file "$review_credentials" || die 'Historical review requires the existing protected read-only audit credential.'
-  clean node --env-file="$review_credentials" "$record/scripts/check-historical-payment-review.mjs" "$approval" "$atlas_host" \
-    > "$record/historical-review-preflight.json" || die 'Historical review scope failed validation. MongoDB was left untouched.'
+require_pin() {
+  if absent "$pin"; then (set -o noclobber; : > "$pin"); fi
+  owned_file "$pin" || die 'Pinned fallback requirement has an invalid marker.'
+}
+trap 'printf "Release stopped. Automatic deployment remains disabled. Review %s before retrying.\n" "$record" >&2' ERR
+if [[ "$1" == deploy-prepared-e02 ]]; then
+  [[ "$(clean node "$record/scripts/verify-pinned-fallback.mjs" release-digest "$release")" == "$(<"$state/prepared-$candidate")" ]] ||
+    die 'The reviewed prepared artifact digest changed.'
+  clean node --env-file="$shared" -e '
+    try {
+      const uri = new URL(process.env.MONGODB_URI);
+      if (uri.protocol !== "mongodb+srv:" || uri.host !== process.argv[1] ||
+          !["", "/", "/test"].includes(uri.pathname)) process.exit(1);
+    } catch { process.exit(1); }' "$atlas_host" ||
+    die 'Candidate runtime and audit must target the same approved Atlas database.'
+  git -C "$repo" show "$candidate:scripts/audit-supervised-payment-drain.mjs" > "$record/scripts/audit-supervised-payment-drain.mjs"
+  clean node --env-file="$review_credentials" "$record/scripts/audit-supervised-payment-drain.mjs" \
+    "$atlas_host" --gate "$approval" "$change" "$candidate" "$prepared_build" > "$record/payment-drain.json" ||
+    die 'Read-only payment drain or owner evidence failed. No activation was attempted.'
 fi
 
-clean node --env-file="$credentials" -e '
-  try {
-    const uri = new URL(process.env.MONGODB_URI);
-    if (uri.protocol !== "mongodb+srv:" || uri.host !== process.argv[1] || uri.pathname !== "/test") process.exit(1);
-  } catch { process.exit(1); }' "$atlas_host" || die 'Scoped credential does not target the approved production Atlas host and database.'
+if [[ "$1" == deploy ]]; then
+  if clean node -e 'const { historicalPaymentReview } = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); process.exitCode = historicalPaymentReview ? 0 : 1' "$approval"; then
+    protected_file "$review_credentials" || die 'Historical review requires the existing protected read-only audit credential.'
+    clean node --env-file="$review_credentials" "$record/scripts/check-historical-payment-review.mjs" "$approval" "$atlas_host" \
+      > "$record/historical-review-preflight.json" || die 'Historical review scope failed validation. MongoDB was left untouched.'
+  fi
 
-if absent "$pin"; then (set -o noclobber; : > "$pin"); fi
-owned_file "$pin" || die 'Pinned fallback requirement has an invalid marker.'
-trap 'printf "Release stopped. Automatic deployment remains disabled. Review %s before retrying.\n" "$record" >&2' ERR
+  clean node --env-file="$credentials" -e '
+    try {
+      const uri = new URL(process.env.MONGODB_URI);
+      if (uri.protocol !== "mongodb+srv:" || uri.host !== process.argv[1] || uri.pathname !== "/test") process.exit(1);
+    } catch { process.exit(1); }' "$atlas_host" || die 'Scoped credential does not target the approved production Atlas host and database.'
 
-# The validated CLI rechecks current data, only creates Atlas M0 indexes, and
-# leaves all payment records and legacy indexes alone. Keep ingress controlled.
-migrate() {
-  clean node --env-file="$credentials" "$record/migrate-payment-readiness.mjs" \
-    indexes --strategy atlas-m0 --database test "$@"
-}
-migrate --apply --approval "$change" > "$record/index-apply.log" 2>&1
-migrate > "$record/index-postflight.json" 2> "$record/index-postflight.err"
-clean node -e '
-  const fs = require("node:fs");
-  const report = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-  const entries = report.indexes;
-  if (report.strategy !== "atlas-m0" || report.additiveSupport?.supported !== true ||
-      entries.length !== 9 || entries.some(entry => entry.action !== "present") ||
-      !entries.some(entry => entry.collection === "orders" && entry.name === "unique_payment_authority" &&
-        entry.alongside === "paymentAuthority_1") ||
-      !entries.some(entry => entry.collection === "couponusages" && entry.name === "unique_coupon_usage_order" &&
-        entry.alongside === "order_1")) process.exit(1);
-' "$record/index-postflight.json"
+  require_pin
+
+  # The validated CLI rechecks current data and only creates Atlas M0 indexes.
+  migrate() {
+    clean node --env-file="$credentials" "$record/migrate-payment-readiness.mjs" \
+      indexes --strategy atlas-m0 --database test "$@"
+  }
+  migrate --apply --approval "$change" > "$record/index-apply.log" 2>&1
+  migrate > "$record/index-postflight.json" 2> "$record/index-postflight.err"
+  clean node -e '
+    const fs = require("node:fs");
+    const report = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+    const entries = report.indexes;
+    if (report.strategy !== "atlas-m0" || report.additiveSupport?.supported !== true ||
+        entries.length !== 9 || entries.some(entry => entry.action !== "present") ||
+        !entries.some(entry => entry.collection === "orders" && entry.name === "unique_payment_authority" &&
+          entry.alongside === "paymentAuthority_1") ||
+        !entries.some(entry => entry.collection === "couponusages" && entry.name === "unique_coupon_usage_order" &&
+          entry.alongside === "order_1")) process.exit(1);
+  ' "$record/index-postflight.json"
+fi
+
+require_pin
 
 # The validated deploy script takes its own lock and rechecks the approved backup.
 # Keep the polling lock and manual-only marker in place during the handoff.

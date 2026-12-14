@@ -9,6 +9,29 @@ import { splitCheckout } from "./lib/hybrid-checkout-policy.ts";
 import { purchasePayload } from "./lib/analytics/purchase.ts";
 import { recordedPaymentSplit } from "./lib/orderSummary.ts";
 import { loadApplication } from "./scripts/test-load-application.mjs";
+import { approvedScope, paymentDrainCounts } from "./scripts/audit-supervised-payment-drain.mjs";
+
+test("the prepared release requires owner evidence bound to its live base and build", () => {
+  const candidate = "f".repeat(40);
+  const buildId = "synthetic-build-id";
+  const approval = {
+    candidateSha: candidate, unresolvedPayments: 0,
+    supervisedRelease: {
+      activeSha: "768b24b5372a04d48e1a06156a5ad723787bd77c", buildId,
+      approvalReference: "#84", rollbackEvidenceReference: "CASE-123/rollback",
+      backupVerificationReference: "CASE-123/backup",
+    },
+  };
+  assert.equal(approvedScope(approval, "#84", candidate, buildId), null);
+  assert.throws(() => approvedScope(approval, "#85", candidate, buildId), /Missing owner approval/);
+  assert.throws(() => approvedScope(approval, "#84", "e".repeat(40), buildId), /Missing owner approval/);
+  assert.throws(() => approvedScope(approval, "#84", candidate, "other-build"), /Missing owner approval/);
+  assert.throws(() => approvedScope({
+    ...approval, supervisedRelease: { ...approval.supervisedRelease, activeSha: "7a4c7ca" },
+  }, "#84", candidate, buildId), /Missing owner approval/);
+  assert.throws(() => approvedScope({ ...approval, unresolvedPayments: 1 }, "#84", candidate, buildId),
+    /zero unresolved payments/);
+});
 
 test("checkout split keeps the total exact and requires a valid gateway remainder", () => {
   for (const [available, wallet, gateway] of [[0, 0, 1000], [450, 450, 550], [1000, 1000, 0], [1500, 1000, 0]]) {
@@ -41,6 +64,26 @@ test("hybrid checkout commits and recovers on an isolated MongoDB replica set", 
   await mongoose.connect(uri);
   const originalFetch = globalThis.fetch;
   t.after(async () => { globalThis.fetch = originalFetch; await mongoose.disconnect(); await mongo.stop(); });
+  await t.test("read-only drain catches work outside the historical scope in a snapshot", async () => {
+    const client = mongoose.connection.getClient();
+    const db = client.db("supervised_drain_synthetic");
+    const temp = db.collection("temppayments");
+    const held = await temp.insertOne({ status: "initiated", purpose: "order" });
+    const service = await temp.insertOne({ status: "paid_pending", purpose: "appointment_checkout" });
+    await db.collection("wallettransactions").insertOne({ type: "payment", status: "pending" });
+    await db.collection("hybridcheckouts").insertOne({ status: "reserved" });
+    await db.collection("appointments").insertOne({ payment: { status: "pending" } });
+    const counts = await client.withSession({ snapshot: true }, (session) =>
+      paymentDrainCounts(db, session, {
+        tempPaymentIds: [held.insertedId.toString(), service.insertedId.toString()], walletChargeIds: [],
+      }));
+    assert.deepEqual(counts, {
+      openGateway: 0, openAppointmentGateway: 1, pendingWalletCharges: 0, pendingWalletDebits: 1,
+      openHybridAttempts: 1, processingWalletAttempts: 0, pendingAppointmentPayments: 1,
+      ordersPendingRefund: 0,
+    });
+    assert.equal(await temp.countDocuments({}), 2);
+  });
   process.env.HYBRID_CHECKOUT_ENABLED = "true";
   process.env.ZARINPAL_MERCHANT_ID = randomUUID();
   process.env.ZARINPAL_CHECKOUT_MIN_TOMAN = "100";
