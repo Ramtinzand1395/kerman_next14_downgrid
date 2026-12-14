@@ -9,7 +9,7 @@ import { splitCheckout } from "./lib/hybrid-checkout-policy.ts";
 import { purchasePayload } from "./lib/analytics/purchase.ts";
 import { recordedPaymentSplit } from "./lib/orderSummary.ts";
 import { loadApplication } from "./scripts/test-load-application.mjs";
-import { approvedScope, paymentDrainCounts } from "./scripts/audit-supervised-payment-drain.mjs";
+import { approvedScope, assessPaymentDrain, paymentDrainCounts } from "./scripts/audit-supervised-payment-drain.mjs";
 
 test("the prepared release requires owner evidence bound to its live base and build", () => {
   const candidate = "f".repeat(40);
@@ -31,6 +31,24 @@ test("the prepared release requires owner evidence bound to its live base and bu
   }, "#84", candidate, buildId), /Missing owner approval/);
   assert.throws(() => approvedScope({ ...approval, unresolvedPayments: 1 }, "#84", candidate, buildId),
     /zero unresolved payments/);
+  const warningApproval = {
+    ...approval, unresolvedPayments: undefined, paymentIngressControlled: true,
+    supervisedRelease: { ...approval.supervisedRelease, pendingRecordsPolicy: "warn" },
+  };
+  assert.equal(approvedScope(warningApproval, "#84", candidate, buildId), null);
+  assert.throws(() => approvedScope({ ...warningApproval, paymentIngressControlled: false }, "#84", candidate, buildId),
+    /controlled payment ingress/);
+});
+
+test("supervised payment warnings preserve the critical finance checks", () => {
+  const counts = { openGateway: 6, pendingWalletCharges: 2, pendingAppointmentPayments: 4 };
+  assert.deepEqual(assessPaymentDrain(counts, false), { drained: false, blockingCounts: counts });
+  assert.deepEqual(assessPaymentDrain(counts, true), { drained: false, blockingCounts: {} });
+  const critical = {
+    gatewayPendingSettlementOrRefund: 1, initiatingAppointmentPayments: 1,
+    pendingWalletDebits: 1, openHybridAttempts: 1, processingWalletAttempts: 1, ordersPendingRefund: 1,
+  };
+  assert.deepEqual(assessPaymentDrain({ ...counts, ...critical }, true).blockingCounts, critical);
 });
 
 test("checkout split keeps the total exact and requires a valid gateway remainder", () => {
