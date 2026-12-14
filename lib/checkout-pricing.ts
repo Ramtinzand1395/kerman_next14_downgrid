@@ -8,6 +8,7 @@ import { validateCoupon } from "@/lib/loyalty/coupon.service";
 import { createStoreIdentitySnapshot } from "@/lib/storeIdentity";
 import {
   calculateShippingInfo,
+  shippingForServiceCart,
   createOrderShippingSnapshot,
   type ShippingMethod,
 } from "@/lib/shipping";
@@ -33,7 +34,7 @@ export type CheckoutPayload = {
 
 export class CheckoutPricingError extends Error {}
 
-export async function priceCheckout(userId: string, payload: CheckoutPayload, session?: mongoose.ClientSession) {
+export async function priceCheckout(userId: string, payload: CheckoutPayload, session?: mongoose.ClientSession, hasValidatedService = false) {
   if (
     !Array.isArray(payload.items) ||
     payload.items.length === 0 || payload.items.length > 100
@@ -211,12 +212,12 @@ export async function priceCheckout(userId: string, payload: CheckoutPayload, se
     mobile: buyer.mobile,
   });
 
-  const shippingInfo = !address ? null : calculateShippingInfo({
+  const shippingInfo = !address ? null : shippingForServiceCart(calculateShippingInfo({
     province: address.province,
     city: address.city,
     postalCode: address.postalCode,
     address: address.address,
-  }, payload.shippingMethod, await getStoreShippingSettings());
+  }, payload.shippingMethod, await getStoreShippingSettings()), hasValidatedService);
   const shippingCost = shippingInfo ? shippingInfo.feeToman : 0;
   const shippingPaymentType = shippingInfo?.paymentType ?? "PREPAID";
   const shipping = shippingInfo && addressSnapshot ? createOrderShippingSnapshot(shippingInfo, addressSnapshot) : undefined;

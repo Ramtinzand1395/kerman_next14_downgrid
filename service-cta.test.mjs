@@ -6,12 +6,12 @@ import ts from 'typescript';
 import React from 'react';
 const require=createRequire(import.meta.url);
 function load(path,deps={},globals={}) {
-  const module={exports:{}};
+  const loaded={exports:{}};
   const compiled=ts.transpileModule(readFileSync(new URL(path,import.meta.url),'utf8'),{
     compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true},
   }).outputText;
-  new Function('require','module','exports',...Object.keys(globals),compiled)(name=>deps[name]??require(name),module,module.exports,...Object.values(globals));
-  return module.exports;
+  new Function('require','module','exports',...Object.keys(globals),compiled)(name=>deps[name]??require(name),loaded,loaded.exports,...Object.values(globals));
+  return loaded.exports;
 }
 const topics=load('./lib/contact-topics.ts');
 const storeContact=load('./lib/store-contact.ts',{'@/lib/storeIdentity':load('./lib/storeIdentity.ts')}).STORE_CONTACT;
@@ -20,13 +20,16 @@ function elements(node) {
   return React.isValidElement(node)?[node,...elements(node.props.children)]:[];
 }
 
-test('each services action leads to its promised destination, including contextual contact requests',()=>{
+test('each services action leads to its promised destination, including contextual contact requests',async()=>{
   const page=load('./app/(public)/services/page.tsx',{
+    '@/lib/service-reviews':{publishedServiceReviews:async()=>[]},
+    '@/lib/review-status':{deliveryKinds:{}},
+    '../components/RatingStars':()=>null,
     './_components/GameInstallationPage':{GameInstallationLinks:()=>null},
     '@/lib/contact-topics':topics,'@/lib/site':{SITE_URL:'https://example.test'},
     '@/app/components/navigation/NavigationFeedback':{__esModule:true,default:()=>null},
   }).default;
-  const links=new Map(elements(page()).filter(node=>node.props.href).map(node=>[node.props.children,node.props.href]));
+  const links=new Map(elements(await page()).filter(node=>node.props.href).map(node=>[node.props.children,node.props.href]));
   for(const [label,href] of [
     ['مشاهده بازی‌های اکانتی','/category/account-games'],
     ['بررسی شرایط ارسال','/terms#shipping'],

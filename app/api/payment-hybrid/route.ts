@@ -14,7 +14,7 @@ const payload = z.union([
   checkoutPayloadSchema,
   checkoutPayloadSchema.extend({
     appointmentId: z.string().regex(/^[0-9a-f]{24}$/i).transform((id) => id.toLowerCase()),
-    items: checkoutPayloadSchema.shape.items.min(0).optional(),
+    items: z.array(checkoutPayloadSchema.shape.items.element).max(100).optional(),
   }),
 ]);
 
@@ -44,8 +44,8 @@ export async function POST(req: Request) {
     await dbConnect();
     if (body.data.action === "quote") {
       await releaseExpiredHybridCheckouts(userId);
-      const { quote } = await quoteHybridCheckout(userId, checkout, undefined, body.data.useWallet);
-      return NextResponse.json({ success: true, quote }, { headers: { "Cache-Control": "no-store" } });
+      const { quote, appointmentAmount } = await quoteHybridCheckout(userId, checkout, undefined, body.data.useWallet);
+      return NextResponse.json({ success: true, quote: { ...quote, ...(appointmentAmount > 0 ? { appointmentAmount } : {}) } }, { headers: { "Cache-Control": "no-store" } });
     }
     const result = await startHybridCheckout(userId, body.data.requestId, body.data.confirmation, checkout, body.data.useWallet);
     return NextResponse.json({ success: true, ...result }, { headers: { "Cache-Control": "no-store" } });

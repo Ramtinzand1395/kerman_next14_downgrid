@@ -23,7 +23,7 @@ export async function notifyOrderPaid(input: {
       category: "order",
       entityType: "Order",
       entityId: input.orderId,
-      link: "/my-profile?step=5",
+      link: "/my-profile/orders",
       eventKey: `ORDER_CREATED:${orderId}`,
     }),
     notifyUser({
@@ -34,7 +34,7 @@ export async function notifyOrderPaid(input: {
       category: "payment",
       entityType: "Order",
       entityId: input.orderId,
-      link: "/my-profile?step=5",
+      link: "/my-profile/orders",
       eventKey: `PAYMENT_SUCCESS:${orderId}`,
       metadata,
     }),

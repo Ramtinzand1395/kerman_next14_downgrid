@@ -1,3 +1,6 @@
+export const reviewKinds = ["product", "delivery", "service"] as const;
+export type ReviewKind = (typeof reviewKinds)[number];
+
 export const reviewStatuses = ["pending", "approved", "rejected"] as const;
 export type ReviewStatus = (typeof reviewStatuses)[number];
 export type ReviewState = { status?: ReviewStatus | null; verified?: boolean; rejectionReason?: string | null };
@@ -33,3 +36,5 @@ export const deliveryKinds: Record<DeliveryKind, string> = {
 
 export type CustomerDeliveryReview = ReviewState & { rating: number; criteria: DeliveryRatings; text: string };
 export type DeliveryReviewSlot = { review: CustomerDeliveryReview | null };
+
+export type CustomerServiceReview = { status: ReviewStatus; rating: number; quality: number; courierRating?: number; text: string; rejectionReason?: string };

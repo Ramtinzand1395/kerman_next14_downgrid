@@ -680,7 +680,7 @@ export default function GameOrderSelector({
       clearAppointmentDraft(sessionStorage);
       if (fulfillment === "courier") {
         if (response.status === 201) trackEvent("courier_request_submitted", { service_type: serviceType });
-        router.replace("/my-profile?step=5&ordersTab=games", { scroll: true });
+        router.replace("/my-profile/services", { scroll: true });
         return;
       }
       setCreated(payload.appointment as CreatedAppointment);
@@ -724,7 +724,7 @@ export default function GameOrderSelector({
           ) : (
             <div className="rounded-2xl bg-slate-50 p-4"><p className="text-xs text-slate-500">آدرس فروشگاه</p><p className="mt-2 text-sm font-bold leading-7 text-slate-900">{storeAddress}</p></div>
           )}
-          <Link href="/my-profile?step=5" className="md:col-span-2 flex min-h-12 items-center justify-center rounded-2xl bg-[#001A6E] px-5 font-bold text-white">
+          <Link href="/my-profile/services" className="md:col-span-2 flex min-h-12 items-center justify-center rounded-2xl bg-[#001A6E] px-5 font-bold text-white">
             مشاهده نوبت‌های من
           </Link>
         </div>

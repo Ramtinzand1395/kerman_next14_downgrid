@@ -1,5 +1,6 @@
 import { withAuth } from "next-auth/middleware";
 import { NextResponse, type NextRequest, type NextFetchEvent } from "next/server";
+import { legacyProfileOrdersPath } from "@/lib/profileRoutes";
 import { canAccessDashboardPath } from "@/lib/dashboard-access";
 import { isRetiredGamingCategory } from "@/lib/catalog/category-seo";
 
@@ -32,6 +33,10 @@ const requireAccount = withAuth(
 
 export default function middleware(req: NextRequest, event: NextFetchEvent) {
   const { pathname, searchParams } = req.nextUrl;
+  if (pathname === "/my-profile") {
+    const target = legacyProfileOrdersPath(searchParams);
+    if (target) return NextResponse.redirect(new URL(target, req.url));
+  }
   const categoryPath = pathname === "/category" || pathname.startsWith("/category/");
   if (categoryPath || pathname === "/products" || pathname === "/products/") {
     const retired = (categoryPath ? /^\/category\/([^/]+)\/?$/.exec(pathname)?.[1] : searchParams.get("category")) ?? "";

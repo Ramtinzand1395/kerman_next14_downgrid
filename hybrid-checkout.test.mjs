@@ -48,11 +48,14 @@ test("hybrid checkout commits and recovers on an isolated MongoDB replica set", 
   process.env.NEXTAUTH_URL = process.env.SITE_URL;
   let sessionUser;
   const smsOrders = new Set();
+  const intakePrints = [];
   const load = loadApplication({
     "@/lib/mongodb": async () => mongoose,
     "@/lib/historical-payment-review.mjs": historicalPaymentReview,
     "next-auth": { getServerSession: async () => sessionUser },
-    "@/lib/sms/order-patterns": { smsProductOrderPaid: async (order) => smsOrders.add(String(order._id)) },
+    "@/lib/sms/order-patterns": { smsProductOrderPaid: async (order) => smsOrders.add(String(order._id)), smsAppointmentPaymentReady: async () => ({ state: "sent" }) },
+    "@/lib/sms/business": { deliverBusinessSms: async () => ({ state: "sent" }) },
+    "@/lib/print/queue": { ensureStoreOrderPrintJob: async (id) => { intakePrints.push(id); } },
   });
   const Product = load("model/Product").default;
   const User = load("model/User").default;
@@ -72,6 +75,7 @@ test("hybrid checkout commits and recovers on an isolated MongoDB replica set", 
   const Change = load("model/PosCatalogChange").default;
   await Promise.all([Product, User, Address, Order, Temp, Attempt, Appointment, Comment, Wallet, Ledger, Log, Coupon, Usage, Change, Notification].map((model) => model.init()));
   const hybrid = load("lib/hybrid-checkout");
+  const { appointmentCartLine } = load("lib/appointments/cart-line");
   const { debit, expireCredits } = load("lib/loyalty/wallet.service");
   const { POST } = load("app/api/payment-hybrid/route");
   const refunds = load("app/api/admin/order/hybrid-refunds/route");
@@ -148,12 +152,172 @@ test("hybrid checkout commits and recovers on an isolated MongoDB replica set", 
     return f;
   }
 
+  await t.test("courier installation and repair complete through appointment, store intake, checkout and review routes", async () => {
+    const clientRoutes = load("app/api/profile/appointments/route");
+    const adminRoutes = load("app/api/admin/appointments/[id]/route");
+    const storeRoutes = load("app/api/admin/store-order/route");
+    const serviceReview = load("app/api/profile/service-reviews/route");
+    const deliveryReview = load("app/api/profile/delivery-reviews/route");
+    const StoreOrder = load("model/StoreOrder").default;
+    const Settings = load("model/AppointmentSettings").default;
+    const GameList = load("model/GameList").default;
+    const { courierWorkflow } = load("lib/appointments/courier-policy");
+    const { tehranDateKey } = load("lib/appointments/settings");
+    const operator = await User.create({ username: "Courier operator", mobile: "09000000213" });
+    await Settings.create({ courierClosedWeekdays: [], courierRegions: [{ id: "local", title: "Test", city: "کرمان", shippingCost: 100 }] });
+    const catalog = await GameList.create({ platform: "ps5", items: [{ name: "Local game", size: 12 }] });
+    const params = (id) => ({ params: Promise.resolve({ id }) });
+
+    for (const serviceType of ["game_install", "repair"]) {
+      const fixtureData = await fixture(serviceType === "game_install" ? 0 : 1200);
+      const customer = { user: { id: fixtureData.userId, role: "user" } };
+      const staff = { user: { id: String(operator._id), role: "admin" } };
+      const address = await Address.create({ userId: fixtureData.userId, province: "کرمان", city: "کرمان", address: "Local test street" });
+      const payload = {
+        clientRequestKey: randomUUID(), fulfillment: "courier", serviceType, device: "ps5",
+        ...(serviceType === "game_install"
+          ? { installationType: "account", selectedGames: [{ platform: "ps5", gameId: String(catalog.items[0]._id) }] }
+          : { repairIssue: "power" }),
+        addressId: String(address._id), pickupDate: tehranDateKey(new Date(Date.now() + 86400_000)),
+        pickupWindow: { start: "09:00", end: "13:00" }, description: "Local original request",
+      };
+      sessionUser = customer;
+      const response = await clientRoutes.POST(request("/api/profile/appointments", payload));
+      assert.equal(response.status, 201, await response.clone().text());
+      const { appointment } = await response.json();
+      const id = appointment._id;
+      const duplicate = await clientRoutes.POST(request("/api/profile/appointments", payload));
+      assert.equal(duplicate.status, 200);
+      assert.equal((await duplicate.json()).appointment._id, id);
+      assert.equal(await Appointment.countDocuments({ user: fixtureData.userId }), 1);
+
+      const patchAdmin = (body, options) => adminRoutes.PATCH(request("/api/admin/appointments/" + id, body, { method: "PATCH", ...options }), params(id));
+      const progress = async () => {
+        sessionUser = staff;
+        const response = await adminRoutes.GET(request("/api/admin/appointments/" + id, undefined, { method: "GET" }), params(id));
+        assert.equal(response.status, 200);
+        const adminRow = (await response.json()).data;
+        sessionUser = customer;
+        const clientRow = (await (await clientRoutes.GET()).json()).appointments.find((item) => item._id === id);
+        assert.equal(clientRow.status, adminRow.status);
+        assert.equal(clientRow.courier.status, adminRow.courier.status);
+        assert.equal(clientRow.payment.status, adminRow.payment.status);
+        assert.deepEqual(courierWorkflow(clientRow), courierWorkflow(adminRow));
+        sessionUser = staff;
+        return adminRow;
+      };
+      const patchAndCheck = async (input, state) => {
+        const previous = await progress();
+        const response = await patchAdmin({ ...input, expectedUpdatedAt: previous.updatedAt });
+        assert.equal(response.status, 200, await response.clone().text());
+        assert.equal((await progress()).courier.status, state);
+      };
+
+      assert.equal((await patchAdmin({ status: "confirmed", baseAmount: 1000 })).status, 403);
+      await progress();
+      assert.equal((await patchAdmin({ status: "confirmed", baseAmount: 1000 }, { origin: "https://foreign.example.test" })).status, 403);
+      await patchAndCheck({ status: "confirmed", baseAmount: 1000 }, "pending");
+      await patchAndCheck({ courierStatus: "scheduled" }, "scheduled");
+      await patchAndCheck({ courierStatus: "assigned" }, "assigned");
+      assert.equal((await patchAdmin({ courierStatus: "at_store" })).status, 409);
+      await patchAndCheck({ courierStatus: "picked_up" }, "picked_up");
+      assert.ok((await progress()).courier.pickupAt);
+      await patchAndCheck({ courierStatus: "at_store" }, "at_store");
+      const arrived = await progress();
+      assert.equal(courierWorkflow(arrived).stages[courierWorkflow(arrived).current].label, "ثبت سفارش در فروشگاه");
+      assert.equal((await patchAdmin({ finalizeService: true, baseAmount: 1000 })).status, 409);
+
+      const intake = { registerStoreOrder: true, storeOrderCustomerId: fixtureData.userId, storeOrderDescription: "Local received device",
+        baseAmount: 1000, expectedUpdatedAt: arrived.updatedAt };
+      const attempts = await Promise.all([patchAdmin(intake), patchAdmin(intake)]);
+      assert.deepEqual(attempts.map(({ status }) => status).sort(), [200, 409]);
+      const registered = await progress();
+      assert.equal(registered._id, id);
+      assert.ok(registered.storeOrderRegisteredAt);
+      assert.equal(registered.description, intake.storeOrderDescription);
+      assert.match(courierWorkflow(registered).stages[courierWorkflow(registered).current].label, serviceType === "repair" ? /تعمیرات/ : /نصب بازی/);
+      assert.equal(intakePrints.filter((entry) => entry === id).length, 1);
+      const wrongStorePost = await storeRoutes.POST(request("/api/admin/store-order", { appointmentId: id }));
+      assert.equal(wrongStorePost.status, 422);
+      const storeResponse = await storeRoutes.GET();
+      const registeredRows = Object.values(await storeResponse.json()).flat().filter((row) => row.appointmentId === id);
+      assert.equal(registeredRows.length, 1);
+      assert.equal(await StoreOrder.countDocuments(), 0);
+
+      await patchAndCheck({ finalizeService: true, baseAmount: 1000 }, "return_ready");
+      const ready = await progress();
+      assert.equal(ready.status, "confirmed");
+      assert.equal(ready.pricing.finalAmount, 1200);
+      assert.equal((await patchAdmin({ courierStatus: "returning" })).status, 409);
+      assert.equal((await patchAdmin({ baseAmount: 1100 })).status, 409);
+      fixtureData.payload = { appointmentId: id, items: [], shippingMethod: null };
+      sessionUser = customer;
+      const reviewBody = { appointment: id, rating: 5, quality: 4, courierRating: 4, text: "Local service review" };
+      const reviewPath = "/api/profile/service-reviews";
+      assert.equal((await serviceReview.POST(request(reviewPath, reviewBody))).status, 403);
+      const quoted = await POST(request("/api/payment-hybrid", { action: "quote", payload: fixtureData.payload }));
+      assert.equal(quoted.status, 200, await quoted.clone().text());
+      const q = (await quoted.json()).quote;
+      assert.deepEqual([q.summary.payable, q.summary.shippingCost], [1200, 200]);
+      if (serviceType === "game_install") {
+        const failed = await start(fixtureData, q);
+        verifyMode = "unpaid";
+        const failure = await callback(callbackRequest(failed.authority, "NOK"));
+        verifyMode = "success";
+        assert.match(failure.headers.get("location"), /servicePayment=failed/);
+        assert.equal((await Appointment.findById(id)).payment.status, "failed");
+        const retried = await start(fixtureData, await quote(fixtureData));
+        const firstCallback = await callback(callbackRequest(retried.authority));
+        const repeatedCallback = await callback(callbackRequest(retried.authority));
+        for (const callbackResponse of [firstCallback, repeatedCallback]) assert.match(callbackResponse.headers.get("location"), /servicePayment=paid/);
+        assert.equal(await Attempt.countDocuments({ appointment: id, status: "completed" }), 1);
+      } else {
+        const key = randomUUID();
+        const startRequest = () => POST(request("/api/payment-hybrid", { action: "start", payload: fixtureData.payload,
+          requestId: key, confirmation: q.confirmation, useWallet: true }));
+        const results = await Promise.all([startRequest(), startRequest()]);
+        for (const result of results) {
+          assert.equal(result.status, 200, await result.clone().text());
+          assert.equal((await result.json()).appointmentId, id);
+        }
+        assert.equal(await Ledger.countDocuments({ user: fixtureData.userId, type: "payment", status: "completed" }), 1);
+      }
+      const paid = await progress();
+      assert.equal(paid.payment.status, "paid");
+      assert.equal(paid.status, "confirmed");
+      assert.equal(paid.history.filter((entry) => entry.to === "paid").length, 1);
+      assert.equal(await Order.countDocuments({ user: fixtureData.userId }), 0);
+      await assert.rejects(quote(fixtureData), { code: "SERVICE_NOT_PAYABLE" });
+      await patchAndCheck({ courierStatus: "returning" }, "returning");
+      await patchAndCheck({ courierStatus: "delivered" }, "delivered");
+      const delivered = await progress();
+      assert.equal(delivered.status, "completed");
+      assert.ok(delivered.completedAt);
+      assert.ok(delivered.history.filter((entry) => entry.actorType === "admin").every((entry) => entry.actor === String(operator._id) && entry.at));
+      assert.equal((await patchAdmin({ courierStatus: "assigned" })).status, 409);
+      sessionUser = customer;
+      const reviews = await Promise.all([
+        serviceReview.POST(request(reviewPath, reviewBody)),
+        deliveryReview.POST(request("/api/profile/delivery-reviews", { source: "appointment", target: id, rating: 5 })),
+      ]);
+      for (const response of reviews) assert.equal(response.status, 201, await response.clone().text());
+    }
+  });
+
   await t.test("service checkout settles the existing appointment in wallet, gateway and mixed modes", async () => {
     for (const [balance, useWallet, walletAmount, gatewayAmount] of [
       [1000, true, 1000, 0], [1000, false, 0, 1000], [400, true, 400, 600], [0, true, 0, 1000],
     ]) {
       const f = await serviceFixture(balance);
+      const serviceLine = appointmentCartLine(await Appointment.findById(f.payload.appointmentId).lean());
+      assert.equal(serviceLine.kind, "service");
+      assert.equal(serviceLine.servicePrice, 1100);
+      assert.equal(serviceLine.amount, serviceLine.servicePrice + serviceLine.courierFee - serviceLine.discount);
       const q = await quote(f, useWallet);
+      sessionUser = { user: { id: f.userId } };
+      const quoteResponse = await POST(request("/api/payment-hybrid", { action: "quote", payload: f.payload, useWallet }));
+      assert.equal(quoteResponse.status, 200);
+      assert.equal((await quoteResponse.json()).quote.appointmentAmount, serviceLine.amount);
       assert.deepEqual([q.summary.payable, q.summary.shippingCost, q.walletAmount, q.gatewayAmount], [1000, 0, walletAmount, gatewayAmount]);
       const before = requestCount;
       const idempotency = randomUUID();
@@ -207,10 +371,15 @@ test("hybrid checkout commits and recovers on an isolated MongoDB replica set", 
   });
 
   await t.test("service checkout combines a product with the appointment in one charge and settles each original record", async () => {
-    const f = await serviceFixture(1200);
+    const f = await serviceFixture(1200, { digital: false });
     f.payload.items = [{ productId: String(f.product._id), quantity: 1 }];
+    const address = await Address.create({ userId: f.userId, province: "کرمان", city: "کرمان", address: "Mixed local delivery test" });
+    f.payload.addressId = String(address._id);
+    f.payload.shippingMethod = "kerman_local";
+    const ordinary = await hybrid.quoteHybridCheckout(f.userId, { ...f.payload, appointmentId: undefined });
+    assert.ok(ordinary.quote.summary.shippingCost > 0);
     const q = await quote(f);
-    assert.deepEqual([q.summary.payable, q.walletAmount, q.gatewayAmount], [2000, 1200, 800]);
+    assert.deepEqual([q.summary.shippingCost, q.summary.payable, q.walletAmount, q.gatewayAmount], [0, 2000, 1200, 800]);
     const requestId = randomUUID();
     const { authority } = await start(f, q, requestId);
     const replay = await start(f, q, requestId);
@@ -221,6 +390,7 @@ test("hybrid checkout commits and recovers on an isolated MongoDB replica set", 
     const order = await Order.findOne({ user: f.user._id }).lean();
     const appointment = await Appointment.findById(f.appointment._id).lean();
     assert.deepEqual([order.finalPrice, order.walletPaidAmount, order.gatewayPaidAmount], [1000, 1000, 0]);
+    assert.deepEqual([order.shipping.method, order.shipping.feeToman, order.shippingCost], ["kerman_local", 0, 0]);
     assert.deepEqual([appointment.payment.status, appointment.payment.walletPaidAmount, appointment.payment.gatewayPaidAmount], ["paid", 200, 800]);
     assert.equal(await Order.countDocuments({ user: f.user._id }), 1);
     assert.equal(await Ledger.countDocuments({ user: f.user._id, type: "payment", amount: 1200, status: "completed" }), 1);
@@ -543,9 +713,23 @@ test("hybrid checkout commits and recovers on an isolated MongoDB replica set", 
     const f = await fixture(1000);
     sessionUser = { user: { id: f.userId, role: "superadmin" } };
     const adminWallet = load("app/api/admin/loyalty/wallet/route");
+    const lookup = (mobile) => adminWallet.GET(request("/api/admin/loyalty/wallet?" + new URLSearchParams({ mobile }), undefined, { method: "GET" }));
+    assert.equal((await lookup("invalid")).status, 422);
+    assert.equal((await lookup("09990000001")).status, 404);
+    const walletless = await User.create({ username: "Walletless user", mobile: "09990000002" });
+    const empty = (await (await lookup(walletless.mobile)).json()).data;
+    assert.equal(empty.user._id, String(walletless._id));
+    assert.equal(empty.balance, 0);
+    const formattedMobile = ("+98 " + f.user.mobile.slice(1)).replace(/\d/g, (digit) => "۰۱۲۳۴۵۶۷۸۹"[Number(digit)]);
+    const found = (await (await lookup(formattedMobile)).json()).data;
+    assert.equal(found.balance, 1000);
+    assert.equal(found.user._id, f.userId);
+    sessionUser.user.role = "user";
+    assert.equal((await lookup(formattedMobile)).status, 403);
+    sessionUser.user.role = "superadmin";
     const key = randomUUID();
     const gift = (amount) => adminWallet.POST(request("/api/admin/loyalty/wallet",
-      { userId: f.userId, amount, expiresInDays: 1 }, { headers: { "Idempotency-Key": key } }));
+      { userId: found.user._id, amount, expiresInDays: 1 }, { headers: { "Idempotency-Key": key } }));
     const gifted = await Promise.all([gift(1000), gift(1000)]);
     assert.deepEqual(gifted.map((response) => response.status), [200, 200]);
     assert.equal((await gift(1100)).status, 409);
@@ -555,7 +739,7 @@ test("hybrid checkout commits and recovers on an isolated MongoDB replica set", 
     assert.equal(String(wallet.expiringCredits[0].sourceTx), String(source._id));
     const adjustKey = randomUUID();
     const adjust = () => adminWallet.PATCH(request("/api/admin/loyalty/wallet",
-      { userId: f.userId, amount: -500, description: "Fixture adjustment" },
+      { userId: found.user._id, amount: -500, description: "Fixture adjustment" },
       { method: "PATCH", headers: { "Idempotency-Key": adjustKey } }));
     assert.deepEqual((await Promise.all([adjust(), adjust()])).map((response) => response.status), [200, 200]);
     assert.equal(await balanceOf(f), 1500);

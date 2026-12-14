@@ -1,3 +1,4 @@
+import { orderActivitySort } from "@/lib/order-activity";
 import mongoose from "mongoose";
 import { requireAppointmentOperator, ok, fail } from "@/lib/loyalty/api";
 import Appointment from "@/model/Appointment";
@@ -62,7 +63,7 @@ export async function GET(req: Request) {
     Appointment.find(filter)
       .populate("user", "username mobile")
       .populate("selectedReward")
-      .sort({ startsAt: -1 })
+      .sort(orderActivitySort)
       .skip((page - 1) * limit)
       .limit(limit)
       .lean(),

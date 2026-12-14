@@ -29,7 +29,7 @@ export default function SettlementModal({
 }: Props) {
   if (!item) return null;
   const courier = getCourierView(item);
-  const initialPricing = courier && ["pending", "scheduled"].includes(courier.status);
+  const initialPricing = item.status === "pending";
   const reward = selectedRewardLabel(item);
 
   return (
@@ -49,7 +49,7 @@ export default function SettlementModal({
         <div className="flex items-center justify-between gap-3">
           <div>
             <h2 id="settlement-title" className="font-black text-slate-950">
-              {initialPricing ? "قیمت‌گذاری اولیه" : "پایان خدمات و قیمت‌گذاری نهایی"}
+              {initialPricing ? "قیمت‌گذاری اولیه" : item.serviceType === "repair" ? "پایان تعمیرات و قیمت‌گذاری نهایی" : "پایان نصب بازی و قیمت‌گذاری نهایی"}
             </h2>
             <p className="mt-1 font-mono text-xs text-slate-400" dir="ltr">
               {item.trackingCode}

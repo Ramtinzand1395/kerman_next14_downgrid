@@ -2,7 +2,7 @@
 // app/(dashboard)/dashboard/loyalty/tabs/WalletTab.tsx
 // مدیریت کیف پول: جستجوی کاربر، هدیه اعتبار، تعدیل دستی، تراکنش‌ها و لاگ‌ها
 import MoneyInput from "@/app/components/forms/MoneyInput";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "react-toastify";
 import { Gift, Search, SlidersHorizontal } from "lucide-react";
 import {
@@ -48,15 +48,18 @@ interface LogItem {
 
 interface WalletInfo {
   balance: number;
-  user?: { username?: string; mobile?: string };
+  user: { _id: string; username?: string; mobile: string };
 }
 
 export default function WalletTab() {
   const [view, setView] = useState<"transactions" | "logs">("transactions");
 
   // جستجوی کاربر برای عملیات
-  const [userId, setUserId] = useState("");
+  const [mobile, setMobile] = useState("");
   const [walletInfo, setWalletInfo] = useState<WalletInfo | null>(null);
+  const [lookingUp, setLookingUp] = useState(false);
+  const lookup = useRef<AbortController | null>(null);
+  const userId = walletInfo?.user._id;
 
   const [txs, setTxs] = useState<Paged<TxItem> | null>(null);
   const [logs, setLogs] = useState<Paged<LogItem> | null>(null);
@@ -70,16 +73,17 @@ export default function WalletTab() {
   const [expiresInDays, setExpiresInDays] = useState("");
   const [saving, setSaving] = useState(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     const q = new URLSearchParams({ page: String(page), limit: "15" });
-    if (userId.trim()) q.set("userId", userId.trim());
+    if (userId) q.set("userId", userId);
     if (typeFilter) q.set("type", typeFilter);
     const path =
       view === "transactions"
         ? `/api/admin/loyalty/wallet/transactions?${q}`
         : `/api/admin/loyalty/wallet/logs?${q}`;
-    const res = await apiFetch<Paged<TxItem> & Paged<LogItem>>(path);
+    const res = await apiFetch<Paged<TxItem> & Paged<LogItem>>(path, { signal });
+    if (signal?.aborted) return;
     if (res.ok && res.data) {
       if (view === "transactions") setTxs(res.data);
       else setLogs(res.data);
@@ -87,22 +91,36 @@ export default function WalletTab() {
     setLoading(false);
   }, [page, view, userId, typeFilter]);
 
+  const [listRevision, setListRevision] = useState(0);
   useEffect(() => {
-    load();
-  }, [load]);
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load, listRevision]);
 
-  const lookupWallet = async () => {
-    if (!userId.trim()) return;
-    const res = await apiFetch<WalletInfo>(
-      `/api/admin/loyalty/wallet?userId=${encodeURIComponent(userId.trim())}`,
-    );
-    if (res.ok) setWalletInfo(res.data ?? null);
-    else toast.error(res.error ?? "کیف پول این کاربر پیدا نشد؛ شناسه را بررسی کنید.");
+  useEffect(() => () => lookup.current?.abort(), []);
+
+  const lookupWallet = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!mobile.trim() || lookingUp) return;
+    const controller = new AbortController();
+    lookup.current?.abort();
+    lookup.current = controller;
+    setLookingUp(true);
+    setWalletInfo(null);
+    const params = new URLSearchParams({ mobile: mobile.trim() });
+    const res = await apiFetch<WalletInfo>(`/api/admin/loyalty/wallet?${params}`, { signal: controller.signal, cache: "no-store" });
+    if (controller.signal.aborted) return;
+    setLookingUp(false);
+    if (res.ok && res.data) {
+      setPage(1);
+      setWalletInfo(res.data);
+    } else toast.error(res.error ?? "کاربری با این شماره موبایل پیدا نشد.");
   };
 
   const submitAction = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (saving || !modal) return;
+    if (saving || !modal || !userId) return;
     const numericAmount = Number(amount);
     if (!Number.isFinite(numericAmount) || numericAmount === 0) {
       toast.warning("مبلغ باید یک عدد غیرصفر باشد.");
@@ -116,12 +134,12 @@ export default function WalletTab() {
     const payload =
       modal === "gift"
         ? {
-            userId: userId.trim(),
+            userId,
             amount: Math.abs(numericAmount),
             description: description || undefined,
             expiresInDays: expiresInDays ? Number(expiresInDays) : undefined,
           }
-        : { userId: userId.trim(), amount: numericAmount, description };
+        : { userId, amount: numericAmount, description };
     const body = JSON.stringify(payload);
     const method = modal === "gift" ? "POST" : "PATCH";
     const signature = method + ":" + Array.from(new Uint8Array(await crypto.subtle.digest(
@@ -144,8 +162,9 @@ export default function WalletTab() {
       toast.success(`موجودی کیف پول تغییر کرد؛ موجودی جدید: ${toman(res.data?.balance ?? 0)}`);
       setModal(null);
       setDescription("");
-      lookupWallet();
-      load();
+      const balance = res.data?.balance;
+      if (typeof balance === "number") setWalletInfo((current) => current?.user._id === userId ? { ...current, balance } : current);
+      setListRevision((revision) => revision + 1);
     } else toast.error(res.error ?? "موجودی کیف پول تغییر نکرد؛ دوباره تلاش کنید.");
   };
 
@@ -154,28 +173,37 @@ export default function WalletTab() {
       {/* عملیات روی کاربر */}
       <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
         <p className="mb-3 text-sm font-medium text-slate-800">عملیات کیف پول کاربر</p>
-        <div className="flex flex-wrap items-end gap-2">
-          <Field label="شناسه کاربر (ObjectId)">
+        <form onSubmit={lookupWallet} className="flex flex-wrap items-end gap-2">
+          <Field label="شماره موبایل کاربر">
             <div className="relative">
               <input
-                value={userId}
-                onChange={(e) => setUserId(e.target.value)}
+                type="tel"
+                inputMode="tel"
+                autoComplete="off"
+                aria-label="شماره موبایل کاربر"
+                value={mobile}
+                onChange={(e) => {
+                  lookup.current?.abort();
+                  setLookingUp(false);
+                  setMobile(e.target.value);
+                  if (walletInfo) { setWalletInfo(null); setPage(1); }
+                }}
                 className={`${inputCls} w-72 font-mono`}
                 dir="ltr"
-                placeholder="64f…"
+                placeholder="۰۹۱۲۳۴۵۶۷۸۹"
               />
             </div>
           </Field>
           <button
-            type="button"
-            onClick={lookupWallet}
-            className="flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm text-slate-600 hover:bg-slate-50"
+            type="submit"
+            disabled={!mobile.trim() || lookingUp}
+            className="flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm text-slate-600 hover:bg-slate-50 disabled:opacity-40"
           >
-            <Search className="h-4 w-4" /> مشاهده
+            <Search className="h-4 w-4" /> {lookingUp ? "در حال جست‌وجو…" : "مشاهده"}
           </button>
           <button
             type="button"
-            disabled={!userId.trim()}
+            disabled={!userId}
             onClick={() => {
               setAmount("10000");
               setModal("gift");
@@ -186,7 +214,7 @@ export default function WalletTab() {
           </button>
           <button
             type="button"
-            disabled={!userId.trim()}
+            disabled={!userId}
             onClick={() => {
               setAmount("0");
               setModal("adjust");
@@ -195,14 +223,15 @@ export default function WalletTab() {
           >
             <SlidersHorizontal className="h-4 w-4" /> تعدیل دستی
           </button>
-        </div>
+        </form>
         {walletInfo && (
           <p className="mt-3 text-sm text-slate-600">
             موجودی فعلی{" "}
             <b className="text-slate-800">
               {walletInfo.user?.username || walletInfo.user?.mobile || "کاربر"}
             </b>
-            : <b className="text-emerald-600">{toman(walletInfo.balance)}</b>
+            <bdi dir="ltr" className="mx-2 text-slate-500">{walletInfo.user.mobile}</bdi>
+            <b className="text-emerald-600">{toman(walletInfo.balance)}</b>
           </p>
         )}
       </div>

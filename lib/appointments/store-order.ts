@@ -49,7 +49,7 @@ export function websiteStoreOrders(activeOnly: boolean): PipelineStage[] {
           { $ne: [{ $ifNull: ["$storeOrderDeliveredAt", null] }, null] },
           { $eq: ["$courier.status", "delivered"] },
         ] }, then: "تحویل به مشتری" },
-        { case: { $eq: ["$status", "completed"] }, then: "آماده" },
+        { case: { $or: [{ $eq: ["$status", "completed"] }, { $in: ["$courier.status", ["return_ready", "returning"]] }] }, then: "آماده" },
       ], default: "دریافت از مشتری" } },
     } },
   ];

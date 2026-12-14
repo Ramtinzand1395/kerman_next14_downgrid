@@ -80,7 +80,9 @@ export async function GET(req: Request) {
 
     matchCustomer.length ? { $match: { $and: matchCustomer } } : null,
 
-    { $sort: { createdAt: -1 } },
+    { $set: { _activityAt: { $ifNull: ["$updatedAt", "$createdAt"] } } },
+    { $sort: { _activityAt: -1, _id: -1 } },
+    { $unset: "_activityAt" },
 
     {
       $facet: {

@@ -115,9 +115,7 @@ const OrderTable = ({
 
       setOrders((prev) => ({
         ...prev,
-        [consoleKey]: prev[consoleKey].map((item) =>
-          item._id === orderId ? { ...item, deliveryStatus: newStatus } : item,
-        ),
+        [consoleKey]: [{ ...order, deliveryStatus: newStatus }, ...prev[consoleKey].filter((item) => item._id !== orderId)],
       }));
 
       toast.success(data.message || "وضعیت سفارش ذخیره شد.");
@@ -168,7 +166,7 @@ const OrderTable = ({
                 <tr key={order._id} className="rounded-xl bg-slate-50">
                   <td className="rounded-r-xl px-2 py-3 text-slate-900">
                     {order.appointmentId ? (
-                      <Link href={order.deliveryStatus === "آماده"
+                      <Link href={(order.deliveryStatus === "آماده" || order.fulfillment === "courier")
                         ? websiteOrderUrl({ _id: order.appointmentId, fulfillment: order.fulfillment })
                         : `/dashboard/store-order?appointment=${order.appointmentId}`}
                         className="font-medium text-indigo-700 hover:text-indigo-900">
@@ -190,7 +188,11 @@ const OrderTable = ({
 
                   <td className="px-2 py-3">
                     <div className="flex flex-wrap gap-1.5">
-                      {statusOrder.map((status) => order.appointmentId && status === "تحویل به مشتری" ? (
+                      {order.appointmentId && order.fulfillment === "courier" ? (
+                        <Link href={websiteOrderUrl({ _id: order.appointmentId, fulfillment: order.fulfillment })} className="rounded-lg border border-indigo-200 px-2 py-1 text-xs font-bold text-indigo-800">
+                          {order.deliveryStatus} · مدیریت مراحل پیک
+                        </Link>
+                      ) : statusOrder.map((status) => order.appointmentId && status === "تحویل به مشتری" ? (
                         <Link key={status} href={websiteOrderUrl({ _id: order.appointmentId, fulfillment: order.fulfillment })}
                           className="rounded-lg border border-indigo-200 px-2 py-1 text-xs font-bold text-indigo-800">
                           ادامه عملیات پیک

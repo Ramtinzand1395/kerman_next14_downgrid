@@ -24,11 +24,13 @@ import { safeParseJSON } from "@/helpers/safeParseJSON";
 import { toast } from "react-toastify";
 import ProductImage from "@/app/components/ProductImage";
 import { PageLoading } from "@/app/components/loading/LoadingSystem";
-import { calculateShippingInfo } from "@/lib/shipping";
+import { calculateShippingInfo, shippingForServiceCart } from "@/lib/shipping";
 import { summarizeOrderMoney } from "@/lib/orderSummary";
 import OrderMoneySummaryView from "../components/OrderMoneySummary";
 import ShippingPoster from "../components/ShippingPoster";
 import { serviceCheckoutPath, serviceCartKey } from "@/lib/profileRoutes";
+import type { ServiceCartLine } from "@/lib/appointments/cart-line";
+import ServiceCartItem from "./ServiceCartItem";
 import type { StoreShippingSettings } from "@/lib/shipping";
 
 const checkoutSteps = [
@@ -52,9 +54,7 @@ const checkoutSteps = [
   },
 ] as const;
 
-type ServiceLine = { id: string; amount: number; fulfillment: string; trackingCode: string };
-
-export default function CartPage({ shippingSettings, service, invalidService }: { shippingSettings: StoreShippingSettings; service: ServiceLine | null; invalidService: boolean }) {
+export default function CartPage({ shippingSettings, service, invalidService }: { shippingSettings: StoreShippingSettings; service: ServiceCartLine | null; invalidService: boolean }) {
   const searchParams = useSearchParams();
   const router = useRouter();
   const [selectedAddress, setSelectedAddress] = useState<Address | null>(null);
@@ -66,16 +66,17 @@ export default function CartPage({ shippingSettings, service, invalidService }: 
   const [digitalCartKey, setDigitalCartKey] = useState("");
   const digitalOnly = productIds ? digitalCartKey === productIds : Boolean(service);
   const hasItems = cart.length > 0 || Boolean(service);
+  const serviceId = service?.id;
   useEffect(() => {
     try {
-      if (service) sessionStorage.setItem(serviceCartKey, service.id);
+      if (serviceId) sessionStorage.setItem(serviceCartKey, serviceId);
       else if (invalidService) sessionStorage.removeItem(serviceCartKey);
       else {
         const saved = sessionStorage.getItem(serviceCartKey);
         if (saved && /^[a-f0-9]{24}$/.test(saved)) router.replace(serviceCheckoutPath(saved));
       }
     } catch { /* The cart URL retains the selection when storage is disabled. */ }
-  }, [service, invalidService, router]);
+  }, [serviceId, invalidService, router]);
   function stepPath(step: number) {
     return service ? serviceCheckoutPath(service.id) + "&step=" + step : "/cart?step=" + step;
   }
@@ -129,15 +130,15 @@ export default function CartPage({ shippingSettings, service, invalidService }: 
   const shippingInfo = useMemo(() => {
     if (digitalOnly || !selectedAddress?.city || !selectedAddress?.province) return null;
     try {
-      return calculateShippingInfo({
+      return shippingForServiceCart(calculateShippingInfo({
         province: selectedAddress.province,
         city: selectedAddress.city,
         postalCode: selectedAddress.postalCode,
-      }, undefined, shippingSettings);
+      }, undefined, shippingSettings), Boolean(serviceId));
     } catch {
       return null;
     }
-  }, [selectedAddress, shippingSettings, digitalOnly]);
+  }, [selectedAddress, shippingSettings, digitalOnly, serviceId]);
 
   const orderSummary = useMemo(() => {
     const items = cart.map((item) => ({
@@ -146,17 +147,18 @@ export default function CartPage({ shippingSettings, service, invalidService }: 
       quantity: item.quantity,
       total: (item.discountPrice ?? item.price) * item.quantity,
     }));
-    const totalPrice = items.reduce((sum, item) => sum + item.total, 0) + (service?.amount ?? 0);
+    const totalPrice = items.reduce((sum, item) => sum + item.total, 0);
     const shippingCost = shippingInfo?.feeToman ?? 0;
     const couponDiscount = appliedCoupon?.discountAmount ?? 0;
 
-    return summarizeOrderMoney({
+    const products = summarizeOrderMoney({
       items,
       totalPrice,
       couponDiscount,
       shippingCost,
       finalPrice: Math.max(0, totalPrice - couponDiscount + shippingCost),
     });
+    return { ...products, payable: products.payable + (service?.amount ?? 0) };
   }, [cart, shippingInfo, appliedCoupon, service]);
 
   useEffect(() => {
@@ -262,16 +264,6 @@ export default function CartPage({ shippingSettings, service, invalidService }: 
   return (
     <div className="mx-auto mt-6 w-full max-w-7xl px-4 pb-36 md:mt-10 xl:pb-16">
       {invalidService && <p role="status" className="mb-4 rounded-xl bg-amber-50 p-3">این نوبت در حال حاضر قابل پرداخت نیست.</p>}
-      {service && <section className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-blue-100 bg-white p-4">
-        <div>
-          <h2 className="font-bold">خدمات نوبت {service.trackingCode}</h2>
-          <p className="text-sm">{service.fulfillment === "courier" ? "با پیک" : "حضوری"} · {formatPrice(service.amount)} تومان</p>
-        </div>
-        <button type="button" className="rounded-lg border px-3 py-2 text-sm" onClick={() => {
-          try { sessionStorage.removeItem(serviceCartKey); } catch { /* Storage is optional. */ }
-          router.push("/cart");
-        }}>حذف خدمات از سبد</button>
-      </section>}
       {unavailable.length > 0 && (
         <p role="status" className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
           موجودی فروش آنلاین برای {unavailable.map(item => `«${item.title}»`).join("، ")} کافی نیست. تعداد را تغییر دهید یا کالا را از سبد حذف کنید.
@@ -284,10 +276,10 @@ export default function CartPage({ shippingSettings, service, invalidService }: 
           </div>
 
           <div className="rounded-2xl border border-white/20 bg-white/10 px-4 py-3 text-sm">
-            <p>تعداد کالا: {orderSummary.itemCount}</p>
+            <p>{orderSummary.itemCount.toLocaleString("fa-IR")} کالا{service ? " و یک سفارش خدمات" : ""}</p>
             <p className="mt-1 font-semibold">
               {activeStep === 3
-                ? "مبلغ نهایی پس از انتخاب روش ارسال"
+                ? "مبلغ نهایی در فرم پرداخت"
                 : `پرداخت برآوردی: ${formatPrice(orderSummary.payable)} تومان`}
             </p>
           </div>
@@ -347,13 +339,13 @@ export default function CartPage({ shippingSettings, service, invalidService }: 
           {activeStep === 1 && (
             <div className="rounded-3xl border border-slate-200 bg-white p-4 shadow-sm md:p-6">
               <h2 className="mb-5 text-lg font-bold text-slate-900">
-                محصولات انتخاب‌شده
+                اقلام انتخاب‌شده
               </h2>
 
-              {cart.length === 0 ? (
+              {!hasItems && (
                 <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 px-4 py-8 text-center">
                   <p className="font-medium text-slate-800">
-                    {service ? "کالایی به این نوبت اضافه نشده است." : "سبد خرید شما خالی است."}
+                    سبد خرید شما خالی است.
                   </p>
                   <p className="mt-2 text-sm text-slate-500">
                     برای شروع خرید، محصول موردنظر خود را اضافه کنید.
@@ -367,8 +359,13 @@ export default function CartPage({ shippingSettings, service, invalidService }: 
                     <ArrowLeft className="h-4 w-4" />
                   </Link>
                 </div>
-              ) : (
+              )}
+              {hasItems && (
                 <div className="space-y-4">
+                  {service && <ServiceCartItem key={service.id} service={service} remove={() => {
+                    try { sessionStorage.removeItem(serviceCartKey); } catch { /* The cart URL retains the selection when storage is disabled. */ }
+                    router.replace("/cart?step=1", { scroll: false });
+                  }} />}
                   {cart.map((item, index) => (
                     <article
                       key={item.id}
@@ -499,6 +496,7 @@ export default function CartPage({ shippingSettings, service, invalidService }: 
               <PaymentForm
                 selectedAddress={digitalOnly ? null : selectedAddress}
                 appointmentId={service?.id}
+                serviceAmount={service?.amount}
                 appliedCoupon={appliedCoupon}
                 setAppliedCoupon={setAppliedCoupon}
               />
@@ -524,11 +522,13 @@ export default function CartPage({ shippingSettings, service, invalidService }: 
               <>
                 <h2 className="text-lg font-bold text-slate-900">خلاصه سفارش</h2>
                 <p className="mt-2 text-xs text-slate-500">
-                  {orderSummary.itemCount.toLocaleString("fa-IR")} قلم کالا
+                  {orderSummary.itemCount.toLocaleString("fa-IR")} قلم کالا{service ? " و یک سفارش خدمات" : ""}
                 </p>
                 <div className="my-5">
                   <OrderMoneySummaryView
                     summary={orderSummary}
+                    hasProducts={cart.length > 0}
+                    serviceAmount={service?.amount}
                     shippingLabel={
                       digitalOnly ? "بدون ارسال" : selectedAddress && shippingInfo
                         ? shippingInfo.label

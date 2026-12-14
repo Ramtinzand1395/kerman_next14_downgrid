@@ -3,6 +3,9 @@ import type { Metadata } from "next";
 import Link from "@/app/components/navigation/NavigationFeedback";
 import { SITE_URL } from "@/lib/site";
 import { contactTopicHref } from "@/lib/contact-topics";
+import { publishedServiceReviews } from "@/lib/service-reviews";
+import { deliveryKinds } from "@/lib/review-status";
+import RatingStars from "../components/RatingStars";
 import { GameInstallationLinks } from "./_components/GameInstallationPage";
 
 export const metadata: Metadata = {
@@ -148,7 +151,10 @@ const faqItems = [
   },
 ];
 
-export default function ServicesPage() {
+export const dynamic = "force-dynamic";
+
+export default async function ServicesPage() {
+  const reviews = await publishedServiceReviews().catch(() => []);
   return (
     <main className="container mx-auto space-y-10 px-4 py-12 md:py-16" dir="rtl">
       <section className="space-y-4 rounded-3xl bg-gradient-to-l from-blue-900 to-blue-800 p-6 text-white md:p-10">
@@ -211,6 +217,18 @@ export default function ServicesPage() {
           ))}
         </ol>
       </section>
+
+      {reviews.length > 0 && <section className="space-y-4" aria-label="نظر مشتریان خدمات">
+        <h2 className="text-2xl font-extrabold text-slate-900">نظر مشتریان خدمات</h2>
+        <div className="grid gap-4 md:grid-cols-2">
+          {reviews.map((review) => <article key={String(review._id)} className="space-y-2 rounded-2xl border border-slate-200 bg-white p-4">
+            <h3 className="font-bold">{deliveryKinds[review.kind]}</h3>
+            <RatingStars value={review.rating} />
+            <p className="text-sm text-slate-600">کیفیت خدمات {review.quality.toLocaleString("fa-IR")} از ۵</p>
+            <p className="whitespace-pre-wrap break-words text-sm leading-7">{review.text}</p>
+          </article>)}
+        </div>
+      </section>}
 
       <section className="space-y-5">
         <h2 className="text-2xl font-extrabold text-slate-900 md:text-3xl">

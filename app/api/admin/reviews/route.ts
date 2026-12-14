@@ -5,7 +5,9 @@ import { authOptions } from "@/app/api/auth/[...nextauth]/options";
 import { accountMutationIsSameOrigin } from "@/lib/account-email";
 import dbConnect from "@/lib/mongodb";
 import { moderateReview } from "@/lib/review-moderation";
-import { approvedProductReviews, pendingProductReviews, deliveryCriteria, reviewStatuses, reviewStatus } from "@/lib/review-status";
+import { approvedProductReviews, pendingProductReviews, deliveryCriteria, reviewKinds, reviewStatuses, reviewStatus } from "@/lib/review-status";
+import Appointment from "@/model/Appointment";
+import ServiceReview from "@/model/ServiceReview";
 import DeliveryReview from "@/model/DeliveryReview";
 import Comment from "@/model/Comment";
 import User from "@/model/User";
@@ -15,7 +17,7 @@ import Order from "@/model/Order";
 export const dynamic = "force-dynamic";
 const headers = { "Cache-Control": "private, no-store" };
 const json = (body: unknown, status = 200) => NextResponse.json(body, { status, headers });
-const kind = z.enum(["product", "delivery"]);
+const kind = z.enum(reviewKinds);
 const date = z.iso.date();
 const filters = z.object({
   tab: kind.default("product"), status: z.enum(reviewStatuses).optional(),
@@ -51,11 +53,9 @@ export async function GET(req: Request) {
   const { tab, status, from, to, rating, kind: orderKind, page, countOnly } = parsed.data;
   if (from && to && from > to) return json({ error: "بازهٔ تاریخ نامعتبر است." }, 400);
   await dbConnect();
-  const counts = Promise.all([Comment.countDocuments(pendingProductReviews), DeliveryReview.countDocuments({ status: "pending" })]);
-  if (countOnly) {
-    const [product, delivery] = await counts;
-    return json({ pending: { product, delivery } });
-  }
+  const counts = Promise.all([Comment.countDocuments(pendingProductReviews), DeliveryReview.countDocuments({ status: "pending" }), ServiceReview.countDocuments({ status: "pending" })])
+    .then(([product, delivery, service]) => ({ product, delivery, service }));
+  if (countOnly) return json({ pending: await counts });
   const range = {
     ...(from ? { $gte: new Date(`${from}T00:00:00+03:30`) } : {}),
     ...(to ? { $lte: new Date(`${to}T23:59:59.999+03:30`) } : {}),
@@ -68,24 +68,35 @@ export async function GET(req: Request) {
   if (tab === "product") {
     const statusFilter = status === "pending" ? pendingProductReviews : status === "approved" ? approvedProductReviews : status ? { status } : {};
     const filter = { ...common, ...statusFilter };
-    const [rows, total, [product, delivery]] = await Promise.all([
+    const [rows, total, pending] = await Promise.all([
       Comment.find(filter).select("text rating verified status createdAt updatedAt user product order +rejectionReason +reviewedAt +reviewedBy")
         .populate(user).populate({ path: "product", model: Product, select: "title slug" })
         .populate({ path: "order", model: Order, select: "trackingCode invoiceNumber" })
         .sort(sort).skip(skip).limit(limit).lean(),
       Comment.countDocuments(filter), counts,
     ]);
-    return json({ rows: rows.map((row) => ({ ...row, status: reviewStatus(row) })), total, limit, pending: { product, delivery } });
+    return json({ rows: rows.map((row) => ({ ...row, status: reviewStatus(row) })), total, limit, pending });
   }
   const filter = { ...common, ...(status ? { status } : {}), ...(orderKind ? { kind: orderKind } : {}) };
-  const [rows, total, [stats], [product, delivery]] = await Promise.all([
+  if (tab === "service") {
+    if (orderKind === "product") return json({ error: "نوع خدمت نامعتبر است." }, 400);
+    const serviceFilter = { ...common, ...(status ? { status } : {}), ...(orderKind ? { kind: orderKind } : {}) };
+    const [rows, total, pending] = await Promise.all([
+      ServiceReview.find(serviceFilter).populate(user)
+        .populate({ path: "appointment", model: Appointment, select: "trackingCode" })
+        .sort(sort).skip(skip).limit(limit).lean(),
+      ServiceReview.countDocuments(serviceFilter), counts,
+    ]);
+    return json({ rows, total, limit, pending });
+  }
+  const [rows, total, [stats], pending] = await Promise.all([
     DeliveryReview.find(filter).populate(user).sort(sort).skip(skip).limit(limit).lean(),
     DeliveryReview.countDocuments(filter),
     DeliveryReview.aggregate([{ $match: { ...(from || to ? { createdAt: range } : {}), ...(orderKind ? { kind: orderKind } : {}) } },
       { $facet: { official: courierStats("approved"), raw: courierStats() } }]),
     counts,
   ]);
-  return json({ rows, total, limit, pending: { product, delivery }, stats: { official: stats?.official[0] ?? null, raw: stats?.raw[0] ?? null } });
+  return json({ rows, total, limit, pending, stats: { official: stats?.official[0] ?? null, raw: stats?.raw[0] ?? null } });
 }
 
 export async function PATCH(req: Request) {

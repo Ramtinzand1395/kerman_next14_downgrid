@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "@/app/components/navigation/NavigationFeedback";
 import { ChevronDown, FileText, Printer, RefreshCcw } from "lucide-react";
 import ProductImage from "@/app/components/ProductImage";
@@ -44,38 +44,48 @@ export default function MyStoreOrders() {
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+  const orderRequest = useRef<AbortController | undefined>(undefined);
+  const load = useCallback(async (background = false) => {
+    if (background && orderRequest.current) return;
+    orderRequest.current?.abort();
+    const controller = new AbortController();
+    orderRequest.current = controller;
+    if (!background) { setLoading(true); setError(null); }
     try {
       const response = await fetch("/api/profile/orders", {
         cache: "no-store",
         credentials: "same-origin",
+        signal: controller.signal,
       });
       const data = await response.json().catch(() => null);
       if (!response.ok || !Array.isArray(data)) {
         throw new Error(data?.error || "خطا در دریافت سفارش‌ها");
       }
+      if (controller.signal.aborted) return;
       setOrders(data);
+      setError(null);
     } catch (cause) {
-      setError(
+      if (!background && !controller.signal.aborted) setError(
         cause instanceof Error
           ? cause.message
           : "سفارش‌ها دریافت نشدند؛ صفحه را تازه‌سازی کنید.",
       );
     } finally {
-      setLoading(false);
+      if (orderRequest.current === controller) {
+        orderRequest.current = undefined;
+        if (!controller.signal.aborted) setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     void load();
+    const refresh = () => { if (!document.hidden) void load(true); };
+    const timer = window.setInterval(refresh, 45_000);
+    window.addEventListener("focus", refresh);
+    return () => { orderRequest.current?.abort(); window.clearInterval(timer); window.removeEventListener("focus", refresh); };
   }, [load]);
 
-  const sorted = useMemo(
-    () => [...orders].sort((a, b) => Date.parse(b.createdAt || "") - Date.parse(a.createdAt || "")),
-    [orders],
-  );
   const reviewOrder = orders.find((order) => order.id === reviewTarget?.orderId && order.source === "order");
 
   if (loading) {
@@ -93,7 +103,7 @@ export default function MyStoreOrders() {
     );
   }
 
-  if (!sorted.length) {
+  if (!orders.length) {
     return <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center"><p className="text-lg font-black text-slate-800">هنوز سفارش محصولی ثبت نکرده‌اید</p><Link href="/products" className="mt-4 inline-block rounded-xl bg-blue-900 px-5 py-3 text-sm font-bold text-white">مشاهده محصولات</Link></div>;
   }
 
@@ -104,7 +114,7 @@ export default function MyStoreOrders() {
           order.reviewProducts?.some((entry) => entry.id === id) ? { ...order, reviewProducts: order.reviewProducts.map((entry) =>
             entry.id === id ? { ...entry, review } : entry) } : order,
         ))} />}
-      {sorted.map((order) => {
+      {orders.map((order) => {
         const isExpanded = expanded === order.id;
         return (
           <article key={`${order.source}:${order.id}`} className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">

@@ -97,7 +97,7 @@ function StateCard({
               ورود به حساب
             </Link>
           )}
-          <Link href="/my-profile?step=5" className="rounded-xl border border-blue-200 px-5 py-3 text-sm font-bold text-blue-900">
+          <Link href="/my-profile/orders" className="rounded-xl border border-blue-200 px-5 py-3 text-sm font-bold text-blue-900">
             مشاهده سفارش‌ها
           </Link>
         </div>
@@ -211,7 +211,7 @@ export default async function PaymentSuccessPage({ searchParams }: PaymentSucces
           <div className="flex flex-wrap gap-3 border-t border-slate-200 bg-slate-50 p-5 md:px-9 print:hidden">
             <Link href={`/my-profile/orders/${order.id}/invoice`} className="inline-flex items-center gap-2 rounded-xl bg-blue-900 px-4 py-3 text-sm font-bold text-white"><FileText className="h-4 w-4" /> مشاهده فاکتور</Link>
             <ReceiptActions />
-            <Link href="/my-profile?step=5" className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-bold text-slate-800">مشاهده سفارش‌ها</Link>
+            <Link href="/my-profile/orders" className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-bold text-slate-800">مشاهده سفارش‌ها</Link>
             <Link href="/products" className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-bold text-slate-800">ادامه خرید</Link>
           </div>
         </section>

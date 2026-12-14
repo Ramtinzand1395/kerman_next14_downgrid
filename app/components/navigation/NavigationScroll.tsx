@@ -7,6 +7,7 @@ import { usePathname, useSearchParams } from "next/navigation";
 export default function NavigationScroll() {
   const pathname = usePathname();
   const search = useSearchParams();
+  const isProfile = pathname === "/my-profile" || pathname.startsWith("/my-profile/");
   const step = pathname === "/my-profile" || pathname === "/cart" ? search.get("step") || "1" : "";
   const key = `${pathname}:${step}`;
   const previous = useRef<string | undefined>(undefined);
@@ -24,20 +25,24 @@ export default function NavigationScroll() {
     previous.current = key;
     const restore = restoring.current;
     restoring.current = false;
-    // Checkout history also opens the destination step at its start rather
-    // than restoring a position from a different-sized checkout panel.
+    // Profile and checkout history open a different panel at its start.
     // The streamed homepage can already have been scrolled before this mounts.
-    if (initialHome || !changed || (restore && pathname !== "/cart") || window.location.hash) return;
+    if (initialHome || !changed || (restore && pathname !== "/cart" && !isProfile) || window.location.hash) return;
     // Dashboard pages scroll inside main rather than the window.
     const container = document.querySelector<HTMLElement>(".dashboard-main") || document.documentElement;
     const scroll = () => {
+      const profile = isProfile && document.getElementById("profile-section");
+      if (profile) {
+        profile.scrollIntoView({ block: "start", behavior: "instant" as ScrollBehavior });
+        return;
+      }
       container.scrollTo({ top: 0, left: 0, behavior: "instant" as ScrollBehavior });
       if (container === document.documentElement) window.scrollTo({ top: 0, left: 0, behavior: "instant" as ScrollBehavior });
     };
     scroll();
     const frame = requestAnimationFrame(scroll);
     return () => cancelAnimationFrame(frame);
-  }, [key, pathname]);
+  }, [isProfile, key, pathname]);
 
   return null;
 }

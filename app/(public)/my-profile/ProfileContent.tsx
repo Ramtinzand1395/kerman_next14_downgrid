@@ -1,5 +1,6 @@
 "use client";
 
+import type { ProfileSection } from "@/lib/profileRoutes";
 import dynamic from "next/dynamic";
 import { PageLoading } from "@/app/components/loading/LoadingSystem";
 
@@ -8,7 +9,6 @@ const Profile = dynamic(() => import("./Profile"), { loading });
 const Favorites = dynamic(() => import("./Favorites"), { loading });
 const MyAddresses = dynamic(() => import("./MyAddresses"), { loading });
 const MyComments = dynamic(() => import("./MyComments"), { loading });
-const MyOrdersTabs = dynamic(() => import("./MyOrdersTabs"), { loading });
 const GameOrderSelector = dynamic(() => import("./GameOrderSelector"), { loading });
 const MyWallet = dynamic(() => import("./MyWallet"), { loading });
 const MyLoyalty = dynamic(() => import("./MyLoyalty"), { loading });
@@ -19,23 +19,22 @@ const ConversationCenter = dynamic(
 );
 
 export default function ProfileContent({
-  activeStep,
+  section,
   initialFulfillment,
 }: {
-  activeStep: number;
+  section: ProfileSection;
   initialFulfillment: "courier" | "in_store" | null;
 }) {
-  switch (activeStep) {
-    case 1: return <Profile />;
-    case 2: return <Favorites />;
-    case 3: return <MyAddresses />;
-    case 4: return <MyComments />;
-    case 5: return <MyOrdersTabs />;
-    case 6: return <GameOrderSelector initialFulfillment={initialFulfillment} />;
-    case 8: return <MyWallet />;
-    case 9: return <MyLoyalty />;
-    case 10: return <SpinWheel />;
-    case 11: return <ConversationCenter />;
+  switch (section) {
+    case "profile": return <Profile />;
+    case "favorites": return <Favorites />;
+    case "addresses": return <MyAddresses />;
+    case "comments": return <MyComments />;
+    case "appointments": return <GameOrderSelector initialFulfillment={initialFulfillment} />;
+    case "wallet": return <MyWallet />;
+    case "loyalty": return <MyLoyalty />;
+    case "spin": return <SpinWheel />;
+    case "conversations": return <ConversationCenter />;
     default: return null;
   }
 }

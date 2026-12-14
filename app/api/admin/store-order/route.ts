@@ -1,3 +1,4 @@
+import { newestOrderActivityFirst } from "@/lib/order-activity";
 import dbConnect from "@/lib/mongodb";
 import { getServerSession } from "next-auth";
 import { NextResponse } from "next/server";
@@ -44,7 +45,7 @@ export async function GET() {
 
   const groupedOrders: Record<string, storeOrder[]> = {};
 
-  parsedOrders.sort((a, b) => Number(new Date(b.createdAt)) - Number(new Date(a.createdAt))).forEach((order) => {
+  parsedOrders.sort(newestOrderActivityFirst).forEach((order) => {
     const key = ["ps5", "ps4", "copy", "ps5Copy", "xbox"].includes(order.consoleType) ? order.consoleType : "other";
     if (!groupedOrders[key]) groupedOrders[key] = [];
     groupedOrders[key].push(order);
@@ -115,6 +116,9 @@ export async function POST(req: Request) {
   let clientRequestKey = "";
   try {
     const body = await req.json();
+    if (body && ("appointmentId" in Object(body) || "appointment" in Object(body))) {
+      return NextResponse.json({ error: "سفارش سایت باید روی همان درخواست خدمات ثبت شود." }, { status: 422 });
+    }
     const { list, price, customerId, description, consoleType, deliveryStatus, isLegal } =
       body;
     clientRequestKey = req.headers.get("Idempotency-Key")?.trim() || "";

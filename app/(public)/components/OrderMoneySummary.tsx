@@ -5,11 +5,15 @@ export default function OrderMoneySummaryView({
   summary,
   shippingLabel,
   shippingNote,
+  serviceAmount,
+  hasProducts = true,
   compact = false,
 }: {
   summary: OrderMoneySummary;
   shippingLabel?: string | null;
   shippingNote?: string | null;
+  serviceAmount?: number;
+  hasProducts?: boolean;
   compact?: boolean;
 }) {
   const rows = [
@@ -21,7 +25,7 @@ export default function OrderMoneySummaryView({
   return (
     <div className={compact ? "text-sm" : "text-sm md:text-base"}>
       <dl className="space-y-3">
-        {rows.map(([label, value, tone]) => (
+        {hasProducts && rows.map(([label, value, tone]) => (
           <div key={label} className="flex items-center justify-between gap-4">
             <dt className="text-slate-600">{label}</dt>
             <dd
@@ -35,12 +39,16 @@ export default function OrderMoneySummaryView({
             </dd>
           </div>
         ))}
-        <div className="flex items-center justify-between gap-4">
+        {hasProducts && <div className="flex items-center justify-between gap-4">
           <dt className="text-slate-600">هزینه ارسال</dt>
           <dd className="font-semibold text-slate-900">
             {shippingLabel || `${formatPrice(summary.shippingCost)} تومان`}
           </dd>
-        </div>
+        </div>}
+        {serviceAmount !== undefined && <div className="flex items-center justify-between gap-4">
+          <dt className="text-slate-600">مبلغ نهایی خدمات</dt>
+          <dd className="font-semibold text-blue-900">{formatPrice(serviceAmount)} تومان</dd>
+        </div>}
       </dl>
 
       {shippingNote && (

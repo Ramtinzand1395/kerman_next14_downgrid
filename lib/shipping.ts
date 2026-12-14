@@ -279,6 +279,11 @@ export function calculateShippingInfo(
   return selected;
 }
 
+export function shippingForServiceCart(selection: ShippingCalculation, hasService: boolean): ShippingCalculation {
+  if (!hasService || selection.method !== "kerman_local") return selection;
+  return { ...selection, feeToman: 0, cost: 0, label: "۰ تومان", description: "هزینهٔ پیک در مبلغ سفارش خدمات لحاظ شده است." };
+}
+
 export function createOrderShippingSnapshot(
   selection: ShippingCalculation,
   addressSnapshot: Record<string, unknown>,
@@ -334,8 +339,8 @@ export function formatOrderShippingDisplay(order: {
     };
   }
   if (order.shipping?.method === "kerman_local") {
-    const fee = Number(order.shipping.feeToman);
-    if (!Number.isSafeInteger(fee) || fee <= 0) {
+    const storedFee = order.shipping.feeToman;
+    if (typeof storedFee !== "number" || !Number.isSafeInteger(storedFee) || storedFee < 0 || (storedFee === 0 && order.shipping.feeStatus !== "fixed")) {
       return {
         title: order.shipping.title || DEFAULT_SHIPPING_SETTINGS.localDelivery.title,
         label: "هزینه در داده سفارش ثبت نشده",
@@ -346,9 +351,9 @@ export function formatOrderShippingDisplay(order: {
     }
     return {
       title: order.shipping.title || DEFAULT_SHIPPING_SETTINGS.localDelivery.title,
-      label: `${fee.toLocaleString("fa-IR")} تومان`,
+      label: `${storedFee.toLocaleString("fa-IR")} تومان`,
       isCollect: false,
-      feeToman: fee,
+      feeToman: storedFee,
       trackingCode: order.shipping.trackingCode || null,
     };
   }

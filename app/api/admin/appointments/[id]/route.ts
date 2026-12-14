@@ -12,6 +12,7 @@ import { websiteOrderDetails } from "@/lib/appointments/store-order-details";
 import { buildPrintPayload } from "@/lib/print/store-order-payload";
 import { ensureStoreOrderPrintJob } from "@/lib/print/queue";
 import Appointment from "@/model/Appointment";
+import { accountMutationIsSameOrigin } from "@/lib/account-email";
 import AppointmentReservation from "@/model/AppointmentReservation";
 import VisitReward from "@/model/VisitReward";
 import { requireAppointmentOperator, ok, fail } from "@/lib/loyalty/api";
@@ -29,7 +30,7 @@ import {
   redeemVisitReward,
   releaseVisitReward,
 } from "@/lib/appointments/rewards.service";
-import { courierStatusAfterService } from "@/lib/appointments/courier-policy";
+import { courierStatusAfterService, serviceAmountFinalized, servicePaymentSettled } from "@/lib/appointments/courier-policy";
 import { notifyAdmins, notifyUser } from "@/lib/notifications/service";
 import { sendStoreOrderReceiptSms } from "@/lib/sms/store-order";
 import { smsAppointmentPaymentReady } from "@/lib/sms/order-patterns";
@@ -61,7 +62,7 @@ const courierMessages: Record<string, string> = {
   pending: "خدمت شما برای بررسی مجدد بازگشایی شد و ارسال دستگاه منتظر تکمیل خدمت است.",
   picked_up: "دستگاه شما توسط پیک تحویل گرفته شد.",
   at_store: "دستگاه شما به فروشگاه تحویل داده شد.",
-  return_ready: "خدمات دستگاه شما تکمیل شده و آماده ارسال با پیک است.",
+  return_ready: "خدمات دستگاه شما پایان یافت و مبلغ نهایی تأیید شد.",
   returning: "پیک پس از پایان خدمات با دستگاه شما به سمت آدرس شما حرکت کرد.",
   delivered: "دستگاه با موفقیت توسط پیک تحویل داده شد.",
   cancelled: "درخواست پیک لغو شد.",
@@ -80,6 +81,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
 }
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  if (!accountMutationIsSameOrigin(req)) return fail("درخواست نامعتبر است.", 403);
   const auth = await requireAppointmentOperator();
   if ("error" in auth) return auth.error;
   const { id } = await params;
@@ -91,13 +93,22 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 
   const {
     selectedGames, registerStoreOrder, expectedUpdatedAt,
-    storeOrderCustomerId, storeOrderDescription, deliverStoreOrder,
+    storeOrderCustomerId, storeOrderDescription, deliverStoreOrder, finalizeService,
   } = parsed.data;
   const isCourier = current.fulfillment === "courier";
   if (expectedUpdatedAt && current.updatedAt?.toISOString() !== expectedUpdatedAt) {
     return fail("این سفارش تغییر کرده است؛ اطلاعات را دوباره دریافت کنید.", 409);
   }
   const editingOrder = Boolean(selectedGames || registerStoreOrder);
+  const legacyFinalization = isCourier && parsed.data.status === "completed" && !parsed.data.courierStatus;
+  const finalizingCourier = Boolean(finalizeService || legacyFinalization);
+  if (finalizeService && (!isCourier || parsed.data.status)) return fail("درخواست تأیید مبلغ نهایی نامعتبر است.", 422);
+  if (parsed.data.courierStatus || finalizingCourier) {
+    const allowed = parsed.data.courierStatus
+      ? ["courierStatus", "expectedUpdatedAt", "note"]
+      : ["finalizeService", "status", "baseAmount", "expectedUpdatedAt", "note"];
+    if (Object.keys(parsed.data).some((key) => !allowed.includes(key))) return fail("هر مرحله باید جداگانه ثبت شود.", 422);
+  }
   if ((storeOrderCustomerId || storeOrderDescription !== undefined) && !registerStoreOrder) {
     return fail("تغییر اطلاعات فرم فقط هنگام ثبت سفارش مجاز است.", 422);
   }
@@ -121,7 +132,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       category: "request",
       entityType: "Appointment",
       entityId: current._id,
-      link: `/my-profile?step=5&ordersTab=games#appointment-${current._id}`,
+      link: `/my-profile/services#appointment-${current._id}`,
       senderType: "admin",
       senderId: auth.userId,
       eventKey: `APPOINTMENT_STORE_DELIVERED:${current._id}`,
@@ -138,25 +149,48 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     return fail("در این مرحله امکان ویرایش یا ثبت سفارش وجود ندارد.", 409);
   }
 
-  // Reschedule if requested
-  if (parsed.data.startsAt || (parsed.data.pickupDate && parsed.data.pickupWindow)) {
+  // Reschedule independently so a rejected status change cannot move the booking.
+  if (parsed.data.startsAt || parsed.data.pickupDate || parsed.data.pickupWindow) {
+    if ((!parsed.data.startsAt && (!parsed.data.pickupDate || !parsed.data.pickupWindow)) ||
+        Object.keys(parsed.data).some((key) => !["startsAt", "pickupDate", "pickupWindow", "expectedUpdatedAt", "note"].includes(key))) {
+      return fail("تغییر زمان را جداگانه و با اطلاعات کامل ثبت کنید.", 422);
+    }
     const moved = await rescheduleAppointment(
       String(current.user),
       id,
       parsed.data.startsAt
         ? parsed.data.startsAt
         : {
-            pickupDate: parsed.data.pickupDate,
-            pickupWindow: parsed.data.pickupWindow,
+            pickupDate: parsed.data.pickupDate!,
+            pickupWindow: parsed.data.pickupWindow!,
           },
+      auth.userId,
     );
     if ("error" in moved && moved.error) return fail(moved.error, moved.status);
     current = await Appointment.findById(id);
     if (!current) return fail("نوبت پیدا نشد", 404);
   }
 
-  const nextStatus = parsed.data.status;
-  if (nextStatus === "completed" && current.status === "completed") return ok(current);
+  const delivering = isCourier && parsed.data.courierStatus === "delivered";
+  const nextStatus = delivering && current.status !== "completed" ? "completed" : finalizingCourier ? undefined : parsed.data.status;
+  const previouslyFinalized = serviceAmountFinalized(current);
+  if (finalizingCourier) {
+    if (previouslyFinalized) return ok(current);
+    if (current.status !== "confirmed" || current.courier?.status !== "at_store" || !current.storeOrderRegisteredAt) {
+      return fail("ابتدا دریافت دستگاه و ثبت سفارش دستی را انجام دهید.", 409);
+    }
+  }
+  if (isCourier && parsed.data.courierStatus === "cancelled") return fail("لغو پیک از طریق لغو درخواست ثبت می‌شود.", 422);
+  if (isCourier && nextStatus && ["cancelled", "rejected", "no_show"].includes(nextStatus) &&
+      !["pending", "scheduled"].includes(current.courier?.status || "pending")) {
+    return fail("پس از اعزام پیک امکان لغو از این مرحله وجود ندارد.", 409);
+  }
+  if (isCourier && previouslyFinalized && !delivering && current.status !== "completed" &&
+      (editingOrder || parsed.data.baseAmount !== undefined || nextStatus || parsed.data.startsAt || parsed.data.pickupDate)) {
+    return fail("مبلغ نهایی تأیید شده است و سفارش قابل بازگشایی نیست.", 409);
+  }
+  if (parsed.data.courierStatus && parsed.data.courierStatus === current.courier?.status) return ok(current);
+  if (!isCourier && nextStatus === "completed" && current.status === "completed") return ok(current);
   if ((editingOrder || parsed.data.baseAmount !== undefined || nextStatus === "confirmed") &&
       ["initiating", "pending", "paid"].includes(current.payment?.status)) {
     return fail("درخواست در حال پرداخت یا پرداخت‌شده است؛ تغییر مبلغ و بازگشایی مجاز نیست.", 409);
@@ -166,10 +200,12 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   }
 
   const effectiveServiceStatus = nextStatus || current.status;
+  const correctingCompletion = current.status === "completed" && nextStatus === "confirmed";
   const automaticCourierStatus = current.courier
-    ? courierStatusAfterService(current.courier.status as CourierStatus, effectiveServiceStatus)
+    ? correctingCompletion && current.courier.status === "return_ready" ? "at_store"
+      : courierStatusAfterService(current.courier.status as CourierStatus, effectiveServiceStatus)
     : undefined;
-  const nextCourierStatus = parsed.data.courierStatus ||
+  const nextCourierStatus = (finalizingCourier ? "return_ready" : parsed.data.courierStatus) ||
     (automaticCourierStatus !== current.courier?.status ? automaticCourierStatus : undefined);
   if (parsed.data.courierStatus && ["cancelled", "rejected", "no_show"].includes(effectiveServiceStatus) &&
       parsed.data.courierStatus !== automaticCourierStatus) {
@@ -183,30 +219,29 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     if (current.fulfillment !== "courier" || !current.courier) {
       return fail("این نوبت فاقد پیک است و نمی‌توان وضعیت پیک را تغییر داد.", 422);
     }
-    const currentCourierStatus = (effectiveServiceStatus === "completed" ? automaticCourierStatus : current.courier.status || "pending") as CourierStatus;
+    const currentCourierStatus = courierStatusAfterService((current.courier.status || "pending") as CourierStatus, current.status);
     if (parsed.data.courierStatus && !canCourierTransition(currentCourierStatus, nextCourierStatus as CourierStatus)) {
       return fail("این انتقال وضعیت پیک مجاز نیست.", 409);
     }
     if (
-      ["return_ready", "returning", "delivered"].includes(nextCourierStatus) &&
-      effectiveServiceStatus !== "completed"
+      ["returning", "delivered"].includes(nextCourierStatus) &&
+      (!previouslyFinalized || !servicePaymentSettled(current))
     ) {
-      return fail("ارسال برگشت فقط پس از تکمیل و ثبت نهایی خدمت مجاز است.", 409);
+      return fail("ارسال برگشت و تحویل فقط پس از تأیید مبلغ و تسویه مجاز است.", 409);
     }
   }
 
-  if (nextCourierStatus === "assigned" &&
+  if ((nextCourierStatus === "scheduled" || nextCourierStatus === "assigned") &&
       (effectiveServiceStatus !== "confirmed" || !current.pricing?.known)) {
     return fail("ابتدا درخواست را تأیید و مبلغ اولیه خدمت را ثبت کنید.", 409);
   }
-  if (nextStatus === "completed" && (!current.storeOrderRegisteredAt || (isCourier && current.courier?.status !== "at_store"))) {
+  if (!isCourier && nextStatus === "completed" && !current.storeOrderRegisteredAt) {
     return fail("ابتدا دریافت دستگاه و ثبت سفارش دستی را انجام دهید.", 409);
   }
   if (parsed.data.baseAmount !== undefined && current.status === "completed" && nextStatus !== "confirmed") {
     return fail("برای تغییر مبلغ، ابتدا سفارش را بازگشایی کنید.", 409);
   }
 
-  const correctingCompletion = current.status === "completed" && nextStatus === "confirmed";
   if (correctingCompletion && current.storeOrderDeliveredAt) {
     return fail("سفارش تحویل داده شده است.", 409);
   }
@@ -232,7 +267,8 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     }
   }
 
-  if (nextStatus === "completed" && parsed.data.baseAmount === undefined) {
+  const finalizingAmount = finalizingCourier || (!isCourier && nextStatus === "completed");
+  if (finalizingAmount && parsed.data.baseAmount === undefined) {
     return fail("برای ثبت انجام خدمت، مبلغ نهایی بررسی‌شده را وارد کنید.", 422);
   }
 
@@ -299,6 +335,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     set["courier.status"] = nextCourierStatus;
     if (nextCourierStatus === "pending") set["courier.returnReadyAt"] = null;
     const now = new Date();
+    if (nextCourierStatus === "picked_up" && !current.courier.pickupAt) set["courier.pickupAt"] = now;
     if (nextCourierStatus === "at_store" && !current.courier.arrivedAtStoreAt) {
       set["courier.arrivedAtStoreAt"] = now;
     }
@@ -351,7 +388,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     });
   }
 
-  if (gamesChanged || set.storeOrderRegisteredAt) {
+  if (gamesChanged || set.storeOrderRegisteredAt || finalizingCourier) {
     historyEntries.push({
       from: current.status,
       to: current.status,
@@ -360,6 +397,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       note: [
         gamesChanged ? "فهرست بازی‌ها ویرایش شد" : "",
         set.storeOrderRegisteredAt ? "سفارش در ثبت دستی ثبت شد" : "",
+        finalizingCourier ? "انجام خدمت و مبلغ نهایی تأیید شد" : "",
       ].filter(Boolean).join(" · "),
       at: new Date(),
     });
@@ -374,16 +412,18 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   const updateFilter: Record<string, unknown> = { _id: current._id, status: current.status };
   updateFilter["payment.status"] = !current.payment?.status || current.payment.status === "unpaid" ? { $in: ["unpaid", null] } : current.payment.status;
   if (current.courier) {
-    updateFilter["courier.status"] = current.courier?.status || "pending";
+    updateFilter["courier.status"] = !current.courier.status || current.courier.status === "pending"
+      ? { $in: ["pending", null] } : current.courier.status;
   }
   if (current.updatedAt) updateFilter.updatedAt = current.updatedAt;
+  if (set.storeOrderRegisteredAt) updateFilter.storeOrderRegisteredAt = null;
   if (!Object.keys(set).length && parsed.data.baseAmount === undefined && catalogGameTotal === undefined) return ok(current);
 
   const persist = async (dbSession?: ClientSession) => {
     const hasCatalogQuote = catalogGameTotal !== undefined &&
       (catalogGameTotal !== null || parsed.data.baseAmount === undefined);
     const serviceQuote = hasCatalogQuote ? catalogGameTotal : parsed.data.baseAmount;
-    if (catalogPricedOrder && nextStatus !== "completed" && serviceQuote !== undefined) {
+    if (catalogPricedOrder && !finalizingAmount && serviceQuote !== undefined) {
       const reward = current.selectedReward
         ? await VisitReward.findOne({ _id: current.selectedReward, reservedFor: current._id, status: "reserved" })
           .select("snapshot.reward").lean()
@@ -405,7 +445,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
         current.pricing?.shippingBaseAmount ?? (current.courier?.totalShippingCost || 0);
       const deliveryCity = current.courier?.addressSnapshot?.city || "";
 
-      const applied = nextStatus === "completed" ? await redeemVisitReward(
+      const applied = finalizingAmount ? await redeemVisitReward(
         {
           _id: current._id,
           user: current.user,
@@ -454,7 +494,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   };
 
   const conflict = new Error("Appointment changed");
-  const updated = nextStatus === "completed" && current.selectedReward
+  const updated = finalizingAmount && current.selectedReward
     ? await mongoose.connection.transaction(async (session) => {
         const result = await persist(session);
         if (!result) throw conflict;
@@ -508,7 +548,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       category: "request",
       entityType: "Appointment",
       entityId: current._id,
-      link: `/my-profile?step=5&ordersTab=games#appointment-${current._id}`,
+      link: `/my-profile/services#appointment-${current._id}`,
       senderType: "admin",
       senderId: auth.userId,
       eventKey: `APPOINTMENT_GAMES:${current._id}:${new Date(updated.updatedAt).toISOString()}`,
@@ -539,7 +579,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       category: "request",
       entityType: "Appointment",
       entityId: current._id,
-      link: "/dashboard/appointments?fulfillment=courier",
+      link: `/dashboard/appointments?tab=courier&appointment=${current._id}`,
       senderType: "admin",
       senderId: auth.userId,
       eventKey: `ADMIN_COURIER_STATUS:${current._id}:${nextCourierStatus}`,
@@ -551,14 +591,14 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     await notifyUser({
       userId: current.user,
       title: "وضعیت نوبت تغییر کرد",
-      message: nextStatus === "completed"
+      message: nextStatus === "completed" && !isCourier
         ? `خدمات درخواست ${current.trackingCode} پایان یافت. مبلغ نهایی: ${updated.pricing.finalAmount.toLocaleString("fa-IR")} تومان. برای مشاهده و پرداخت روی اعلان بزنید.`
         : `وضعیت نوبت ${current.trackingCode} به «${labels[nextStatus]}» تغییر کرد.`,
       type: "REQUEST_STATUS_CHANGED",
       category: "request",
       entityType: "Appointment",
       entityId: current._id,
-      link: `/my-profile?step=5&ordersTab=games#appointment-${current._id}`,
+      link: `/my-profile/services#appointment-${current._id}`,
       senderType: "admin",
       senderId: auth.userId,
       eventKey: `APPOINTMENT_STATUS:${current._id}:${nextStatus}`,
@@ -575,7 +615,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       category: "request",
       entityType: "Appointment",
       entityId: current._id,
-      link: `/my-profile?step=5&ordersTab=games#appointment-${current._id}`,
+      link: `/my-profile/services#appointment-${current._id}`,
       senderType: "admin",
       senderId: auth.userId,
       eventKey: `COURIER_STATUS:${current._id}:${nextCourierStatus}`,
@@ -598,7 +638,14 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     }
   }
 
-  if (isCourier && nextStatus === "completed") {
+  if (finalizingCourier && Number(updated.pricing.finalAmount) > 0) {
+    await notifyUser({
+      userId: current.user, title: "مبلغ نهایی خدمت تأیید شد",
+      message: `خدمات درخواست ${current.trackingCode} پایان یافت. مبلغ نهایی: ${updated.pricing.finalAmount.toLocaleString("fa-IR")} تومان.`,
+      type: "REQUEST_STATUS_CHANGED", category: "request", entityType: "Appointment", entityId: current._id,
+      link: `/my-profile/services#appointment-${current._id}`, senderType: "admin", senderId: auth.userId,
+      eventKey: `APPOINTMENT_PAYMENT_READY:${current._id}`,
+    }).catch(() => {});
     storeOrderSmsStatus = await smsAppointmentPaymentReady(updated)
       .then((sms) => sms.state)
       .catch((error) => {

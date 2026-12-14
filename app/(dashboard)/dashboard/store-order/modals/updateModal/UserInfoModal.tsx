@@ -135,9 +135,7 @@ const UserInfoModal = ({
             ) {
               return {
                 ...prev,
-                [newConsoleType]: prev[newConsoleType].map((item) =>
-                  item._id === updatedOrder._id ? updatedOrder : item,
-                ),
+                [newConsoleType]: [updatedOrder, ...prev[newConsoleType].filter((item) => item._id !== updatedOrder._id)],
               };
             }
 

@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 import dbConnect from "@/lib/mongodb";
 import Notification from "@/model/Notification";
 import NotificationReceipt from "@/model/NotificationReceipt";
+import { profileNotificationSection, type ProfileUnreadCounts } from "./profile-sections";
 import { normalizePage, normalizePageSize } from "./policy";
 import type {
   NotificationCategory,
@@ -252,6 +253,26 @@ export async function getNotifications(recipientId: string, recipientRole: Notif
     pagination: { page, limit, total, pages: Math.max(1, Math.ceil(total / limit)) },
     unreadCount: result?.unread?.[0]?.value || 0,
   };
+}
+
+export async function getProfileUnreadCounts(recipientId: string): Promise<ProfileUnreadCounts> {
+  await dbConnect();
+  const grouped = await Notification.aggregate<{
+    _id: Parameters<typeof profileNotificationSection>[0];
+    count: number;
+  }>([
+    ...personalStatePipeline(recipientId, "USER", { read: false }),
+    { $group: {
+      _id: { link: "$link", entityType: { $ifNull: ["$entityType", "$target.kind"] }, category: "$category" },
+      count: { $sum: 1 },
+    } },
+  ] as unknown as mongoose.PipelineStage[]);
+  const counts: ProfileUnreadCounts = {};
+  for (const { _id, count } of grouped) {
+    const section = profileNotificationSection(_id);
+    if (section) counts[section] = (counts[section] ?? 0) + count;
+  }
+  return counts;
 }
 
 export async function getUnreadCount(recipientId: string, recipientRole: NotificationRecipientRole) {

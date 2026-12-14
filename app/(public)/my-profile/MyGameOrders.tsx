@@ -1,14 +1,16 @@
 "use client";
 
 import { useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "@/app/components/navigation/NavigationFeedback";
 import { CalendarClock, Gamepad2, MapPin, RefreshCw, Wrench } from "lucide-react";
 import InstallationGameSummary from "@/app/components/games/InstallationGameSummary";
 import { isCopyCourierInstallation } from "@/lib/appointments/games";
-import { COURIER_RETURN_DELIVERY_STAGES, courierReturnDeliveryProgress, courierStatusAfterService } from "@/lib/appointments/courier-policy";
+import { courierWorkflow, serviceAmountFinalized } from "@/lib/appointments/courier-policy";
+import CourierProgress from "@/app/components/appointments/CourierProgress";
 import type { AppointmentItem } from "@/types/appointments";
-import type { DeliveryReviewSlot } from "@/lib/review-status";
+import type { CustomerServiceReview, DeliveryReviewSlot } from "@/lib/review-status";
+import ServiceReviewButton from "./ServiceReviewButton";
 import DeliveryReviewButton from "./DeliveryReviewButton";
 import { ButtonLoading, Skeleton } from "@/app/components/loading/LoadingSystem";
 import { serviceCheckoutPath } from "@/lib/profileRoutes";
@@ -63,44 +65,59 @@ function dateTime(value: string) {
 export default function MyGameOrders() {
   const search = useSearchParams();
   const paymentResult = search.get("servicePayment");
-  const [appointments, setAppointments] = useState<(AppointmentItem & { deliveryReview?: DeliveryReviewSlot })[]>([]);
+  const [appointments, setAppointments] = useState<(AppointmentItem & { deliveryReview?: DeliveryReviewSlot; serviceReview?: CustomerServiceReview | null })[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [working, setWorking] = useState("");
+  const focusedAppointment = useRef("");
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError("");
+  const appointmentRequest = useRef<AbortController | undefined>(undefined);
+  const load = useCallback(async (background = false) => {
+    if (background && appointmentRequest.current) return;
+    appointmentRequest.current?.abort();
+    const controller = new AbortController();
+    appointmentRequest.current = controller;
+    if (!background) { setLoading(true); setError(""); }
     try {
       const appointmentsResponse = await fetch("/api/profile/appointments", {
-        cache: "no-store",
+        cache: "no-store", signal: controller.signal,
       });
       if (!appointmentsResponse.ok) throw new Error("نوبت‌ها دریافت نشدند؛ دوباره تلاش کنید.");
       const appointmentsData = await appointmentsResponse.json();
+      if (controller.signal.aborted) return;
       setAppointments(
         Array.isArray(appointmentsData.appointments)
           ? appointmentsData.appointments
           : [],
       );
+      setError("");
     } catch {
-      setError("نوبت‌ها دریافت نشدند؛ صفحه را تازه‌سازی کنید.");
+      if (!background && !controller.signal.aborted) setError("نوبت‌ها دریافت نشدند؛ صفحه را تازه‌سازی کنید.");
     } finally {
-      setLoading(false);
+      if (appointmentRequest.current === controller) {
+        appointmentRequest.current = undefined;
+        if (!controller.signal.aborted) setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     void load();
+    const refresh = () => { if (!document.hidden) void load(true); };
+    const timer = window.setInterval(refresh, 45_000);
+    window.addEventListener("focus", refresh);
+    return () => { appointmentRequest.current?.abort(); window.clearInterval(timer); window.removeEventListener("focus", refresh); };
   }, [load]);
 
   useEffect(() => {
     if (loading || appointments.length === 0) return;
-    const target = decodeURIComponent(window.location.hash.slice(1));
-    if (!target.startsWith("appointment-")) return;
+    const target = window.location.hash.slice(1);
+    if (!/^appointment-[a-f0-9]{24}$/i.test(target) || focusedAppointment.current === target) return;
     const appointmentId = target.slice("appointment-".length);
     if (!appointments.some((appointment) => appointment._id === appointmentId)) return;
     // The order cards are rendered after an API call; native anchor scrolling can run too early.
-    document.getElementById(target)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    focusedAppointment.current = target;
+    document.getElementById(target)?.scrollIntoView({ block: "start" });
   }, [loading, appointments]);
 
 
@@ -132,7 +149,7 @@ export default function MyGameOrders() {
       {paymentResult && <p role="status" className="rounded-xl bg-blue-50 p-4 text-sm text-blue-900">{paymentResult === "paid" ? "پرداخت شما با موفقیت ثبت شد." : paymentResult === "pending" ? "نتیجه پرداخت هنوز تأیید نشده است؛ برای بررسی دوباره، پرداخت همان درخواست را باز کنید." : "پرداخت انجام نشد؛ می‌توانید دوباره تلاش کنید."}</p>}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-black text-slate-900">نوبت‌های نصب و تعمیرات</h2>
+          <h1 className="text-lg font-black text-slate-900">نوبت‌ها و خدمات من</h1>
           <p className="mt-1 text-xs text-slate-500">زمان‌ها بر اساس منطقه زمانی تهران نمایش داده می‌شوند.</p>
         </div>
         <Link href="/my-profile?step=6" className="rounded-xl bg-[#001A6E] px-4 py-2.5 text-sm font-bold text-white">دریافت نوبت</Link>
@@ -145,7 +162,7 @@ export default function MyGameOrders() {
         </div>
       )}
 
-      {appointments.length === 0 ? (
+      {appointments.length === 0 ? !error && (
         <div className="rounded-3xl border border-dashed border-slate-300 bg-white p-8 text-center">
           <CalendarClock className="mx-auto h-10 w-10 text-slate-300" />
           <p className="mt-3 font-bold text-slate-800">هنوز نوبتی ثبت نکرده‌اید</p>
@@ -154,6 +171,8 @@ export default function MyGameOrders() {
       ) : (
         <div className="grid gap-4 xl:grid-cols-2">
           {appointments.map((item) => {
+            const workflow = courierWorkflow(item);
+            const finalized = serviceAmountFinalized(item);
             const ServiceIcon = item.serviceType === "repair" ? Wrench : Gamepad2;
             const cancellable = (!item.courier || ["pending", "scheduled"].includes(item.courier.status)) && ["pending", "confirmed"].includes(item.status) && new Date(item.startsAt) > new Date();
             return (
@@ -167,7 +186,7 @@ export default function MyGameOrders() {
                     </div>
                   </div>
                   <div className="flex flex-col items-end gap-2">
-                    <span className={`rounded-full border px-2.5 py-1 text-[11px] font-bold ${statusClass[item.status]}`}>{statusLabel[item.status]}</span>
+                    <span className={`rounded-full border px-2.5 py-1 text-[11px] font-bold ${statusClass[item.status]}`}>{item.status === "confirmed" && finalized ? "انجام خدمت، در انتظار تحویل" : statusLabel[item.status]}</span>
                     <span className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${item.fulfillment === "courier" ? "bg-cyan-50 text-cyan-700" : "bg-blue-50 text-[#001A6E]"}`}>{item.fulfillment === "courier" ? "ارسال با پیک" : "مراجعه حضوری"}</span>
                   </div>
                 </header>
@@ -180,16 +199,16 @@ export default function MyGameOrders() {
                   {item.description && <p className="rounded-xl bg-slate-50 p-3 leading-6 text-slate-600">{item.description}</p>}
                   {item.fulfillment === "courier" && item.courier?.addressSnapshot ? <p className="flex items-start gap-2 rounded-xl bg-cyan-50 p-3 text-xs leading-6 text-cyan-900"><MapPin className="mt-0.5 h-4 w-4 shrink-0" /> {item.courier.addressSnapshot.city}، {item.courier.addressSnapshot.address}</p> : <p className="flex items-start gap-2 rounded-xl bg-blue-50 p-3 text-xs leading-6 text-blue-900"><MapPin className="mt-0.5 h-4 w-4 shrink-0" /> خیابان ناصریه بین کوچه ۲ و ۴ نبش داروخانه مادر</p>}
                   {item.fulfillment === "courier" && item.courier && (
-                    <div className="rounded-2xl border border-slate-200 p-3"><p className="text-xs font-bold text-slate-700">{item.courier.status === "cancelled" ? "پیک لغو شد" : "مسیر رفت‌وبرگشت پیک"}</p><ol className="mt-3 grid gap-2 sm:grid-cols-2">{COURIER_RETURN_DELIVERY_STAGES.map(({status, label}, index) => { const done = index < courierReturnDeliveryProgress(courierStatusAfterService(item.courier!.status, item.status)); return <li key={status} className={`flex items-center gap-2 text-xs ${done ? "font-bold text-emerald-700" : "text-slate-400"}`}><span className={`flex h-5 w-5 items-center justify-center rounded-full border ${done ? "border-emerald-500 bg-emerald-50" : "border-slate-200"}`}>{done ? "✓" : ""}</span>{label}</li>; })}</ol><div className="mt-3 border-t border-slate-100 pt-3 text-xs text-slate-600"><div className="flex justify-between"><span>هزینه پیک</span><strong>{item.pricing?.shippingFinalAmount !== undefined ? `${item.pricing.shippingFinalAmount.toLocaleString("fa-IR")} تومان` : item.courier.finalShippingCost !== undefined ? `${item.courier.finalShippingCost.toLocaleString("fa-IR")} تومان` : "نامشخص"}</strong></div></div></div>
+                    <div className="rounded-2xl border border-slate-200 p-3"><p className="text-xs font-bold text-slate-700">{item.courier.status === "cancelled" ? "پیک لغو شد" : "مسیر رفت‌وبرگشت پیک"}</p><div className="mt-3"><CourierProgress workflow={workflow} /></div><div className="mt-3 border-t border-slate-100 pt-3 text-xs text-slate-600"><div className="flex justify-between"><span>هزینه پیک</span><strong>{item.pricing?.shippingFinalAmount !== undefined ? `${item.pricing.shippingFinalAmount.toLocaleString("fa-IR")} تومان` : item.courier.finalShippingCost !== undefined ? `${item.courier.finalShippingCost.toLocaleString("fa-IR")} تومان` : "نامشخص"}</strong></div></div></div>
                   )}
                   <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-3">
                     <span className="text-xs text-slate-500">
                       {item.pricing?.known
-                        ? `${item.status === "completed" ? "مبلغ نهایی" : "جمع سفارش"}: ${(item.pricing.finalAmount || 0).toLocaleString("fa-IR")} تومان`
+                        ? `${finalized ? "مبلغ نهایی" : "جمع سفارش"}: ${(item.pricing.finalAmount || 0).toLocaleString("fa-IR")} تومان`
                         : "هزینه پس از بررسی مشخص می‌شود"}
                     </span>
-                    {item.payment?.status === "paid" ? <span className="text-xs font-bold text-emerald-700">پرداخت موفق{item.payment.refId ? ` · کد پیگیری ${item.payment.refId}` : ""}</span> : item.status === "completed" && item.pricing?.known && Number(item.pricing.finalAmount) > 0 ? (
-                      <Link href={serviceCheckoutPath(item._id)} className="rounded-xl bg-blue-800 px-4 py-2 text-xs font-bold text-white">پرداخت آنلاین</Link>
+                    {item.payment?.status === "paid" ? <span className="text-xs font-bold text-emerald-700">پرداخت موفق{item.payment.refId ? ` · کد پیگیری ${item.payment.refId}` : ""}</span> : finalized && item.pricing?.known && Number(item.pricing.finalAmount) > 0 ? (
+                      <Link href={serviceCheckoutPath(item._id)} className="rounded-xl bg-blue-800 px-4 py-2 text-xs font-bold text-white">افزودن به سبد و پرداخت</Link>
                     ) : null}
                     {cancellable && (
                       <button type="button" disabled={working === item._id} onClick={() => void cancel(item._id)} className="rounded-xl border border-rose-200 px-3 py-2 text-xs font-bold text-rose-700 disabled:opacity-50">
@@ -197,6 +216,7 @@ export default function MyGameOrders() {
                       </button>
                     )}
                   </div>
+                  {item.serviceReview !== undefined && <ServiceReviewButton appointment={item._id} courier={item.fulfillment === "courier"} initial={item.serviceReview} />}
                   {item.deliveryReview && <DeliveryReviewButton source="appointment" target={item._id} slot={item.deliveryReview} />}
                   {isCopyCourierInstallation(item) && item.pricing?.known && (
                     <Link href={`/my-profile/game-orders/${item._id}/invoice`} className="inline-flex rounded-xl border border-blue-200 px-3 py-2 text-xs font-bold text-blue-900">

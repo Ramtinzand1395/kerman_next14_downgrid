@@ -1,3 +1,4 @@
+import { newestOrderActivityFirst, orderActivitySort } from "@/lib/order-activity";
 import { deliveryReviewSlots } from "@/lib/delivery-reviews";
 import type { ReviewState } from "@/lib/review-status";
 import dbConnect from "@/lib/mongodb";
@@ -41,7 +42,7 @@ export async function GET() {
       path: "address",
       select: "province city address plaque unit postalCode",
     })
-    .sort({ createdAt: -1 })
+    .sort(orderActivitySort)
     .lean();
 
   await Promise.all(
@@ -65,7 +66,7 @@ export async function GET() {
           path: "address",
           select: "province city address plaque unit postalCode",
         })
-        .sort({ createdAt: -1 })
+        .sort(orderActivitySort)
         .lean()
     : orders;
 
@@ -81,7 +82,7 @@ export async function GET() {
       select: "province city address plaque unit postalCode",
     })
     .lean()
-    .sort({ createdAt: -1 });
+    .sort(orderActivitySort);
   const mappedTempOrders = unpaidTempOrders.map((payment: any) =>
     toOrderDto(payment, "payment_attempt"),
   );
@@ -116,10 +117,7 @@ export async function GET() {
       ? [...new Set(order.items.map((item) => item.productId))].filter((id) => published.has(id))
         .map((id) => ({ id, review: reviews.get(id) ?? null }))
       : [],
-  })), ...mappedTempOrders].sort(
-    (a: any, b: any) =>
-      new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-  );
+  })), ...mappedTempOrders].sort(newestOrderActivityFirst);
 
   return NextResponse.json(mergedOrders, {
     headers: {

@@ -298,7 +298,7 @@ export async function POST(req: Request) {
         category: "order",
         entityType: "Order",
         entityId: order._id,
-        link: "/my-profile?step=5",
+        link: "/my-profile/orders",
         eventKey: `ORDER_CREATED:${order._id}`,
       }),
       notifyAdmins({

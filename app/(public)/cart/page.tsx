@@ -10,6 +10,7 @@ import { PageLoading } from "@/app/components/loading/LoadingSystem";
 import { getStoreShippingSettings } from "@/lib/shippingSettings";
 import { findCheckoutAppointment, isPayableAppointment } from "@/lib/appointments/checkout";
 import { serviceCheckoutPath } from "@/lib/profileRoutes";
+import { appointmentCartLine } from "@/lib/appointments/cart-line";
 import dbConnect from "@/lib/mongodb";
 
 export const metadata: Metadata = {
@@ -49,7 +50,7 @@ export default async function page({ searchParams }: CartPageProps) {
   if (appointmentId) await dbConnect();
   const appointment = appointmentId && session.user?.id ? await findCheckoutAppointment(appointmentId, session.user.id) : null;
   const service = appointment && isPayableAppointment(appointment) && appointment.payment?.status !== "paid"
-    ? { id: String(appointment._id), amount: appointment.pricing.finalAmount, fulfillment: appointment.fulfillment, trackingCode: appointment.trackingCode }
+    ? appointmentCartLine(appointment)
     : null;
 
   return (

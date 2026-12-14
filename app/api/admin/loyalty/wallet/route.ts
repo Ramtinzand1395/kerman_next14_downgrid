@@ -9,11 +9,22 @@ import { getSettings } from "@/lib/loyalty/experience.service";
 import { createHash } from "node:crypto";
 import { accountMutationIsSameOrigin } from "@/lib/account-email";
 import User from "@/model/User";
+import { storeCustomerMobile } from "@/lib/store-customer-account";
 import { notifyUser } from "@/lib/notifications/service";
 
 export async function GET(req: NextRequest) {
   const auth = await requireAdmin();
   if ("error" in auth) return auth.error;
+
+  const rawMobile = req.nextUrl.searchParams.get("mobile");
+  if (rawMobile !== null) {
+    const mobile = storeCustomerMobile(rawMobile);
+    if (!mobile) return fail("شماره موبایل معتبر نیست.", 422);
+    const user = await User.findOne({ mobile }).select("username mobile").lean();
+    if (!user) return fail("کاربری با این شماره موبایل پیدا نشد.", 404);
+    const wallet = await Wallet.findOne({ user: user._id }).select("balance -_id").lean();
+    return ok({ user, balance: wallet?.balance ?? 0 });
+  }
 
   const userId = req.nextUrl.searchParams.get("userId");
   if (userId) {

@@ -8,10 +8,10 @@ import * as games from './lib/appointments/games.ts';
 import * as courier from './lib/appointments/courier-policy.ts';
 const require=createRequire(import.meta.url), id='a'.repeat(24);
 function load(path,deps){
-  const module={exports:{}};
+  const loaded={exports:{}};
   const code=ts.transpileModule(readFileSync(new URL(path,import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020,esModuleInterop:true}}).outputText;
-  new Function('require','module','exports',code)(name=>{const d=deps[name]??require(name);return Object.hasOwn(d,'default')?{__esModule:true,...d}:d;},module,module.exports);
-  return module.exports;
+  new Function('require','module','exports',code)(name=>{const d=deps[name]??require(name);return Object.hasOwn(d,'default')?{__esModule:true,...d}:d;},loaded,loaded.exports);
+  return loaded.exports;
 }
 const validation=load('./validations/appointment.validation.ts',{'@/lib/appointments/policy':policy});
 const orderDetails = load('./lib/appointments/store-order-details.ts', { './games': games });
@@ -34,6 +34,7 @@ function harness({ printFailure = false, smsState = "sent", catalogPrice, instal
   const route=load('./app/api/admin/appointments/[id]/route.ts',{
     '@/lib/appointments/policy':policy,'@/lib/appointments/courier-policy':courier,
     '@/validations/appointment.validation':validation,
+    '@/lib/account-email': {accountMutationIsSameOrigin: req => req.headers.get("origin") === "https://example.test"},
     '@/lib/loyalty/api':{requireAppointmentOperator:async()=>({userId:id}),ok:data=>({status:200,data}),fail:(error,status)=>({status,error})},
     '@/lib/appointments/service':{rescheduleAppointment:async()=>{}},
     '@/lib/appointments/rewards.service':{issueVisitRewards:async()=>{},redeemVisitReward:async()=>{redeemed++;return {discount:0,shippingDiscount:0};},releaseVisitReward:async()=>{}},
@@ -84,18 +85,21 @@ function harness({ printFailure = false, smsState = "sent", catalogPrice, instal
       messages.some(message=>message.eventKey===eventKey) ? {status:smsState} : null
     })})}},
   });
-  return {patch:body=>route.PATCH(new Request('https://example.test',{method:'PATCH',body:JSON.stringify(body)}),{params:{id}}),payment:()=>paymentRoute.POST(new Request("https://example.test",{method:"POST"}),{params:{id}}),get current(){return current;},notices,messages,prints,get redeemed(){return redeemed;}};
+  return {patch:body=>route.PATCH(new Request('https://example.test',{method:'PATCH',headers:{origin:'https://example.test'},body:JSON.stringify(body)}),{params:{id}}),payment:()=>paymentRoute.POST(new Request("https://example.test",{method:"POST"}),{params:{id}}),get current(){return current;},notices,messages,prints,get redeemed(){return redeemed;}};
 }
 
-test('admin request pricing, pickup, completion and return match customer five-step workflow',async()=>{
+test('admin request pricing, pickup, completion and return match customer workflow and wait for payment',async()=>{
   const h=harness();
   assert.equal((await h.patch({courierStatus:'assigned'})).status,409);
   assert.equal((await h.patch({status:'confirmed',baseAmount:700000})).status,200);
   assert.equal(h.redeemed,0,'initial price must not redeem the reward');
   assert.equal((await h.patch({status:'completed',baseAmount:800000})).status,409);
+  assert.equal((await h.patch({courierStatus:'assigned'})).status,409);
+  assert.equal((await h.patch({courierStatus:'scheduled'})).status,200);
   assert.equal((await h.patch({courierStatus:'assigned'})).status,200);
   assert.equal((await h.patch({courierStatus:'returning'})).status,409);
-  assert.equal((await h.patch({courierStatus:'picked_up'})).status,422);
+  assert.equal((await h.patch({courierStatus:'at_store'})).status,409);
+  assert.equal((await h.patch({courierStatus:'picked_up'})).status,200);
   assert.equal((await h.patch({courierStatus:'at_store'})).status,200);
   assert.ok(h.current.courier.arrivedAtStoreAt);
   assert.equal((await h.patch({status:'completed',baseAmount:800000})).status,409);
@@ -106,11 +110,15 @@ test('admin request pricing, pickup, completion and return match customer five-s
   assert.equal(h.redeemed,1);
   assert.equal(h.current.pricing.finalAmount,920000);
   assert.equal(h.current.courier.status,'return_ready');
-  assert.ok(h.notices.some(n=>n.message.includes('۹۲۰٬۰۰۰')&&n.link.includes('ordersTab=games#appointment-')));
+  assert.ok(h.notices.some(n=>n.message.includes('۹۲۰٬۰۰۰')&&n.link.includes('/my-profile/services#appointment-')));
+  assert.equal(h.current.status,'confirmed');
+  assert.equal((await h.patch({courierStatus:'returning'})).status,409);
+  h.current.payment.status = 'paid';
   assert.equal((await h.patch({courierStatus:'returning'})).status,200);
   assert.equal(h.current.courier.status,'returning');
   assert.equal((await h.patch({courierStatus:'delivered'})).status,200);
   assert.ok(h.current.courier.deliveredAt);
+  assert.equal(h.current.status, 'completed');
 });
 
 test('admin prices courier copy orders from the catalog and keeps account pricing manual', async () => {
@@ -130,6 +138,7 @@ test('admin prices courier copy orders from the catalog and keeps account pricin
 test('completed legacy requests can return without replaying pickup or overwriting history',async()=>{
   const h=harness();
   h.current.status='completed';h.current.pricing={known:true,finalAmount:920000};
+  h.current.payment.status='paid';
   assert.equal((await h.patch({courierStatus:'returning'})).status,200);
   assert.equal(h.current.courier.status,'returning');
 });
@@ -192,6 +201,7 @@ test('courier shop registration and ready send the two matching SMS templates on
   const h = harness();
   h.current.status = 'confirmed';
   h.current.courier.status = 'assigned';
+  assert.equal((await h.patch({courierStatus:'picked_up'})).status,200);
   assert.equal((await h.patch({courierStatus:'at_store'})).status,200);
   assert.equal(h.messages.length,0);
   const receipt = await h.patch({registerStoreOrder:true,storeOrderCustomerId:id,baseAmount:700000});
@@ -204,7 +214,8 @@ test('courier shop registration and ready send the two matching SMS templates on
   const ready = await h.patch({status:'completed',baseAmount:710000});
   assert.equal(ready.data.storeOrderSmsStatus,'sent');
   assert.equal(h.messages[1].bodyId,577164);
-  assert.equal(h.messages[1].status,'completed');
+  assert.equal(h.messages[1].status,'confirmed');
+  assert.equal(h.current.courier.status,'return_ready');
   assert.deepEqual(h.messages[1].args,['KA1']);
   assert.equal(h.messages[1].notices,h.notices.length);
   assert.equal((await h.payment()).data.smsStatus,'sent');
@@ -220,7 +231,8 @@ test('SMS provider failure leaves courier registration and completion saved', as
   assert.equal((await h.patch({registerStoreOrder:true,baseAmount:700000})).data.storeOrderSmsStatus,'failed');
   assert.ok(h.current.storeOrderRegisteredAt);
   assert.equal((await h.patch({status:'completed',baseAmount:700000})).data.storeOrderSmsStatus,'failed');
-  assert.equal(h.current.status,'completed');
+  assert.equal(h.current.status,'confirmed');
+  assert.equal(h.current.courier.status,'return_ready');
 });
 
 test('only the first successful website registration queues the saved receipt for the shop printer', async () => {

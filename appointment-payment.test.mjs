@@ -3,17 +3,18 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import ts from 'typescript';
+import * as courierPolicy from './lib/appointments/courier-policy.ts';
 const require = createRequire(import.meta.url);
 const id = 'a'.repeat(24);
 
 function load(path, deps, fetch) {
-  const module = { exports: {} };
+  const loaded = { exports: {} };
   const code = ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true } }).outputText;
   new Function('require', 'module', 'exports', 'fetch', code)(name => {
     const dep = deps[name] ?? require(name);
     return Object.hasOwn(dep, 'default') ? {__esModule: true, ...dep} : dep;
-  }, module, module.exports, fetch);
-  return module.exports;
+  }, loaded, loaded.exports, fetch);
+  return loaded.exports;
 }
 function harness({ current, auth = {userId: id} } = {}) {
   const calls = [];
@@ -25,6 +26,7 @@ function harness({ current, auth = {userId: id} } = {}) {
   };
   const gateway = async () => assert.fail("Issuing a checkout link must not call the gateway");
   const checkout = load('./lib/appointments/checkout.ts', {
+    './courier-policy': courierPolicy,
     '@/model/Appointment': {default:Appointment}, '@/lib/storeIdentity': {createStoreIdentitySnapshot:()=>({})},
   });
   const payment = load('./lib/appointments/payment-link.ts', {

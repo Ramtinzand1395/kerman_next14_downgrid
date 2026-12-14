@@ -226,11 +226,20 @@ export default function Orders() {
   const [search, setSearch] = useState("");
   const [loyaltyRefresh, setLoyaltyRefresh] = useState(0);
 
+  const [listRevision, setListRevision] = useState(0);
   useEffect(() => {
-    fetch(`/api/admin/order?page=${page}`)
-      .then((r) => r.json())
-      .then(setData);
-  }, [page]);
+    const controller = new AbortController();
+    fetch(`/api/admin/order?page=${page}`, { signal: controller.signal, cache: "no-store" })
+      .then((response) => response.ok ? response.json() : null)
+      .then((result) => { if (result && !controller.signal.aborted) setData(result); })
+      .catch(() => { if (!controller.signal.aborted) toast.error("فهرست سفارش‌ها دریافت نشد."); });
+    return () => controller.abort();
+  }, [page, listRevision]);
+
+  const refreshOrdersFromStart = () => {
+    setPage(1);
+    setListRevision((revision) => revision + 1);
+  };
 
   const updateStatus = async (orderId: string, status: OrderStatus) => {
     const response = await fetch("/api/admin/order", {
@@ -244,15 +253,7 @@ export default function Orders() {
     }
     if (status === "cancelled") setLoyaltyRefresh((value) => value + 1);
 
-    setData((prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        orders: prev.orders.map((order) =>
-          order._id === orderId ? { ...order, status } : order,
-        ),
-      };
-    });
+    refreshOrdersFromStart();
   };
 
   const updateTrackingCode = async (orderId: string, shippingTrackingCode: string) => {
@@ -262,20 +263,7 @@ export default function Orders() {
       body: JSON.stringify({ orderId, shippingTrackingCode }),
     });
     if (!response.ok) throw new Error("کد رهگیری ذخیره نشد.");
-    setData((previous) => previous && ({
-      ...previous,
-      orders: previous.orders.map((order) =>
-        order._id === orderId
-          ? {
-              ...order,
-              shipping: {
-                ...(order.shipping || {}),
-                trackingCode: shippingTrackingCode.trim() || null,
-              },
-            }
-          : order,
-      ),
-    }));
+    refreshOrdersFromStart();
   };
 
   const summary = useMemo(() => {

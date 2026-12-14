@@ -15,7 +15,7 @@ function harness() {
     removeEventListener: (name) => listeners.delete(name),
     scrollTo: (options) => calls.push({ target: "window", ...options }),
   };
-  const document = { documentElement: element, querySelector: () => null };
+  const document = { documentElement: element, querySelector: () => null, getElementById: () => ({ scrollIntoView: (options) => calls.push({ target: "profile", ...options }) }) };
   const dependencies = {
     react: {
       useRef: (value) => refs[refIndex++] ??= { current: value },
@@ -30,12 +30,12 @@ function harness() {
     },
     "next/navigation": { usePathname: () => pathname, useSearchParams: () => search },
   };
-  const module = { exports: {} };
+  const loaded = { exports: {} };
   const compiled = ts.transpileModule(readFileSync("app/components/navigation/NavigationScroll.tsx", "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   new Function("require", "module", "exports", "window", "document", "requestAnimationFrame", "cancelAnimationFrame", compiled)(
-    (name) => { assert.ok(Object.hasOwn(dependencies, name)); return dependencies[name]; }, module, module.exports, window, document,
+    (name) => { assert.ok(Object.hasOwn(dependencies, name)); return dependencies[name]; }, loaded, loaded.exports, window, document,
     (callback) => { frames.set(++nextFrame, callback); return nextFrame; }, (id) => frames.delete(id),
   );
   return {
@@ -45,7 +45,7 @@ function harness() {
       calls.length = 0;
       if (pop) listeners.get("popstate")?.();
       refIndex = 0; effectIndex = 0;
-      module.exports.default();
+      loaded.exports.default();
       while (pending.length) pending.shift()();
       for (const [id, callback] of frames) { frames.delete(id); callback(); }
       return calls;
@@ -77,11 +77,15 @@ test("same-step changes keep position and an omitted checkout step equals step o
   assert.equal(h.render("/cart?step=2&other=value").length, 0);
 });
 
-test("existing profile page transitions and history restoration remain supported", () => {
+test("direct links, sidebar and browser history open each profile section at its start", () => {
   const h = harness();
-  h.render("/my-profile?step=1");
-  assert.ok(h.render("/my-profile?step=6").length > 0);
-  assert.equal(h.render("/my-profile?step=1", true).length, 0);
+  for (const [url, pop] of [["/my-profile/orders", false], ["/my-profile/services", false], ["/my-profile?step=6", false], ["/my-profile/services", true], ["/my-profile?step=6", true]]) {
+    const calls = h.render(url, pop);
+    assert.ok(calls.every(({ target, block }) => target === "profile" && block === "start"));
+    assert.ok(calls.length > 0, url);
+  }
+  assert.equal(h.render("/my-profile?step=6&fulfillment=courier").length, 0);
+  assert.equal(h.render("/my-profile/services#appointment-123").length, 0);
 });
 
 test("ordinary filter changes preserve position while a new pathname scrolls to the top", () => {
@@ -102,4 +106,15 @@ test("initial homepage hydration keeps the scroll position while route changes r
   assert.equal(h.render("/").length, 0);
   assert.ok(h.render("/products").length > 0);
   assert.ok(h.render("/").length > 0);
+});
+
+test("legacy order paths retain payment information and route to independent sections", async () => {
+  const { legacyProfileOrdersPath, profileRoute } = await import("./lib/profileRoutes.ts");
+  assert.equal(legacyProfileOrdersPath(new URLSearchParams("step=5&ordersTab=games&servicePayment=paid")), "/my-profile/services?servicePayment=paid");
+  assert.equal(legacyProfileOrdersPath(new URLSearchParams("step=5&ordersTab=products")), "/my-profile/orders");
+  assert.equal(legacyProfileOrdersPath(new URLSearchParams("step=7")), "/my-profile/orders");
+  assert.equal(legacyProfileOrdersPath(new URLSearchParams("step=6")), null);
+  assert.equal(profileRoute("orders"), "/my-profile/orders");
+  assert.equal(profileRoute("services"), "/my-profile/services");
+  assert.equal(profileRoute("appointments"), "/my-profile?step=6");
 });

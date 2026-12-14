@@ -39,7 +39,7 @@ test('production category HTTP serves real routes, metadata, filters and deep li
     ['app/components/ProductSearchInput.tsx','app/components/ProductSearchInput.tsx'],
     ['app/(public)/categories/page.tsx','app/categories/page.tsx'],
     ['lib/catalog/category-seo.ts','lib/catalog/category-seo.ts'], ['lib/site.ts','lib/site.ts'],
-    ['middleware.ts','middleware.ts'], ['lib/dashboard-access.ts','lib/dashboard-access.ts'],
+    ['middleware.ts','middleware.ts'], ['lib/dashboard-access.ts','lib/dashboard-access.ts'], ['lib/profileRoutes.ts','lib/profileRoutes.ts'],
     ['app/(public)/products/components/Pagination.tsx','app/products/components/Pagination.tsx'],
     ['app/(public)/products/components/ProductNavigation.tsx','app/products/components/ProductNavigation.tsx'],
   ]) await copyFile(path.join(root, from), path.join(dir,to));

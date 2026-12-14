@@ -1,3 +1,4 @@
+import { orderActivitySort } from "@/lib/order-activity";
 import { NextResponse } from "next/server";
 import User from "@/model/User";
 import { normalizeAppointmentPhone } from "@/lib/appointments/wizard-validation";
@@ -6,6 +7,7 @@ import { requireUser } from "@/lib/loyalty/api";
 import { appointmentCreateSchema, appointmentUserUpdateSchema } from "@/validations/appointment.validation";
 import { createAppointment, cancelAppointment, rescheduleAppointment } from "@/lib/appointments/service";
 import { stripHtmlTags } from "@/helpers/stripHtmlTags";
+import { customerServiceReviews } from "@/lib/service-reviews";
 import { deliveryReviewSlots } from "@/lib/delivery-reviews";
 
 export const dynamic = "force-dynamic";
@@ -16,13 +18,20 @@ export async function GET() {
   if ("error" in auth) return auth.error;
   const appointments = await Appointment.find({ user: auth.userId })
     .populate("selectedReward")
-    .sort({ startsAt: -1 })
+    .sort(orderActivitySort)
     .lean();
-  const slots = await deliveryReviewSlots("appointment", auth.userId, appointments
-    .filter((appointment) => appointment.status === "completed" && appointment.fulfillment === "courier" && appointment.courier?.status === "delivered")
-    .map((appointment) => String(appointment._id)));
+  const completed = appointments.filter((appointment) => appointment.status === "completed" && (appointment.fulfillment !== "courier" || appointment.courier?.status === "delivered"));
+  const [slots, serviceReviews] = await Promise.all([
+    deliveryReviewSlots("appointment", auth.userId, completed
+      .filter((appointment) => appointment.fulfillment === "courier" && appointment.courier?.status === "delivered")
+      .map((appointment) => String(appointment._id))),
+    completed.length ? customerServiceReviews(auth.userId, completed.map((appointment) => String(appointment._id))) : [],
+  ]);
+  const reviewableIds = new Set(completed.map((appointment) => String(appointment._id)));
+  const reviewsByAppointment = new Map(serviceReviews.map(({ appointment, ...review }) => [String(appointment), review]));
   return NextResponse.json({ appointments: appointments.map((appointment) => ({
     ...appointment, deliveryReview: slots.get(String(appointment._id)),
+    serviceReview: reviewableIds.has(String(appointment._id)) ? reviewsByAppointment.get(String(appointment._id)) ?? null : undefined,
   })) }, { headers: { "Cache-Control": "private, no-store" } });
 }
 

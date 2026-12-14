@@ -3,9 +3,9 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { toast } from "react-toastify";
-import { deliveryCriteria, deliveryKinds, reviewStatusLabels, reviewStatuses, type DeliveryKind, type DeliveryRatings, type DeliverySource, type ReviewStatus } from "@/lib/review-status";
+import { deliveryCriteria, deliveryKinds, reviewStatusLabels, reviewStatuses, type DeliveryKind, type DeliveryRatings, type DeliverySource, type ReviewKind, type ReviewStatus } from "@/lib/review-status";
 
-type Tab = "product" | "delivery";
+type Tab = ReviewKind;
 type Review = {
   _id: string;
   status: ReviewStatus;
@@ -22,12 +22,15 @@ type Review = {
   target?: string;
   kind?: DeliveryKind;
   criteria?: DeliveryRatings;
+  quality?: number;
+  courierRating?: number;
+  appointment?: { _id: string; trackingCode?: string } | null;
   product?: { title: string; slug: string };
   order?: { _id: string; trackingCode?: string; invoiceNumber?: string };
 };
 type Stats = { count: number; satisfied: number; low: number; average: number } & Partial<Record<keyof typeof deliveryCriteria, number | null>>;
 type ReviewList = { rows: Review[]; total: number; limit: number; pending: Record<Tab, number>; stats?: { official: Stats | null; raw: Stats | null } };
-const labels = { product: "نظرات محصولات", delivery: "نظرات پیک" };
+const labels = { product: "نظرات محصولات", delivery: "نظرات پیک", service: "نظرات خدمات" };
 const input = "mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-2";
 const button = "rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold disabled:opacity-50";
 const number = (value: number) => value.toLocaleString("fa-IR", { maximumFractionDigits: 2 });
@@ -65,7 +68,7 @@ export default function ReviewsPage() {
   useEffect(() => {
     const controller = new AbortController();
     const params = new URLSearchParams({ tab, page: String(page) });
-    Object.entries(filters).forEach(([key, value]) => { if (value && (key !== "kind" || tab === "delivery")) params.set(key, value); });
+    Object.entries(filters).forEach(([key, value]) => { if (value && (key !== "kind" || tab !== "product")) params.set(key, value); });
     setData(undefined);
     setError("");
     void (async () => {
@@ -113,7 +116,7 @@ export default function ReviewsPage() {
       <div className="flex flex-wrap gap-2" aria-label="نوع نظر">
         {(Object.keys(labels) as Tab[]).map((value) => <button key={value} type="button" aria-pressed={tab === value}
           className={`${button} ${tab === value ? "bg-teal-700 text-white" : "bg-white"}`}
-          onClick={() => { setTab(value); setPage(1); setReject(undefined); }}>
+          onClick={() => { setTab(value); setFilters((previous) => ({ ...previous, kind: "" })); setPage(1); setReject(undefined); }}>
           {labels[value]} {data && `(${number(data.pending[value])} در انتظار بررسی)`}
         </button>)}
       </div>
@@ -126,8 +129,8 @@ export default function ReviewsPage() {
         <label>امتیاز<select className={input} value={filters.rating} onChange={(event) => filter("rating", event.target.value)}>
           <option value="">همه</option>{[1, 2, 3, 4, 5].map((rating) => <option key={rating} value={rating}>{number(rating)}</option>)}
         </select></label>
-        {tab === "delivery" && <label>نوع سفارش<select className={input} value={filters.kind} onChange={(event) => filter("kind", event.target.value)}>
-          <option value="">همه</option>{Object.entries(deliveryKinds).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        {tab !== "product" && <label>نوع سفارش<select className={input} value={filters.kind} onChange={(event) => filter("kind", event.target.value)}>
+          <option value="">همه</option>{Object.entries(deliveryKinds).filter(([key]) => tab !== "service" || key !== "product").map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </select></label>}
       </div>
       {tab === "delivery" && data?.stats && (
@@ -141,9 +144,9 @@ export default function ReviewsPage() {
       {!data && !error && <p role="status">در حال دریافت نظرات…</p>}
       {data && !data.rows.length && <p>نظری برای نمایش وجود ندارد.</p>}
       {data?.rows.map((review) => {
-        const source = review.source ?? "order";
-        const target = review.target ?? review.order?._id;
-        const orderNumber = review.orderNumber ?? review.order?.trackingCode ?? review.order?.invoiceNumber ?? target;
+        const source = review.source ?? (tab === "service" ? "appointment" : "order");
+        const target = review.target ?? review.appointment?._id ?? review.order?._id;
+        const orderNumber = review.orderNumber ?? review.appointment?.trackingCode ?? review.order?.trackingCode ?? review.order?.invoiceNumber ?? target;
         const low = tab === "delivery" && review.rating <= 2;
         return (
           <article key={review._id} className={`space-y-3 rounded-2xl border bg-white p-4 ${low ? "border-rose-300" : "border-slate-200"}`}>
@@ -161,6 +164,7 @@ export default function ReviewsPage() {
             </div>
             {review.criteria && <dl className="flex flex-wrap gap-3 text-xs">{Object.entries(deliveryCriteria).map(([key, label]) =>
               <div key={key}><dt className="inline">{label} </dt><dd className="inline font-bold">{score(review.criteria?.[key as keyof DeliveryRatings])}</dd></div>)}</dl>}
+            {typeof review.quality === "number" && <p className="text-sm">کیفیت خدمات {score(review.quality)} از ۵{review.courierRating ? ` · عملکرد پیک ${score(review.courierRating)} از ۵` : ""}</p>}
             {review.text && <p className="whitespace-pre-wrap break-words leading-7">{review.text}</p>}
             {review.rejectionReason && <p className="whitespace-pre-wrap break-words text-sm text-rose-800"><strong>دلیل رد </strong>{review.rejectionReason}</p>}
             <div className="flex flex-wrap gap-2">

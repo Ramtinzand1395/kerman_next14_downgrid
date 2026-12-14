@@ -78,7 +78,7 @@ export default function UserBtn({ open, boundaryEvents, onToggle, onClose }: Hea
 
                       <Link
                         onClick={onClose}
-                        href="/my-profile?step=5"
+                        href="/my-profile/orders"
                         className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-sm text-slate-700 transition hover:bg-slate-50 hover:text-blue-600"
                       >
                         <Package className="h-4 w-4" /> سفارش ها

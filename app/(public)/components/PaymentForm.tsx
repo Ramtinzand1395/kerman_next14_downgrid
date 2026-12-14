@@ -18,13 +18,14 @@ import { useRouter } from "@/app/components/navigation/NavigationFeedback";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "react-toastify";
 import { ButtonLoading } from "@/app/components/loading/LoadingSystem";
-import { COLLECT_SHIPPING_NOTE, type ShippingCalculation, type ShippingMethod } from "@/lib/shipping";
+import { COLLECT_SHIPPING_NOTE, shippingForServiceCart, type ShippingCalculation, type ShippingMethod } from "@/lib/shipping";
 import { summarizeOrderMoney, type OrderMoneySummary } from "@/lib/orderSummary";
 import { profileRoute, serviceCartKey, serviceCheckoutPath } from "@/lib/profileRoutes";
 import OrderMoneySummaryView from "./OrderMoneySummary";
 
 interface PaymentFormProps {
   appointmentId?: string;
+  serviceAmount?: number;
   selectedAddress: Address | null;
   appliedCoupon: AppliedCoupon | null;
   setAppliedCoupon: (coupon: AppliedCoupon | null) => void;
@@ -37,6 +38,7 @@ export interface AppliedCoupon {
 
 type HybridQuote = {
   summary: OrderMoneySummary;
+  appointmentAmount?: number;
   availableBalance: number;
   walletAmount: number;
   gatewayAmount: number;
@@ -54,6 +56,7 @@ const pendingKey = "hybrid-checkout-pending";
 export default function PaymentForm({
   selectedAddress,
   appointmentId,
+  serviceAmount,
   appliedCoupon,
   setAppliedCoupon,
 }: PaymentFormProps) {
@@ -91,8 +94,9 @@ export default function PaymentForm({
         if (!response.ok || !body.ok || !Array.isArray(body.data?.options)) {
           throw new Error(body.error || "روش‌های ارسال دریافت نشدند.");
         }
-        setShippingOptions(body.data.options);
-        setSelectedShippingMethod(body.data.options[0]?.method || null);
+        const options = (body.data.options as ShippingCalculation[]).map((option) => shippingForServiceCart(option, Boolean(appointmentId)));
+        setShippingOptions(options);
+        setSelectedShippingMethod(options[0]?.method || null);
       })
       .catch((error) => {
         if (!cancelled) {
@@ -105,7 +109,7 @@ export default function PaymentForm({
     return () => {
       cancelled = true;
     };
-  }, [selectedAddressId]);
+  }, [appointmentId, selectedAddressId]);
 
   // ── کیف پول ──
   const [walletBalance, setWalletBalance] = useState<number | null>(null);
@@ -328,7 +332,9 @@ export default function PaymentForm({
   }
 
   const displayedQuote = activeHold?.quote ?? hybridQuote;
-  const shownSummary = quoteNeeded && displayedQuote ? displayedQuote.summary : gatewaySummary ?? orderSummary;
+  const estimate = gatewaySummary ?? orderSummary;
+  const shownSummary = quoteNeeded && displayedQuote ? displayedQuote.summary
+    : { ...estimate, payable: estimate.payable + (serviceAmount ?? 0) };
 
   const redirectToLogin = () => {
     toast.info("نشست کاربری شما منقضی شده است؛ لطفاً دوباره وارد شوید.");
@@ -434,7 +440,7 @@ export default function PaymentForm({
       } else if (result.appointmentId) {
         rememberHold(null);
         try { sessionStorage.removeItem(serviceCartKey); } catch { /* Storage is optional. */ }
-        router.push(profileRoute("orders", { ordersTab: "games", servicePayment: "paid" }));
+        router.push(profileRoute("services", { servicePayment: "paid" }) + "#appointment-" + result.appointmentId);
       } else if (result.url) {
         router.push(result.url);
       } else if (result.pending && result.authority) {
@@ -508,11 +514,15 @@ export default function PaymentForm({
         <section className="rounded-2xl border border-slate-200 p-4 lg:col-span-3">
           <h3 className="mb-3 text-sm font-bold text-slate-800">اقلام سفارش</h3>
 
-          {cart.length === 0 ? (
+          {appointmentId && <article className="mb-2 flex justify-between gap-3 rounded-xl border border-blue-100 bg-blue-50 p-3 text-sm font-bold text-blue-900">
+            <span>سفارش خدمات</span><span>{formatPrice(displayedQuote?.appointmentAmount ?? serviceAmount ?? 0)} تومان</span>
+          </article>}
+          {cart.length === 0 && !appointmentId && (
             <p className="rounded-xl bg-slate-50 p-4 text-sm text-slate-500">
               سبد خرید خالی است.
             </p>
-          ) : (
+          )}
+          {cart.length > 0 && (
             <div className="space-y-2">
               {cart.map((item) => (
                 <article
@@ -679,7 +689,9 @@ export default function PaymentForm({
           <div className="min-w-0 rounded-2xl border border-slate-200 p-4">
             <OrderMoneySummaryView
               summary={shownSummary}
-              shippingLabel={!selectedAddress ? "بدون ارسال" : shippingInfo?.label || "پس از انتخاب روش ارسال"}
+              hasProducts={cart.length > 0}
+              serviceAmount={displayedQuote?.appointmentAmount ?? serviceAmount}
+              shippingLabel={!selectedAddress ? "بدون ارسال کالا" : shippingInfo?.label || "پس از انتخاب روش ارسال"}
               compact
             />
           </div>

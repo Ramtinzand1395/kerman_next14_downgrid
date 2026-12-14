@@ -123,6 +123,6 @@ export function resolveInstallationGames(refs: InstallationGameRef[], catalog: I
 export function installationSize(games: InstallationGame[]) {
   return {
     totalSizeGB: Math.round(games.reduce((sum, game) => sum + (game.sizeGB ?? 0), 0) * 100) / 100,
-    unknownSizeCount: games.filter((game) => game.sizeGB === null).length,
+    unknownSizeCount: games.filter((game) => game.sizeGB == null).length,
   };
 }

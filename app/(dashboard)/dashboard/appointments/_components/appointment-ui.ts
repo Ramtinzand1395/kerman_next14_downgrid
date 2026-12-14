@@ -41,13 +41,13 @@ export const courierLabel: Record<CourierStatus, string> = {
   assigned: "حرکت از فروشگاه به سمت مشتری",
   picked_up: "تحویل دستگاه به پیک",
   at_store: "تحویل دستگاه به مغازه",
-  return_ready: "تکمیل خدمات و آماده ارسال",
+  return_ready: "مبلغ نهایی خدمات تأیید شد",
   returning: "حرکت به سمت مشتری پس از خدمات",
   delivered: "تحویل به مشتری",
   cancelled: "لغو شد",
 };
 
-const historyLabels: Record<string, string> = { ...courierLabel, ...statusLabel };
+const historyLabels: Record<string, string> = { ...courierLabel, ...statusLabel, paid: "پرداخت تأیید شد" };
 
 export function historyStatusLabel(entry: Pick<AppointmentHistoryItem, "to" | "note">) {
   if (entry.note?.startsWith("تغییر وضعیت پیک:")) {
@@ -75,10 +75,6 @@ export const courierTone: Record<CourierStatus, string> = {
   delivered: "bg-emerald-50 text-emerald-800 ring-emerald-200",
   cancelled: "bg-rose-50 text-rose-800 ring-rose-200",
 };
-
-export { COURIER_TRANSITIONS as courierNext, courierReturnDeliveryProgress } from "@/lib/appointments/courier-policy";
-
-export const courierTimeline: CourierStatus[] = ["assigned", "at_store", "returning"];
 
 export function toman(value: number | null | undefined) {
   if (value === null || value === undefined) return "نامشخص";

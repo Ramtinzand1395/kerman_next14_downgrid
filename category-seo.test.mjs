@@ -8,12 +8,13 @@ const require = createRequire(import.meta.url);
 async function load(path, dependencies = {}) {
   const source = await readFile(new URL(path, import.meta.url), 'utf8');
   const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } }).outputText;
-  const module = { exports: {} };
-  new Function('require', 'module', 'exports', compiled)(name => name in dependencies ? dependencies[name] : require(name), module, module.exports);
-  return module.exports;
+  const loaded = { exports: {} };
+  new Function('require', 'module', 'exports', compiled)(name => name in dependencies ? dependencies[name] : require(name), loaded, loaded.exports);
+  return loaded.exports;
 }
 const seo = await load('./lib/catalog/category-seo.ts');
 const usedConsole = await load('./lib/used-console.ts');
+const reviewStatus = await load('./lib/review-status.ts');
 const rows = [
   { _id: '111111111111111111111111', name: 'لوازم جانبی', slug: 'accessories', parent: null },
   { _id: '222222222222222222222222', name: 'تابلو گیمینگ', slug: 'gaming-wall-art', parent: '111111111111111111111111' },
@@ -106,7 +107,7 @@ test('real query service scopes to published descendants, escapes text, ignores 
     '@/lib/mongodb': async () => {}, '@/model/Product': product, '@/model/Category': {}, '@/model/Comment': {},
     '@/model/Tag': { collection: { name: 'tags' }, findOne: () => ({ select: () => ({ lean: async () => ({ _id: new mongoose.Types.ObjectId('555555555555555555555555') }) }) }) },
     './category-seo': seo, '@/lib/used-console': usedConsole,
-    '@/lib/product-inventory': inventory,
+    '@/lib/product-inventory': inventory, '@/lib/review-status': reviewStatus,
   });
   await data.getCategoryProducts(rows[0]._id, rows, { page: 2, q: '.*', tag: 'tekken', sort: 'lowPrice', inStock: true });
   const pipeline = pipelines.find(p => p.some(stage => stage.$facet));
@@ -159,7 +160,7 @@ test('products use one listing for metadata and render, reject missing pages and
   const route = await load('./app/api/products/all_products/route.ts', {
     'next/server': { NextResponse: Response },
     '@/lib/catalog/category-seo': seo,
-    '@/lib/product-inventory': inventory,
+    '@/lib/product-inventory': inventory, '@/lib/review-status': reviewStatus,
     '@/lib/mongodb': async () => {},
     '@/model/Product': {
       countDocuments: async filter => { calls.count++; stockFilters.push(filter); return total; },
@@ -232,7 +233,7 @@ test('used-console sitemap eligibility matches the listing and tracking URLs kee
     react: { ...require('react'), cache: fn => fn },
     '@/lib/mongodb': async () => {},
     '@/lib/used-console': usedConsole,
-    '@/lib/product-inventory': inventory,
+    '@/lib/product-inventory': inventory, '@/lib/review-status': reviewStatus,
     '@/model/Product': {
       exists: async filter => { existsFilter = filter; return { _id: 'eligible' }; },
       aggregate: async stages => {

@@ -1,3 +1,4 @@
+import { orderActivitySort } from "@/lib/order-activity";
 import { accountMutationIsSameOrigin } from "@/lib/account-email";
 import { recordedPaymentSplit } from "@/lib/orderSummary";
 import { refundCancelledOrder } from "@/lib/hybrid-checkout";
@@ -38,7 +39,7 @@ export async function GET(req: Request) {
       .populate("user")
       .populate("items.product")
       .populate("address")
-      .sort({ createdAt: -1 })
+      .sort(orderActivitySort)
       .skip(skip)
       .limit(limit)
       .lean(),
@@ -52,10 +53,11 @@ export async function GET(req: Request) {
         order.shipping?.paymentTiming === "on_delivery" ||
         order.shipping?.feeStatus === "pending_carrier" ||
         order.shippingPaymentType === "COLLECT";
-      const storedShippingFee = Number(order.shipping?.feeToman ?? order.shippingCost);
+      const fee = order.shipping?.feeToman ?? order.shippingCost;
+      const storedShippingFee = Number(fee);
       const shippingFeeToman = isCollect
         ? null
-        : Number.isSafeInteger(storedShippingFee) && storedShippingFee > 0
+        : fee != null && Number.isSafeInteger(storedShippingFee) && storedShippingFee >= 0
           ? storedShippingFee
           : null;
       return {
@@ -147,7 +149,9 @@ export async function PUT(req: NextRequest) {
         : "سفارش شما لغو شد. مبلغ بازگشتی به کیف پول: " + Number(settledRefund.walletRefundedAmount).toLocaleString("fa-IR") + " تومان."
       : "سفارش شما لغو شد. در صورت پرداخت، مبلغ به کیف پول بازمی‌گردد.", type: "ORDER_CANCELLED", priority: "high" },
   };
-  const notification = status ? statusInfo[status] : undefined;
+  const notification = status ? statusInfo[status] : shippingTrackingCode?.trim() ? {
+    title: "کد رهگیری سفارش ثبت شد", message: "کد رهگیری مرسوله در بخش سفارش‌های محصولات به‌روز شد.", type: "ORDER_SHIPPED",
+  } : undefined;
   if (order.user && notification) {
     await notifyUser({
       userId: order.user,
@@ -157,11 +161,11 @@ export async function PUT(req: NextRequest) {
       category: "order",
       entityType: "Order",
       entityId: order._id,
-      link: "/my-profile?step=5",
+      link: "/my-profile/orders",
       priority: notification.priority,
       senderType: "admin",
       senderId: session.user.id,
-      eventKey: `ORDER_STATUS_CHANGED:${order._id}:${status}`,
+      eventKey: status ? `ORDER_STATUS_CHANGED:${order._id}:${status}` : `ORDER_TRACKING_UPDATED:${order._id}:${order.updatedAt.toISOString()}`,
     }).catch((error) => console.error("[notifications] order-status event failed:", error));
   }
 

@@ -95,7 +95,7 @@ export default async function InvoicePage({
       `}</style>
 
       <div className="invoice-actions mb-4 flex flex-wrap items-center justify-between gap-3">
-        <Link href="/my-profile?step=5" className="inline-flex items-center gap-2 text-sm font-bold text-slate-700">
+        <Link href="/my-profile/orders" className="inline-flex items-center gap-2 text-sm font-bold text-slate-700">
           <ArrowRight className="h-4 w-4" /> بازگشت به سفارش‌ها
         </Link>
         <InvoicePrintButton />

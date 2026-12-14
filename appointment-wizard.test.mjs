@@ -43,15 +43,17 @@ function routeHarness({auth={userId:'owned-user'},user={username:'نام حسا�
     '@/helpers/stripHtmlTags':{stripHtmlTags:value=>value.replace(/<[^>]*>/g,'')},
     '@/lib/appointments/wizard-validation':{normalizeAppointmentPhone},
     '@/validations/appointment.validation':{appointmentCreateSchema:{safeParse:data=>({success:true,data})}},
+    '@/lib/service-reviews':{customerServiceReviews:async()=>[]},
+    '@/lib/delivery-reviews':{deliveryReviewSlots:async()=>new Map()},
     '@/lib/appointments/service':{createAppointment:async(id,data)=>{received={id,data};return {appointment:{trackingCode:'KA1'}};}},
   };
-  const module={exports:{}};
+  const loaded={exports:{}};
   const code=ts.transpileModule(readFileSync(new URL('./app/api/profile/appointments/route.ts',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,esModuleInterop:true}}).outputText;
   new Function('require','module','exports',code)(name=>{
     const dep=deps[name];assert.ok(dep,`Unexpected dependency ${name}`);
     return 'default' in dep ? {__esModule:true,...dep} : dep;
-  },module,module.exports);
-  return {post:body=>module.exports.POST({json:async()=>body,headers:new Headers()}),get received(){return received;},get lookups(){return lookups;}};
+  },loaded,loaded.exports);
+  return {post:body=>loaded.exports.POST({json:async()=>body,headers:new Headers()}),get received(){return received;},get lookups(){return lookups;}};
 }
 test('server binds order and courier contact to authenticated database user, ignoring spoofed fields',async()=>{
   const h=routeHarness(); const result=await h.post({description:"",fulfillment:'courier',customerName:'دیگری',phone:'09999999999',recipientName:'دیگری',recipientPhone:'09999999999'});

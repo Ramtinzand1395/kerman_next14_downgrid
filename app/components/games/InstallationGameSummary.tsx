@@ -16,7 +16,7 @@ export default function InstallationGameSummary({ games = [], showPrices = false
       <ul className="mt-3 max-h-64 space-y-2 overflow-y-auto print:max-h-none print:overflow-visible">
         {games.map((game) => <li key={gameKey(game)} className="flex items-start justify-between gap-3 rounded-xl bg-white px-3 py-2 text-xs print:break-inside-avoid">
           <span className="min-w-0 break-words font-bold" dir="auto">{game.name}</span>
-          <span className="shrink-0 text-left text-slate-500"><span className="rounded bg-slate-100 px-1.5 py-0.5 font-bold text-[#001A6E]">{game.version}</span><span className="mt-1 block" dir="ltr">{game.sizeGB === null ? "حجم نامشخص" : `${game.sizeGB.toLocaleString("fa-IR")} GB`}</span>
+          <span className="shrink-0 text-left text-slate-500"><span className="rounded bg-slate-100 px-1.5 py-0.5 font-bold text-[#001A6E]">{game.version}</span><span className="mt-1 block" dir="ltr">{game.sizeGB == null ? "حجم نامشخص" : `${game.sizeGB.toLocaleString("fa-IR")} GB`}</span>
             {showPrices && <span className="mt-1 block font-bold text-slate-700">{game.price == null ? "قیمت پس از بررسی" : `${formatPrice(game.price)} تومان`}</span>}
           </span>
         </li>)}

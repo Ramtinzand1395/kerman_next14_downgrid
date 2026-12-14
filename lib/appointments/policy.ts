@@ -61,7 +61,7 @@ export function canAdminTransition(from: AppointmentStatus, to: AppointmentStatu
 export { COURIER_ACTION_STATUSES, COURIER_TRANSITIONS, canCourierTransition, COURIER_RETURN_DELIVERY_STAGES, courierReturnDeliveryProgress } from "./courier-policy.ts";
 
 export function courierUserCancellationAllowed(courierStatus: CourierStatus): boolean {
-  return ["pending", "scheduled", "assigned"].includes(courierStatus);
+  return ["pending", "scheduled"].includes(courierStatus);
 }
 
 export function canonicalPayloadHash(payload: Record<string, unknown>) {

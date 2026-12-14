@@ -1,4 +1,5 @@
 import type { ClientSession, Types } from "mongoose";
+import { serviceAmountFinalized } from "./courier-policy";
 import Appointment from "@/model/Appointment";
 import type { priceCheckout } from "@/lib/checkout-pricing";
 import { createStoreIdentitySnapshot } from "@/lib/storeIdentity";
@@ -10,7 +11,7 @@ export function findCheckoutAppointment(id: string, user: string, session?: Clie
 
 export function isPayableAppointment(appointment: Awaited<ReturnType<typeof findCheckoutAppointment>>) {
   const amount = appointment?.pricing?.finalAmount;
-  return Boolean(appointment?.status === "completed" && appointment.pricing.known
+  return Boolean(appointment && serviceAmountFinalized(appointment) && appointment.pricing?.known
     && Number.isSafeInteger(amount) && amount > 0 && Number.isSafeInteger(amount * 10));
 }
 

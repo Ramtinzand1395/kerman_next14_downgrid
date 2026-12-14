@@ -4,7 +4,7 @@ import mongoose from "mongoose";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import { loadApplication } from "./scripts/test-load-application.mjs";
 
-test("courier reviews and shared moderation", async (t) => {
+test("courier and service reviews use shared moderation", async (t) => {
   const local = await MongoMemoryServer.create({ instance: { ip: "127.0.0.1" } });
   t.after(async () => { await mongoose.disconnect(); await local.stop(); });
   await mongoose.connect(local.getUri());
@@ -41,6 +41,9 @@ test("courier reviews and shared moderation", async (t) => {
   const catalog = load("app/api/products/all_products/route");
   const { publishedReviewRating } = load("lib/product-reviews");
   const { deliveryReviewSlots } = load("lib/delivery-reviews");
+  const ServiceReview = load("model/ServiceReview").default;
+  const service = load("app/api/profile/service-reviews/route");
+  const { customerServiceReviews, publishedServiceReviews } = load("lib/service-reviews");
   const profileReviews = load("app/api/profile/comments/route");
   const productId = objectId(), legacyId = objectId();
   await User.collection.insertMany([{ _id: owner, username: "Buyer", mobile: "09000000001" }, { _id: regular, username: "Other", mobile: "09000000002" }]);
@@ -61,6 +64,7 @@ test("courier reviews and shared moderation", async (t) => {
   const repair = await appointment("repair", "courier", "delivered", "completed");
   const incomplete = await appointment("repair", "courier", "out_for_delivery", "completed");
   const inStore = await appointment("game_install", "in_store", "delivered", "completed");
+  const awaitingService = await appointment("repair", "in_store", "pending", "confirmed");
   const request = (path, method, body) => new Request(origin + path, { method, headers: { origin, "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
   const submit = (target, extras = {}, action = "POST") => delivery[action](request("/api/profile/delivery-reviews", action, {
     source: "order", target: String(target), rating: 5, criteria: { speed: 4 }, text: "Private courier feedback", ...extras,
@@ -134,7 +138,7 @@ test("courier reviews and shared moderation", async (t) => {
     assert.equal(result.status, 200);
     const { rows, stats, pending } = await result.json();
     assert.equal(rows.length, 3);
-    assert.deepEqual(pending, { product: 0, delivery: 2 });
+    assert.deepEqual(pending, { product: 0, delivery: 2, service: 0 });
     assert.equal(stats.official.average, 5);
     assert.equal(stats.official.satisfied, 1);
     assert.equal(stats.official.count, 1);
@@ -179,5 +183,40 @@ test("courier reviews and shared moderation", async (t) => {
     assert.equal(resubmitted.rejectionReason, undefined);
     assert.equal((await DeliveryReview.findById(deliveryReview._id)).rejectionReason, undefined);
     assert.deepEqual((await detail()).comments.map(({ text }) => text), ["Legacy approved"]);
+  });
+
+  await t.test("only owners can review completed services once and approval controls the public projection", async () => {
+    const submitService = (appointment, extra = {}) => service.POST(request("/api/profile/service-reviews", "POST", {
+      appointment: String(appointment), rating: 5, quality: 4, text: "Service feedback", ...extra,
+    }));
+    login(regular);
+    assert.equal((await submitService(inStore)).status, 403);
+    login();
+    assert.equal((await submitService(awaitingService)).status, 403);
+    assert.equal((await submitService(install)).status, 400);
+    assert.equal((await submitService(inStore, { courierRating: 3 })).status, 400);
+    const results = await Promise.all([submitService(inStore), submitService(inStore)]);
+    assert.deepEqual(results.map(({ status }) => status).sort(), [201, 409]);
+    const created = await results.find(({ status }) => status === 201).json();
+    assert.equal(created.review.status, "pending");
+    assert.equal((await submitService(install, { courierRating: 2 })).status, 201);
+    assert.equal(await DeliveryReview.countDocuments({ target: install }), 1);
+    const [mine] = await customerServiceReviews(String(owner), [String(install)]);
+    assert.equal(mine.courierRating, 2);
+    assert.equal((await customerServiceReviews(String(regular), [String(install)])).length, 0);
+    assert.deepEqual(await publishedServiceReviews(), []);
+    const [visit, courier] = await Promise.all([ServiceReview.findOne({ appointment: inStore }), ServiceReview.findOne({ appointment: install })]);
+    assert.equal((await patch("service", visit._id, "approved")).status, 403);
+    login(adminId, "superadmin");
+    assert.equal((await patch("service", visit._id, "rejected", { reason: "Needs clarification" })).status, 200);
+    assert.equal((await patch("service", courier._id, "approved")).status, 200);
+    assert.equal((await customerServiceReviews(String(owner), [String(inStore)]))[0].rejectionReason, "Needs clarification");
+    const publicRows = await publishedServiceReviews();
+    assert.equal(publicRows.length, 1);
+    assert.deepEqual(Object.keys(publicRows[0]).sort(), ["_id", "kind", "quality", "rating", "text"]);
+    const managed = await (await list("tab=service&status=approved")).json();
+    assert.equal(managed.rows[0].courierRating, 2);
+    assert.equal(managed.rows[0].appointment._id, String(install));
+    assert.equal(managed.pending.service, 0);
   });
 });

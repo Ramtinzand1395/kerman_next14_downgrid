@@ -10,7 +10,7 @@ export async function GET(req: Request) {
   await dbConnect();
   const query = new URL(req.url).searchParams;
   const authority = query.get("Authority") || "";
-  const destination = new URL("/my-profile?step=5&ordersTab=games", getSiteUrl());
+  const destination = new URL("/my-profile/services", getSiteUrl());
   const redirect = (status: string) => {
     destination.searchParams.set("servicePayment", status);
     return NextResponse.redirect(destination);
@@ -45,7 +45,7 @@ export async function GET(req: Request) {
         eventKey: `APPOINTMENT_PAID:${appointment._id}:${authority}`,
       };
       await Promise.allSettled([
-        notifyUser({ ...common, userId: appointment.user, link: "/my-profile?step=5&ordersTab=games" }),
+        notifyUser({ ...common, userId: appointment.user, link: "/my-profile/services" }),
         notifyAdmins({ ...common, link: "/dashboard/appointments?fulfillment=courier" }),
       ]);
     }

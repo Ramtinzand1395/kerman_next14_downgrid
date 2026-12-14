@@ -113,7 +113,7 @@ export default function DashboardSidebar() {
         const response = await fetch("/api/admin/reviews?countOnly=1", { signal: controller.signal });
         if (!response.ok) return;
         const { pending } = await response.json();
-        setPendingReviews(pending.product + pending.delivery);
+        setPendingReviews(pending.product + pending.delivery + pending.service);
       } catch {
         // Retry on focus or when a review is moderated.
       }

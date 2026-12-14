@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from "react";
 import {
-  Check,
   Clipboard,
   MapPin,
   Phone,
@@ -10,13 +9,13 @@ import {
   Truck,
   X,
 } from "lucide-react";
+import CourierProgress from "@/app/components/appointments/CourierProgress";
+import { courierWorkflow } from "@/lib/appointments/courier-policy";
 import InstallationGameSummary from "@/app/components/games/InstallationGameSummary";
 import { isCopyCourierInstallation } from "@/lib/appointments/games";
 import type { AppointmentItem } from "@/types/appointments";
 import {
   courierLabel,
-  courierTimeline,
-  courierReturnDeliveryProgress,
   courierTone,
   discountToman,
   formatTehranDate,
@@ -95,9 +94,7 @@ export default function AppointmentDetailsDrawer({ item: initialItem, onClose }:
   if (!item) return null;
 
   const courier = getCourierView(item);
-  const activeCourierIndex = courier
-    ? courierReturnDeliveryProgress(courier.status) - 1
-    : -1;
+  const workflow = courierWorkflow(item);
   const selectedReward =
     item.rewardSummary?.selectedReward || item.selectedReward;
 
@@ -150,7 +147,7 @@ export default function AppointmentDetailsDrawer({ item: initialItem, onClose }:
                 <span
                   className={`rounded-full px-2.5 py-1 text-[11px] font-bold ring-1 ring-inset ${statusTone[item.status]}`}
                 >
-                  خدمت: {statusLabel[item.status]}
+                  خدمت: {item.status === "confirmed" && workflow?.finalized ? "انجام‌شده، در انتظار تحویل" : statusLabel[item.status]}
                 </span>
                 {courier ? (
                   <span
@@ -252,43 +249,7 @@ export default function AppointmentDetailsDrawer({ item: initialItem, onClose }:
                   فرایند پیک لغو شده است.
                 </p>
               ) : (
-                <ol className="mt-5 space-y-0" aria-label="خط زمانی پیک">
-                  {courierTimeline.map((status, index) => {
-                    const completed = index <= activeCourierIndex;
-                    return (
-                      <li key={status} className="relative flex gap-3 pb-4 last:pb-0">
-                        {index < courierTimeline.length - 1 ? (
-                          <span
-                            className={`absolute right-[9px] top-5 h-full w-0.5 ${
-                              index < activeCourierIndex
-                                ? "bg-emerald-300"
-                                : "bg-slate-200"
-                            }`}
-                            aria-hidden="true"
-                          />
-                        ) : null}
-                        <span
-                          className={`relative z-[1] mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full ${
-                            completed
-                              ? "bg-emerald-600 text-white"
-                              : "bg-slate-200 text-slate-400"
-                          }`}
-                        >
-                          {completed ? <Check className="h-3 w-3" /> : null}
-                        </span>
-                        <span
-                          className={`text-sm ${
-                            completed
-                              ? "font-bold text-slate-900"
-                              : "text-slate-400"
-                          }`}
-                        >
-                          {courierLabel[status]}
-                        </span>
-                      </li>
-                    );
-                  })}
-                </ol>
+                <div className="mt-4"><CourierProgress workflow={workflow} /></div>
               )}
             </section>
           ) : null}

@@ -150,8 +150,8 @@ const AddCustomerOrder = ({
         }
         if (payload.data?.gamesNotificationStatus === "failed") toast.warning("ارسال اعلان تغییر بازی‌ها ناموفق بود.");
         if (payload.data?.storeOrderSmsStatus === "failed") toast.warning("سفارش ثبت شد، اما پیامک دریافت دستگاه ارسال نشد.");
-        onWebsiteOrderSaved?.();
-        closeModal();
+        if (onWebsiteOrderSaved) onWebsiteOrderSaved();
+        else closeModal();
         return;
       }
 

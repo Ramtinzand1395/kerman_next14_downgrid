@@ -40,7 +40,7 @@ export default async function GameOrderInvoice({ params }: { params: { appointme
     <main dir="rtl" className="mx-auto max-w-3xl px-4 py-8">
       <style>{`@media print { nav, footer, .game-invoice-actions { display: none !important; } }`}</style>
       <div className="game-invoice-actions mb-4 flex flex-wrap items-center justify-between gap-3">
-        <Link className="text-sm font-bold text-blue-900" href={`/my-profile?step=5&ordersTab=games#appointment-${appointmentId}`}>بازگشت به سفارش</Link>
+        <Link className="text-sm font-bold text-blue-900" href={`/my-profile/services#appointment-${appointmentId}`}>بازگشت به سفارش</Link>
         <InvoicePrintButton />
       </div>
       <article className="space-y-5 rounded-3xl border border-slate-200 bg-white p-5 sm:p-8">

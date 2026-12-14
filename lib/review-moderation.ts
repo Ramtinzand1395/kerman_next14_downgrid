@@ -1,15 +1,20 @@
 import { revalidatePath } from "next/cache";
+import ServiceReview from "@/model/ServiceReview";
 import Comment from "@/model/Comment";
 import DeliveryReview from "@/model/DeliveryReview";
 import Notification from "@/model/Notification";
 import Product from "@/model/Product";
 import { notifyUser } from "@/lib/notifications/service";
-import { reviewStatus, type ReviewStatus } from "@/lib/review-status";
+import { reviewStatus, type ReviewKind, type ReviewState, type ReviewStatus } from "@/lib/review-status";
 
-export async function moderateReview(kind: "product" | "delivery", id: string, admin: string, status: ReviewStatus, reason?: string, revision?: string) {
-  const current = kind === "product"
+type Revision = ReviewState & { updatedAt?: Date; firstApprovedAt?: Date };
+
+export async function moderateReview(kind: ReviewKind, id: string, admin: string, status: ReviewStatus, reason?: string, revision?: string) {
+  const current: Revision | null = kind === "product"
     ? await Comment.findById(id).select("updatedAt status verified +firstApprovedAt").lean()
-    : await DeliveryReview.findById(id).select("updatedAt status").lean();
+    : kind === "delivery"
+      ? await DeliveryReview.findById(id).select("updatedAt status").lean()
+      : await ServiceReview.findById(id).select("updatedAt status").lean();
   if (!current) return "missing";
   if (revision && current.updatedAt?.toISOString() !== revision) return "conflict";
   const previous = reviewStatus(current);
@@ -25,6 +30,13 @@ export async function moderateReview(kind: "product" | "delivery", id: string, a
   if (kind === "delivery") {
     const result = await DeliveryReview.updateOne(filter, update, { runValidators: true, timestamps: false });
     return result.matchedCount ? "updated" : "conflict";
+  }
+
+  if (kind === "service") {
+    const result = await ServiceReview.updateOne(filter, update, { runValidators: true, timestamps: false });
+    if (!result.matchedCount) return "conflict";
+    revalidatePath("/services");
+    return "updated";
   }
 
   const firstApproval = status === "approved" && !current.firstApprovedAt && previous !== "approved";

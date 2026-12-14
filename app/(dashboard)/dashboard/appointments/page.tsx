@@ -163,6 +163,11 @@ function AppointmentsAdminContent() {
     tab,
   ]);
 
+  const refreshChangedAppointments = async () => {
+    if (filters.page === 1) await loadAppointments();
+    else setFilters((current) => ({ ...current, page: 1 }));
+  };
+
   const loadConfiguration = useCallback(async () => {
     if (!canManageSettings) return;
     setConfigLoading(true);
@@ -265,20 +270,18 @@ function AppointmentsAdminContent() {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          status,
+          ...(status === "completed" && item.fulfillment === "courier" ? { finalizeService: true } : { status }),
           ...(forcedAmount !== undefined ? { baseAmount: forcedAmount } : {}),
           expectedUpdatedAt: item.updatedAt,
         }),
       });
-      const payload = (await response.json().catch(() => ({}))) as {
-        error?: string;
-      };
+      const payload = (await response.json().catch(() => ({}))) as Partial<ApiEnvelope<AppointmentItem>>;
       if (!response.ok) {
         throw new Error(payload.error || "تغییر وضعیت انجام نشد.");
       }
       setSettlement(null);
       setTransitionRequest(null);
-      if (status === "completed") {
+      if (status === "completed" && Number(payload.data?.pricing?.finalAmount) > 0) {
         try {
           setNotice(await sendAppointmentPaymentLink(item._id));
         } catch (paymentError) {
@@ -287,7 +290,7 @@ function AppointmentsAdminContent() {
       } else {
         setNotice("وضعیت سفارش به‌روزرسانی شد.");
       }
-      await loadAppointments();
+      await refreshChangedAppointments();
     } catch (reason) {
       setNotice(
         reason instanceof Error ? reason.message : "تغییر وضعیت انجام نشد.",
@@ -316,12 +319,8 @@ function AppointmentsAdminContent() {
         throw new Error(payload.error || "تغییر وضعیت پیک انجام نشد.");
       }
       setTransitionRequest(null);
-      if (courierStatus === "at_store") {
-        router.push(`/dashboard/store-order?appointment=${item._id}`);
-        return;
-      }
       setNotice("وضعیت پیک با موفقیت به‌روزرسانی شد.");
-      await loadAppointments();
+      await refreshChangedAppointments();
     } catch (reason) {
       setNotice(
         reason instanceof Error
@@ -584,7 +583,7 @@ function AppointmentsAdminContent() {
           onSaved={(message) => {
             setGamesEditor(null);
             setNotice(message);
-            void loadAppointments();
+            void refreshChangedAppointments();
           }}
         />
       )}
@@ -609,7 +608,7 @@ function AppointmentsAdminContent() {
           }
           void updateStatus(
             settlement,
-            settlement.courier && ["pending", "scheduled"].includes(settlement.courier.status) ? "confirmed" : "completed",
+            settlement.status === "pending" ? "confirmed" : "completed",
             Number(completionAmounts[settlement._id]),
           );
         }}

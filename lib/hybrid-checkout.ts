@@ -1,6 +1,7 @@
 import { Types, type ClientSession } from "mongoose";
 import { createHash, randomUUID } from "node:crypto";
 import { parseAnalyticsSession } from "@/lib/analytics/ecommerce";
+import { payableServiceStages } from "@/lib/appointments/courier-policy";
 import { findCheckoutAppointment, isPayableAppointment, servicePaymentLock, servicePaymentSnapshot } from "@/lib/appointments/checkout";
 import { reconcileLegacyAppointmentPayment } from "@/lib/appointments/legacy-payment";
 import { priceCheckout, type CheckoutPayload } from "@/lib/checkout-pricing";
@@ -104,7 +105,7 @@ export async function quoteHybridCheckout(userId: string, payload: PaymentPayloa
   const appointmentAmount = appointment?.pricing.finalAmount ?? 0;
   const snapshot = appointment && !payload.items?.length
     ? servicePaymentSnapshot(appointment)
-    : await priceCheckout(userId, payload, session);
+    : await priceCheckout(userId, payload, session, Boolean(appointment));
   if (appointmentAmount && snapshot.items.length) snapshot.finalPrice += appointmentAmount;
   const wallet = await Wallet.findOne({ user: userId }).session(session ?? null);
   const now = new Date();
@@ -176,7 +177,7 @@ async function settleCheckout(attempt: Attempt, session: ClientSession) {
   if (appointment) {
     const tender = productTender(attempt);
     const updated = await Appointment.updateOne({
-      ...servicePaymentLock(appointment, attempt.user, id), status: "completed",
+      ...servicePaymentLock(appointment, attempt.user, id), ...payableServiceStages,
       "pricing.finalAmount": serviceAmount(attempt),
     }, { $set: {
       "payment.status": "paid", "payment.paidAt": verifiedAt,
@@ -184,7 +185,7 @@ async function settleCheckout(attempt: Attempt, session: ClientSession) {
       "payment.gatewayPaidAmount": attempt.gatewayAmount - tender.gateway,
       ...(attempt.authority ? { "payment.authority": attempt.authority } : {}),
       ...(attempt.paymentRefId ? { "payment.refId": String(attempt.paymentRefId) } : {}),
-    } }, { session });
+    }, $push: { history: { from: "pending", to: "paid", actorType: "system", at: verifiedAt, note: "پرداخت خدمات تأیید شد" } } }, { session });
     if (!updated.matchedCount) throw expired();
   }
   if (!appointment || snapshot.items.length) {
@@ -242,12 +243,12 @@ async function reserve(userId: string, requestId: string, confirmation: string, 
         ...(funds?.credits ?? []).map((credit) => credit.expiresAt.getTime())));
       if (appointment) {
         const locked = await Appointment.updateOne({
-          _id: appointment, user: userId, reservationFinalizedAt: { $ne: null }, status: "completed",
+          _id: appointment, user: userId, reservationFinalizedAt: { $ne: null },
           "pricing.known": true, "pricing.finalAmount": appointmentAmount,
-          $or: [
+          $and: [payableServiceStages, { $or: [
             { "payment.status": { $in: [null, "unpaid", "failed"] } },
             { "payment.status": "initiating", "payment.authority": null, "payment.startedAt": { $lt: legacyInitiationCutoff() } },
-          ],
+          ] }],
         }, { $set: { payment: { status: "pending", amount: appointmentAmount, startedAt: now, checkoutAttempt: id } } }, { session });
         if (!locked.matchedCount) throw checkoutInProgress();
       }
@@ -536,7 +537,7 @@ async function runHybridEffects(id: Types.ObjectId) {
       entityType: "Appointment", entityId: attempt.appointment, eventKey: `APPOINTMENT_PAID:${attempt.appointment}:${id}`,
     };
     await Promise.all([
-      notifyUser({ ...common, userId: attempt.user, link: profileRoute("orders", { ordersTab: "games" }) }),
+      notifyUser({ ...common, userId: attempt.user, link: profileRoute("services") }),
       notifyAdmins({ ...common, link: "/dashboard/appointments" }),
     ]);
     if (!attempt.snapshot.items.length) {

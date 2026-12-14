@@ -93,8 +93,7 @@ export async function GET(req: NextRequest) {
     const hybrid = authority ? await verifyHybridCheckout(authority, status) : null;
     if (hybrid) {
       if (hybrid.appointmentId) {
-        return NextResponse.redirect(new URL(profileRoute("orders", {
-          ordersTab: "games",
+        return NextResponse.redirect(new URL(profileRoute("services", {
           servicePayment: hybrid.status === "completed" ? "paid" : hybrid.status === "released" ? "failed" : "pending",
         }) + "#appointment-" + hybrid.appointmentId, baseUrl));
       }

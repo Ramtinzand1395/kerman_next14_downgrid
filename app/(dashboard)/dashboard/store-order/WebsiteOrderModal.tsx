@@ -3,6 +3,7 @@
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { useSearchParams } from "next/navigation";
 import { useRouter } from "@/app/components/navigation/NavigationFeedback";
+import { websiteOrderUrl } from "@/lib/appointments/store-order";
 import type { AppointmentItem } from "@/types/appointments";
 import type { Customer, OrdersByConsole } from "@/types";
 import AddOrderModal from "./modals/addorder/AddOrderModal";
@@ -60,5 +61,10 @@ function WebsiteOrderLoader({ id, setOrders, onSaved }: Props & { id: string }) 
     );
   }
 
-  return <AddOrderModal {...result} closeModal={close} setOrders={setOrders} onWebsiteOrderSaved={onSaved} />;
+  function saved() {
+    onSaved();
+    router.replace(result?.appointment.fulfillment === "courier" ? websiteOrderUrl(result.appointment) : "/dashboard/store-order");
+  }
+
+  return <AddOrderModal {...result} closeModal={close} setOrders={setOrders} onWebsiteOrderSaved={saved} />;
 }

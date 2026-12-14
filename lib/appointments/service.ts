@@ -441,7 +441,7 @@ export async function createAppointment(userId: string, input: CreateAppointment
       category: "request",
       entityType: "Appointment",
       entityId: appointment._id,
-      link: "/my-profile?step=5&ordersTab=games",
+      link: "/my-profile/services",
       eventKey: `APPOINTMENT_CREATED:${appointment._id}`,
     }),
     notifyAdmins({
@@ -470,7 +470,7 @@ export async function cancelAppointment(userId: string, appointmentId: string) {
   if (current.fulfillment === "courier" && current.courier) {
     if (!courierUserCancellationAllowed(current.courier.status)) {
       return {
-        error: "دستگاه قبلاً توسط پیک تحویل گرفته شده و امکان لغو وجود ندارد.",
+        error: "پس از اعزام پیک امکان لغو وجود ندارد.",
         status: 409,
       } as const;
     }
@@ -485,7 +485,10 @@ export async function cancelAppointment(userId: string, appointmentId: string) {
   }
 
   const updated = await Appointment.findOneAndUpdate(
-    { _id: current._id, user: userId, status: current.status },
+    { _id: current._id, user: userId, status: current.status,
+      ...(current.courier ? { "courier.status": current.courier.status } : {}),
+      "payment.status": { $in: [null, "unpaid", "failed"] },
+    },
     {
       $set: updateSet,
       $push: { history: { from: current.status, to: "cancelled", actorType: "user", actor: userId, at: new Date() } },
@@ -501,7 +504,7 @@ export async function cancelAppointment(userId: string, appointmentId: string) {
     notifyUser({
       userId, title: "درخواست شما لغو شد", message: `درخواست ${current.trackingCode} لغو شد.`,
       type: "REQUEST_STATUS_CHANGED", category: "request", entityType: "Appointment", entityId: current._id,
-      link: "/my-profile?step=5&ordersTab=games", eventKey: `APPOINTMENT_STATUS:${current._id}:cancelled`,
+      link: "/my-profile/services", eventKey: `APPOINTMENT_STATUS:${current._id}:cancelled`,
     }),
     notifyAdmins({
       title: "لغو درخواست توسط کاربر", message: `درخواست ${current.trackingCode} توسط کاربر لغو شد.`,
@@ -517,6 +520,7 @@ export async function rescheduleAppointment(
   userId: string,
   appointmentId: string,
   rescheduleInput: Date | RescheduleAppointmentInput,
+  adminId?: string,
 ) {
   const settings = await getAppointmentSettings();
   const current = await Appointment.findOne({ _id: appointmentId, user: userId });
@@ -529,7 +533,7 @@ export async function rescheduleAppointment(
 
   if (current.fulfillment === "courier") {
     if (current.courier && !courierUserCancellationAllowed(current.courier.status)) {
-      return { error: "دستگاه تحویل گرفته شده و امکان تغییر زمان وجود ندارد.", status: 409 } as const;
+      return { error: "پس از اعزام پیک امکان تغییر زمان وجود ندارد.", status: 409 } as const;
     }
     const inputObj = (
       rescheduleInput instanceof Date ? null : rescheduleInput
@@ -562,7 +566,9 @@ export async function rescheduleAppointment(
     if (!reservation) return { error: "ظرفیت بازه جدید پیک تکمیل است.", status: 409 } as const;
 
     const updated = await Appointment.findOneAndUpdate(
-      { _id: current._id, user: userId, slotKey: current.slotKey, status: current.status },
+      { _id: current._id, user: userId, slotKey: current.slotKey, status: current.status,
+        "courier.status": current.courier?.status || "pending",
+      },
       {
         $set: {
           startsAt: parsedStart,
@@ -575,8 +581,8 @@ export async function rescheduleAppointment(
           history: {
             from: current.status,
             to: current.status,
-            actorType: "user",
-            actor: userId,
+            actorType: adminId ? "admin" : "user",
+            actor: adminId ?? userId,
             note: "جابه‌جایی زمان پیک",
             at: new Date(),
           },

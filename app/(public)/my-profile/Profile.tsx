@@ -97,13 +97,6 @@ export default function Profile() {
     setFormData({ ...formData, gender: value });
   };
 
-  const scrollPageToTop = () => {
-    window.scrollTo({ top: 0, left: 0, behavior: "auto" });
-    document.documentElement.scrollTop = 0;
-    document.body.scrollTop = 0;
-    document.scrollingElement?.scrollTo({ top: 0, left: 0, behavior: "auto" });
-  };
-
   const handleSave = async () => {
     if (!editField || saving) return;
     setSaving(true);
@@ -122,7 +115,6 @@ export default function Profile() {
       await refreshProfile();
       toast.success("تغییرات پروفایل شما ذخیره شد.");
       setEditField(null);
-      scrollPageToTop();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "تغییرات پروفایل ذخیره نشد.");
     } finally {
@@ -137,7 +129,6 @@ export default function Profile() {
     if (!editorCard) return;
 
     editorCard.focus({ preventScroll: true });
-    requestAnimationFrame(scrollPageToTop);
   }, [editField]);
 
   return (
