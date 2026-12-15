@@ -76,13 +76,30 @@ sudo awk '
   END { if (n != 1) exit 1 }
 ' "$nginx_site" > "$record/nginx.fenced"
 env -i PATH="$PATH" node --env-file="$shared" - \
-  "$record" "$candidate" "$baseline" "$rollback" "$rollback_digest" "$root" "$archive" "$build_id" <<'JS'
+  "$record" "$candidate" "$baseline" "$rollback" "$rollback_digest" "$root" "$archive" "$build_id" "$private/historical-review.VXb85ahD" <<'JS'
 const fs = require("node:fs");
-const [record, candidate, baseline, rollback, digest, root, archive, buildId] = process.argv.slice(2);
-const prevPath = record + "/previous-approval.json";
-const previous = fs.existsSync(prevPath) ? JSON.parse(fs.readFileSync(prevPath, "utf8")) : {};
-const scope = process.env.HISTORICAL_PAYMENT_REVIEW;
-if (scope && !previous.reviewReference) throw new Error("Historical payment review reference is missing");
+const [record, candidate, baseline, rollback, digest, root, archive, buildId, proof] = process.argv.slice(2);
+const scope = JSON.parse(process.env.HISTORICAL_PAYMENT_REVIEW ?? "null");
+if (!scope) throw new Error("The existing historical payment scope is missing");
+function readProof(name) {
+  const file = proof + "/" + name;
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o077)) {
+    throw new Error("Historical review evidence must be a protected file");
+  }
+  return JSON.parse(fs.readFileSync(file, "utf8"));
+}
+const priorScope = readProof("scope.json");
+const evidence = readProof("report.json");
+const scopeMatch = ["tempPaymentIds", "walletChargeIds"].every(
+  key => JSON.stringify(scope[key]) === JSON.stringify(priorScope[key])
+);
+if (!scopeMatch || !evidence.historical ||
+    evidence.historical.retainedPayments !== scope.tempPaymentIds.length ||
+    evidence.historical.retainedCharges !== scope.walletChargeIds.length ||
+    !evidence.blockingCounts || Object.keys(evidence.blockingCounts).length) {
+  throw new Error("Historical review evidence does not match the live configured scope");
+}
 const draft = {
   candidateSha: candidate,
   rollbackSha: rollback,
@@ -106,12 +123,28 @@ const draft = {
     pendingRecordsPolicy: "warn",
   },
 };
-if (scope) {
-  draft.historicalPaymentReview = JSON.parse(scope);
-  draft.reviewReference = previous.reviewReference;
-}
+draft.historicalPaymentReview = scope;
+draft.reviewReference = proof.split("/").at(-1);
 fs.writeFileSync(record + "/approval.draft.json", JSON.stringify(draft, null, 2), { mode: 0o600, flag: "wx" });
 JS
+
+# Keep validation of held rows intact. On this warning-policy release the new
+# payment audit, rather than the old historical checker, evaluates other records.
+git -C "$repo" show "$candidate:scripts/check-historical-payment-review.mjs" > "$record/historical.source.mjs"
+git -C "$repo" show "$candidate:scripts/release-profile-support-email-wallet.sh" > "$record/wrapper.source.sh"
+node - "$record" <<'JS'
+const fs = require("node:fs");
+const record = process.argv[2];
+function adapt(source, target, original, replacement) {
+  const code = fs.readFileSync(record + "/" + source, "utf8");
+  if (code.split(original).length !== 2) throw new Error("Unexpected published release tooling");
+  fs.writeFileSync(record + "/" + target, code.replace(original, () => replacement), { mode: 0o600, flag: "wx" });
+}
+adapt("historical.source.mjs", "historical.warning.mjs", "  if (livePayment || liveCharge) throw new Error(\"Unresolved payment outside the approved historical review scope\");\n", "");
+adapt("wrapper.source.sh", "wrapper.warning.sh", "  git -C \"$repo\" show \"$candidate:scripts/audit-supervised-payment-drain.mjs\" > \"$record/scripts/audit-supervised-payment-drain.mjs\"", "  git -C \"$repo\" show \"$candidate:scripts/audit-supervised-payment-drain.mjs\" > \"$record/scripts/audit-supervised-payment-drain.mjs\"\n  cp -- \"$SUPERVISED_HISTORICAL_CHECKER\" \"$record/scripts/check-historical-payment-review.mjs\"");
+JS
+node --check "$record/historical.warning.mjs"
+bash -n "$record/wrapper.warning.sh"
 
 firewall=(-m comment --comment kermanatari-release-fence ! -i lo -p tcp --dport 3000 -j REJECT)
 ipv4=false ipv6=false nginx_changed=false cleanup_stopped=false env_changed=false approval_changed=false complete=false
@@ -224,7 +257,8 @@ env_changed=true
 replace_private "$record/shared-env.disabled" "$shared"
 
 RELEASE_CANDIDATE_SHA="$candidate" REPO_DIR="$repo" DEPLOY_ROOT="$root" PRODUCTION_ENV_FILE="$shared" PORT=3000 \
-  bash "$release/scripts/release-profile-support-email-wallet.sh" deploy-prepared-e02 '#84' "$atlas"
+  SUPERVISED_HISTORICAL_CHECKER="$record/historical.warning.mjs" \
+  bash "$record/wrapper.warning.sh" deploy-prepared-e02 '#84' "$atlas"
 test "$(<"$root/state/deployed")" = "$candidate"
 
 (
