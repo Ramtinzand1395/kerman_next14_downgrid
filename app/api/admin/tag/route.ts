@@ -2,6 +2,7 @@
 import { NextResponse } from "next/server";
 import Tag from "@/model/Tag";
 import dbConnect from "@/lib/mongodb";
+import { invalidateLandingTaxonomy } from "@/lib/landing-taxonomy-cache";
 import { getServerSession } from "next-auth";
 import { authOptions } from "../../auth/[...nextauth]/options";
 
@@ -55,6 +56,7 @@ export async function POST(req: Request) {
     }
 
     const tag = await Tag.create({ name, slug });
+    invalidateLandingTaxonomy();
     return NextResponse.json(tag);
   } catch (err) {
     console.error(err);
