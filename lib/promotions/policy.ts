@@ -36,4 +36,6 @@ export type PromotionOffer = {
   discountLabel: string;
   conditions: string[];
   expiresAt: string | null;
+  image?: { url: string; width: number; height: number };
+  campaign?: { id: string; name: string; position: string };
 };

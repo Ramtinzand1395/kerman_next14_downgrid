@@ -1,3 +1,6 @@
+import type { CampaignBanner } from "@/validations/storefront-campaign";
+import type { PromotionIdentity } from "@/app/components/campaigns/analytics";
+
 export type HeroSlide = {
   id: string;
   image: string;
@@ -17,6 +20,8 @@ export type HeroSlide = {
   headingWeight?: 800;
   courierOnly?: boolean;
   priority?: boolean;
+  banner?: CampaignBanner;
+  promotion?: PromotionIdentity;
 };
 
 export const HOME_HERO_SLIDES: HeroSlide[] = [

@@ -33,17 +33,19 @@ export function ecommerceParams(lines: ProductLine[]) {
 export interface AnalyticsSession {
   clientId: string;
   sessionId?: number;
+  storefrontCampaignId?: string;
 }
 
 export function parseAnalyticsSession(value: unknown): AnalyticsSession | undefined {
   if (!value || typeof value !== "object") return;
-  const { clientId, sessionId } = value as Record<string, unknown>;
+  const { clientId, sessionId, storefrontCampaignId } = value as Record<string, unknown>;
   if (typeof clientId !== "string" || !/^\d{1,20}\.\d{1,20}$/.test(clientId)) return;
   const session = typeof sessionId === "string" && /^\d{1,16}$/.test(sessionId)
     ? Number(sessionId)
     : sessionId;
   return {
     clientId,
+    ...(typeof storefrontCampaignId === "string" && /^[a-f\d]{24}$/i.test(storefrontCampaignId) ? { storefrontCampaignId } : {}),
     sessionId: typeof session === "number" && Number.isSafeInteger(session) && session > 0
       ? session
       : undefined,

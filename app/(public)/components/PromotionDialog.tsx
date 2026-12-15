@@ -1,5 +1,7 @@
 "use client";
 
+import Image from "next/image";
+import { campaignEvent } from "@/app/components/campaigns/analytics";
 import Link from "@/app/components/navigation/NavigationFeedback";
 import { useEffect, useId, useRef, useState } from "react";
 import { X, Copy, Check, ArrowLeft } from "lucide-react";
@@ -42,6 +44,7 @@ export default function PromotionDialog({ offer, onClose, preview = false }: {
           {offer.discountLabel && <p className="mb-3 inline-block rounded-full bg-cyan-300/15 px-3 py-1 text-sm font-bold text-cyan-200">{offer.discountLabel}</p>}
           <h2 id={titleId} className="text-2xl font-black leading-relaxed">{offer.title}</h2>
         </div>
+        {offer.image && <Image src={offer.image.url} alt="" width={offer.image.width} height={offer.image.height} sizes="448px" className="h-auto w-full" />}
         <div className="space-y-5 px-6 py-6">
           <p id={bodyId} className="whitespace-pre-line text-sm leading-8 text-slate-700">{offer.body}</p>
           {offer.code && <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-dashed border-cyan-500 bg-cyan-50 p-4">
@@ -53,9 +56,13 @@ export default function PromotionDialog({ offer, onClose, preview = false }: {
           </div>}
           {copyState === "failed" && <p role="status" className="text-xs text-slate-600">کد را انتخاب و کپی کن: <span dir="ltr">{offer.code}</span></p>}
           <ul className="space-y-1 text-xs leading-6 text-slate-500">{offer.conditions.map((condition) => <li key={condition}>{condition}</li>)}</ul>
-          <Link href={offer.ctaHref} onClick={(event) => { if (preview) event.preventDefault(); onClose(); }} className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-slate-950 px-4 text-sm font-bold text-white hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-950">
+          {offer.ctaHref && <Link href={offer.ctaHref} onClick={(event) => {
+            if (preview) event.preventDefault();
+            if (offer.campaign) campaignEvent("campaign_cta_click", offer.campaign, preview, false);
+            onClose();
+          }} className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-slate-950 px-4 text-sm font-bold text-white hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-950">
             {offer.ctaLabel}<ArrowLeft size={17} aria-hidden="true" />
-          </Link>
+          </Link>}
           <button type="button" onClick={onClose} className="min-h-11 w-full rounded-xl text-sm text-slate-500 hover:bg-slate-50">{offer.dismissLabel}</button>
         </div>
       </div>

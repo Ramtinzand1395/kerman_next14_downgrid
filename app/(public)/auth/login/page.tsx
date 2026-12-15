@@ -1,5 +1,8 @@
 "use client";
 
+import { trackEvent } from "@/lib/analytics/browser";
+import { readStorefrontCampaign } from "@/lib/analytics/campaign-attribution";
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "@/app/components/navigation/NavigationFeedback";
@@ -466,6 +469,10 @@ export default function LoginWithOtp() {
         return;
       }
 
+      const storefrontCampaignId = readStorefrontCampaign();
+      if (data.registered && storefrontCampaignId) {
+        trackEvent("sign_up", { method: "otp", storefront_campaign_id: storefrontCampaignId });
+      }
       await finishSignIn(data);
     } catch (error) {
       const message = error instanceof Error ? error.message : "ثبت‌نام انجام نشد؛ دوباره تلاش کنید.";

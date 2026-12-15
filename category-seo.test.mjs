@@ -64,6 +64,7 @@ test('real page metadata/render preserve product URLs, links and escaped JSON-LD
   const page = await load('./app/(public)/category/[slug]/page.tsx', {
     react: { ...require('react'), cache: fn => fn },
     '@/app/components/navigation/NavigationFeedback': ({ href, children, ...props }) => require('react').createElement('a', { href, ...props }, children),
+    '@/app/components/campaigns/CampaignSurfaces': { CampaignBannerSlot: () => null },
     '@/app/components/ProductSearchInput': (await load('./app/components/ProductSearchInput.tsx')).default,
     'next/navigation': { notFound: () => { throw new Error('404'); }, permanentRedirect: value => { throw new Error('308 ' + value); } },
     '../../components/Cart': ({ game }) => require('react').createElement('a', { href: `/product/${game.slug}` }, game.title),

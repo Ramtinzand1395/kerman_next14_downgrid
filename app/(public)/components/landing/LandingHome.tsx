@@ -25,6 +25,7 @@ import {
 import type { LandingData } from "@/lib/landing-data";
 import type { Product } from "@/types";
 import { stripHtmlTags } from "@/helpers/stripHtmlTags";
+import { CampaignBannerSlot } from "@/app/components/campaigns/CampaignSurfaces";
 import ProductImage from "@/app/components/ProductImage";
 import Motion from "../Motion";
 import Faq from "./Faq";
@@ -224,6 +225,7 @@ async function LandingHomeContent({
           })}
         </section>
 
+        <CampaignBannerSlot slot="home-main">
         <Motion distance={12} duration={0.4}>
           <section
             className="landing-section overflow-hidden rounded-2xl bg-[#073c94] text-white sm:grid sm:min-h-[210px] sm:grid-cols-[60%_40%] sm:rounded-[24px] lg:min-h-[280px]"
@@ -263,6 +265,7 @@ async function LandingHomeContent({
             </div>
           </section>
         </Motion>
+        </CampaignBannerSlot>
 
         <section
           className="landing-section overflow-hidden rounded-[24px] border border-[#dce7f8] bg-gradient-to-br from-white via-[#f8fbff] to-[#eaf3ff] text-[#142b55] shadow-[0_10px_30px_rgba(26,75,146,0.07)] sm:rounded-[30px]"
@@ -436,6 +439,7 @@ async function LandingHomeContent({
           )}
         </section>
 
+        <CampaignBannerSlot slot="home-middle">
         <section
           className="landing-section landing-panel overflow-hidden sm:grid sm:min-h-[clamp(160px,20vw,280px)] sm:grid-cols-2"
           dir="ltr"
@@ -489,6 +493,7 @@ async function LandingHomeContent({
           </div>
         </section>
 
+        </CampaignBannerSlot>
         <ServiceOrderSection courierEnabled={courierEnabled} />
 
         <div className="landing-section">

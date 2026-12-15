@@ -1,5 +1,7 @@
 import { ecommerceParams, parseAnalyticsSession, type AnalyticsSession } from "./ecommerce";
 
+import { readStorefrontCampaign } from "./campaign-attribution";
+
 const measurementId = process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID?.trim();
 export const GA_READY_EVENT = "kerman:ga-ready";
 
@@ -42,7 +44,7 @@ export async function readAnalyticsSession(): Promise<AnalyticsSession | undefin
     let responses = 0;
     const finish = () => {
       window.clearTimeout(timeout);
-      resolve(parseAnalyticsSession({ clientId, sessionId }));
+      resolve(parseAnalyticsSession({ clientId, sessionId, storefrontCampaignId: readStorefrontCampaign() }));
     };
     const timeout = window.setTimeout(finish, 350);
     try {

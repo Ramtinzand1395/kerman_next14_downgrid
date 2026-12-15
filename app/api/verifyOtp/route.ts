@@ -292,6 +292,7 @@ async function finishLogin(
   return Response.json({
     success: true,
     verificationToken: token,
+    registered: isNewUser,
     referral,
   });
 }
