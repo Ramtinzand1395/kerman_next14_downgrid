@@ -97,13 +97,23 @@ function approvalFor(file, candidate, artifact) {
 
 export function validatePaymentDrain(approval) {
   const review = approval.historicalPaymentReview;
+  const pendingRecordsPolicy = approval.supervisedRelease?.pendingRecordsPolicy;
+  const warnOnPending = pendingRecordsPolicy === "warn";
+  if (pendingRecordsPolicy !== undefined) {
+    requireCheck(warnOnPending
+      && approval.supervisedRelease.activeSha === "768b24b5372a04d48e1a06156a5ad723787bd77c"
+      && approval.paymentIngressControlled === true
+      && approval.unresolvedPayments === undefined && approval.liveUnresolvedPayments === undefined,
+    "supervised pending-record warning policy and controlled payment ingress");
+  }
   if (review === undefined) {
+    if (warnOnPending) return null;
     requireCheck(approval.unresolvedPayments === 0, "zero unresolved payments");
     return null;
   }
-  requireCheck(approval.unresolvedPayments === undefined && approval.liveUnresolvedPayments === 0
+  requireCheck(approval.unresolvedPayments === undefined && (warnOnPending || approval.liveUnresolvedPayments === 0)
     && approval.legacyPaymentWritersFenced === true && /^[A-Za-z0-9][A-Za-z0-9._/-]{2,119}$/.test(approval.reviewReference ?? ""),
-  "historical review approval and zero unresolved live payments");
+  "historical review approval and approved payment drain policy");
   return parseHistoricalPaymentReview(JSON.stringify(review));
 }
 

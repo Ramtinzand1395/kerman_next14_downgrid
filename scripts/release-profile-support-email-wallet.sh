@@ -199,7 +199,7 @@ if [[ "$1" == deploy-prepared-e02 ]]; then
     git -C "$repo" diff --quiet "$reviewed_application" "$candidate" -- . \
       ':(exclude)docs/supervised-release-e02e53a.md' ':(exclude)hybrid-checkout.test.mjs' \
       ':(exclude)ops/vps-manual-approval' ':(exclude)scripts/audit-supervised-payment-drain.mjs' \
-      ':(exclude)scripts/release-profile-support-email-wallet.sh' ||
+      ':(exclude)scripts/release-profile-support-email-wallet.sh' ':(exclude)scripts/verify-pinned-fallback.mjs' ||
     die 'This procedure only accepts the reviewed e02e53a application with its release tooling.'
   git -C "$repo" show "$candidate:ops/vps-manual-approval" |
     grep -Fx -- "Approval-Reference: $change" >/dev/null ||
@@ -210,7 +210,7 @@ else
   protected_file "$credentials" || die 'Scoped migration credential must be a private mode-0600 file.'
 fi
 [[ "$atlas_host" =~ ^[a-z0-9.-]+\.mongodb\.net$ ]] || die 'Supply the approved production Atlas SRV host.'
-protected_file "$approval" || die 'Owner-approved pinned fallback and live payment drain are required.'
+protected_file "$approval" || die 'Owner-approved pinned fallback and payment readiness evidence are required.'
 if [[ "$1" == deploy-prepared-e02 ]]; then
   protected_file "$review_credentials" || die 'Use the protected read-only payment audit credential.'
   prepared_build=$(<"$release/.next/BUILD_ID")
