@@ -1,4 +1,5 @@
 import {
+  type UploadApiOptions,
   v2 as cloudinary,
   type UploadApiErrorResponse,
   type UploadApiResponse,
@@ -33,12 +34,12 @@ const configureCloudinary = () => {
   });
 };
 
-export const uploadCloudinaryImage = (buffer: Buffer) => {
+export const uploadCloudinaryImage = (buffer: Buffer, options: UploadApiOptions = {}) => {
   configureCloudinary();
 
-  return new Promise<{ url: string; publicId: string }>((resolve, reject) => {
+  return new Promise<{ url: string; publicId: string; width: number; height: number }>((resolve, reject) => {
     const stream = cloudinary.uploader.upload_stream(
-      { resource_type: "image" },
+      { ...options, resource_type: "image" },
       (
         error: UploadApiErrorResponse | undefined,
         result: UploadApiResponse | undefined,
@@ -48,7 +49,7 @@ export const uploadCloudinaryImage = (buffer: Buffer) => {
           return;
         }
 
-        resolve({ url: result.secure_url, publicId: result.public_id });
+        resolve({ url: result.secure_url, publicId: result.public_id, width: result.width, height: result.height });
       },
     );
 

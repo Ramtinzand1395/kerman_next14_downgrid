@@ -3,6 +3,7 @@ import Link from "@/app/components/navigation/NavigationFeedback";
 import ProductSearchInput from "@/app/components/ProductSearchInput";
 import type { Metadata } from "next";
 import { notFound, permanentRedirect } from "next/navigation";
+import { CampaignBannerSlot } from "@/app/components/campaigns/CampaignSurfaces";
 import Cart from "../../components/Cart";
 import { toAbsoluteUrl } from "@/lib/site";
 import {
@@ -162,6 +163,7 @@ export default async function CategoryPage({ params, searchParams }: Props) {
           </span>
         ))}
       </nav>
+      <CampaignBannerSlot slot="category" category={category.slug} />
       <header className="rounded-3xl bg-slate-900 p-6 text-white md:p-9">
         <p className="mb-2 text-sm text-blue-200">
           مجموعهٔ محصولات کرمان آتاری

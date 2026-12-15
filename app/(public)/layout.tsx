@@ -8,6 +8,9 @@ import Script from "next/script";
 import { ToastContainer } from "react-toastify";
 import AuthProvider from "../AuthProvider";
 import Navbar from "./(navbar)/Navbar";
+import CampaignProvider from "@/app/components/campaigns/CampaignProvider";
+import { CampaignTimerSlot, CampaignTopBar } from "@/app/components/campaigns/CampaignSurfaces";
+import { snapshot } from "@/lib/campaigns/storefront";
 import PromotionModalHost from "./components/PromotionModalHost";
 import Footer from "./Footer";
 import { SITE_URL, STORE_ORGANIZATION_ID, WEBSITE_ID, toAbsoluteUrl } from "@/lib/site";
@@ -99,11 +102,12 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = { viewportFit: "cover" };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
+  const campaign = await snapshot();
   return (
     <html lang="fa-IR" dir="rtl" className={`${vazir.className} [--mobile-nav-offset:calc(3.75rem+env(safe-area-inset-bottom))] scroll-pb-[var(--mobile-nav-offset)] xl:[--mobile-nav-offset:0px]`}>
       <head>
@@ -123,9 +127,14 @@ export default function RootLayout({
         <AuthProvider>
         <NavigationProvider>
           <Suspense fallback={null}><NavigationScroll /></Suspense>
+          <CampaignProvider initial={campaign}>
+          <CampaignTopBar />
+          <CampaignTimerSlot slot="above-header" />
           <Navbar />
+          <CampaignTimerSlot slot="below-header" />
           <PromotionModalHost />
           <main id="content">{children}</main>
+          </CampaignProvider>
           {/* <SpeedInsights /> */}
           <Footer />
         </NavigationProvider>

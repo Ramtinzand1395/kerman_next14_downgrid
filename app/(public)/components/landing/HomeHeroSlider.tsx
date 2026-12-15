@@ -15,6 +15,10 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
+import { useCampaignClock } from "@/app/components/campaigns/CampaignProvider";
+import { CampaignBannerCard, CampaignBannerImage, campaignHref } from "@/app/components/campaigns/CampaignSurfaces";
+import { CampaignImpression, campaignEvent } from "@/app/components/campaigns/analytics";
+import { eligibleCampaigns, selectBanners } from "@/lib/campaigns/policy";
 import type { HeroSlide } from "./home-hero-slides";
 
 const AUTOPLAY_DELAY = 6000;
@@ -30,25 +34,58 @@ export function EnableCourierHeroSlide() {
 function HeroImage({ slide }: { slide: HeroSlide }) {
   return (
     <div className="relative aspect-[3/1] w-full shrink-0 overflow-hidden sm:absolute sm:inset-0 sm:aspect-auto">
-      <Image
+      {slide.banner ? <CampaignBannerImage banner={slide.banner} priority={slide.priority} fill /> : <Image
         src={slide.image}
         alt={slide.imageAlt}
         fill
         priority={slide.priority}
         sizes="(max-width: 639px) 100vw, (max-width: 1399px) calc(100vw - 3rem), 1320px"
         className="home-hero-image object-contain sm:object-cover"
-      />
+      />}
     </div>
   );
 }
 
-export default function HomeHeroSlider({
+export default function HomeHeroSlider({ allSlides, children }: { allSlides: HeroSlide[]; children: ReactNode }) {
+  const clock = useCampaignClock();
+  if (!clock) return <HeroCarousel allSlides={allSlides}>{children}</HeroCarousel>;
+  const choose = (device: "mobile" | "desktop") => selectBanners(
+    eligibleCampaigns(clock.snapshot, clock.now, device), "slider", clock.now,
+  );
+  const mobile = choose("mobile");
+  const desktop = choose("desktop");
+  function render(choice: ReturnType<typeof choose>) {
+    if (!choice) return <HeroCarousel allSlides={allSlides}>{children}</HeroCarousel>;
+    const { campaign, mode, banners } = choice;
+    if (mode === "hide") return null;
+    if (mode === "alongside") return <>
+      <HeroCarousel allSlides={allSlides}>{children}</HeroCarousel>
+      {banners.map((banner) => <CampaignBannerCard key={banner.id} banner={banner} campaign={campaign} />)}
+    </>;
+    const promoted = banners.map<HeroSlide>((banner, index) => ({
+      id: campaign.id + "-" + banner.id, image: banner.desktop?.url ?? banner.mobile?.url ?? "",
+      imageAlt: banner.alt || banner.title, title: banner.title, description: "",
+      primaryCta: { label: banner.button || "مشاهده پیشنهاد", href: banner.href || campaignHref(campaign) },
+      accent: campaign.colors.accent, panel: campaign.colors.background,
+      text: campaign.colors.text, mutedText: campaign.colors.text, buttonText: campaign.colors.background,
+      banner, priority: index === 0 && mode === "replace",
+      promotion: { id: campaign.id, name: campaign.name, banner: banner.id, position: "slider" },
+    }));
+    const slides = mode === "replace" ? promoted : [...allSlides, ...promoted];
+    return <HeroCarousel key={slides.map(({ id }) => id).join(",")} allSlides={slides}>{children}</HeroCarousel>;
+  }
+  if (mobile?.campaign.id === desktop?.campaign.id) return render(desktop);
+  return <><div className="md:hidden">{render(mobile)}</div><div className="hidden md:block">{render(desktop)}</div></>;
+}
+
+function HeroCarousel({
   allSlides,
   children,
 }: {
   allSlides: HeroSlide[];
   children: ReactNode;
 }) {
+  const preview = useCampaignClock()?.preview ?? false;
   const [courierEnabled, setCourierEnabled] = useState(false);
   const enableCourierSlide = useCallback(() => setCourierEnabled(true), []);
   const slides = useMemo(
@@ -201,6 +238,7 @@ export default function HomeHeroSlider({
               }
             >
               {visitedSlides.includes(slide.id) && <HeroImage slide={slide} />}
+              {isActive && slide.promotion && <CampaignImpression identity={slide.promotion} />}
               <div className="relative z-10 flex flex-1 items-start bg-[var(--hero-panel)] px-5 pb-20 pt-5 text-[var(--hero-text)] sm:h-full sm:items-center sm:bg-transparent sm:px-7 sm:pb-10 sm:pt-8 lg:px-12 lg:pb-12 lg:pt-10 xl:px-16">
                 <div className="home-hero-content w-full max-w-[660px] sm:w-[52%] lg:w-[50%]">
                   <span className="mb-2 inline-flex rounded-full border border-current/20 px-3 py-1 text-[11px] font-black text-[var(--hero-accent)] sm:mb-2.5">
@@ -223,7 +261,11 @@ export default function HomeHeroSlider({
                   </p>
                   <div className="mt-4 flex min-[380px]:flex-row sm:mt-4 lg:mt-5">
                     <Link
-                      href={slide.primaryCta.href}
+                      href={slide.primaryCta.href || "#"}
+                      onClick={(event) => {
+                        if (preview || !slide.primaryCta.href) event.preventDefault();
+                        if (slide.promotion && slide.primaryCta.href) campaignEvent("select_promotion", slide.promotion, preview, false);
+                      }}
                       tabIndex={isActive ? 0 : -1}
                       className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-[var(--hero-accent)] px-5 text-sm font-black text-[var(--hero-button-text)] shadow-lg transition hover:-translate-y-0.5 hover:brightness-110 focus:outline-none focus:ring-2 focus:ring-white focus:ring-offset-2 focus:ring-offset-[#082e6c] sm:min-h-11"
                     >

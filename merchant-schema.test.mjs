@@ -32,6 +32,7 @@ async function loadPage(file, value = product) {
     'react': { ...require('react'), cache: fn => fn },
     'react/jsx-runtime': require('react/jsx-runtime'),
     '@/lib/merchantSchema': merchantSchema,
+    '@/lib/campaigns/storefront': { snapshot: async () => ({ campaigns: [], serverNow: 0, nextAt: null }) },
     '@/lib/product-reviews': { publishedReviewRating },
     '@/app/api/products/[slug]/route': { GET: async () => Response.json(value) },
     '@/lib/site': {
@@ -75,7 +76,7 @@ test('category is plain Text; malformed identifiers/objects are omitted', () => 
 
 test('actual product offers and website link to the server-rendered store and return policy', async () => {
   const Layout = await loadPage('./app/(public)/layout.tsx');
-  const body = Layout({ children: null }).props.children.find(child => child.type === 'body');
+  const body = (await Layout({ children: null })).props.children.find(child => child.type === 'body');
   const graph = jsonLd(body)['@graph'];
   const organizations = graph.filter(node => node['@type'].includes('Organization'));
   assert.equal(organizations.length, 1);
