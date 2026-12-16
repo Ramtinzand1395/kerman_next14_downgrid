@@ -94,7 +94,7 @@ test("hybrid checkout commits and recovers on an isolated MongoDB replica set", 
     const counts = await client.withSession({ snapshot: true }, (session) =>
       paymentDrainCounts(db, session, {
         tempPaymentIds: [held.insertedId.toString(), service.insertedId.toString()], walletChargeIds: [],
-      }));
+      }, false));
     assert.deepEqual(counts, {
       openGateway: 0, openAppointmentGateway: 1, pendingWalletCharges: 0, pendingWalletDebits: 1,
       openHybridAttempts: 1, processingWalletAttempts: 0, pendingAppointmentPayments: 1,

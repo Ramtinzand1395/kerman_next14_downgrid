@@ -1,10 +1,10 @@
 import { readFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
-import { MongoClient, ObjectId } from "mongodb";
-import { checkHistoricalPaymentReview } from "./check-historical-payment-review.mjs";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { parseEnv } from "node:util";
 import { validatePaymentDrain } from "./verify-pinned-fallback.mjs";
 
-const active = "768b24b5372a04d48e1a06156a5ad723787bd77c";
 const reference = /^[A-Za-z0-9][A-Za-z0-9._/-]{2,119}$/;
 const issueReference = /^#[1-9][0-9]*$/;
 const openGatewayStates = ["initiated", "paid_pending", "refund_required"];
@@ -12,7 +12,7 @@ const openGatewayStates = ["initiated", "paid_pending", "refund_required"];
 export function approvedScope(approval, approvalReference, candidate, buildId) {
   const release = approval.supervisedRelease;
   if (!/^[a-f0-9]{40}$/.test(candidate ?? "") || !/^[A-Za-z0-9_-]+$/.test(buildId ?? "") ||
-      approval.candidateSha !== candidate || release?.activeSha !== active ||
+      approval.candidateSha !== candidate || !/^[a-f0-9]{40}$/.test(release?.activeSha ?? "") ||
       release.buildId !== buildId || release.approvalReference !== approvalReference ||
       typeof approvalReference !== "string" ||
       !(reference.test(approvalReference) || issueReference.test(approvalReference)) ||
@@ -25,7 +25,8 @@ export function approvedScope(approval, approvalReference, candidate, buildId) {
   return validatePaymentDrain(approval);
 }
 
-export async function paymentDrainCounts(db, session, review, warnOnPending = false) {
+export async function paymentDrainCounts(db, session, review, warnOnPending = true) {
+  const { ObjectId } = review ? await import("mongodb") : {};
   const tempIds = (review?.tempPaymentIds ?? []).map((id) => new ObjectId(id));
   const chargeIds = (review?.walletChargeIds ?? []).map((id) => new ObjectId(id));
   const reports = [
@@ -63,14 +64,40 @@ export async function paymentDrainCounts(db, session, review, warnOnPending = fa
   return counts;
 }
 
-export function assessPaymentDrain(counts, warnOnPending) {
+export function assessPaymentDrain(counts, warnOnPending = true) {
   const pendingRecords = ["openGateway", "openAppointmentGateway", "pendingWalletCharges", "pendingAppointmentPayments"];
   const nonzero = Object.entries(counts).filter(([, count]) => count > 0);
   const blocking = warnOnPending ? nonzero.filter(([label]) => !pendingRecords.includes(label)) : nonzero;
   return { drained: nonzero.length === 0, blockingCounts: Object.fromEntries(blocking) };
 }
 
+async function auditRelease(release, envFile) {
+  const production = new URL(parseEnv(await readFile(envFile, "utf8")).MONGODB_URI);
+  const audit = new URL(process.env.MONGODB_URI);
+  if (production.protocol !== "mongodb+srv:" || audit.protocol !== production.protocol ||
+      audit.host !== production.host || audit.pathname !== production.pathname ||
+      !/^\/[A-Za-z0-9_-]+$/.test(audit.pathname)) {
+    throw new Error("Read-only audit credential must target the production database");
+  }
+  const { MongoClient } = createRequire(join(release, "package.json"))("mongodb");
+  const client = new MongoClient(audit.href, {
+    readPreference: "primary", readConcern: { level: "majority" }, serverSelectionTimeoutMS: 10_000,
+  });
+  try {
+    const counts = await client.withSession({ snapshot: true }, (session) =>
+      paymentDrainCounts(client.db(audit.pathname.slice(1)), session, null));
+    const { drained, blockingCounts } = assessPaymentDrain(counts);
+    console.log(JSON.stringify({ consistency: "snapshot", counts, blockingCounts }));
+    if (Object.keys(blockingCounts).length) process.exitCode = 1;
+    else if (!drained) console.error("Warning: pending or initiated payment records remain.");
+  } finally {
+    await client.close();
+  }
+}
+
 async function main(args) {
+  if (args[0] === "--release" && args.length === 3) return auditRelease(args[1], args[2]);
+  const { MongoClient } = await import("mongodb");
   const [host, mode, approvalFile, approvalReference, candidate, buildId] = args;
   if (!/^[a-z0-9.-]+\.mongodb\.net$/.test(host ?? "") ||
       !(args.length === 1 || (args.length === 6 && mode === "--gate"))) {
@@ -89,7 +116,8 @@ async function main(args) {
   try {
     const db = client.db("test");
     // The existing verifier also checks TTL indexes and links for each exempt row.
-    const historical = review ? await checkHistoricalPaymentReview(db, review) : null;
+    const historical = review ? await (await import("./check-historical-payment-review.mjs"))
+      .checkHistoricalPaymentReview(db, review) : null;
     const counts = await client.withSession({ snapshot: true }, (session) =>
       paymentDrainCounts(db, session, review, warnOnPending));
     const { drained, blockingCounts } = assessPaymentDrain(counts, warnOnPending);
@@ -103,7 +131,7 @@ async function main(args) {
   }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   main(process.argv.slice(2)).catch(() => {
     console.error("Read-only payment audit failed. Check evidence, database scope, read permissions and snapshot support.");
     process.exitCode = 1;
