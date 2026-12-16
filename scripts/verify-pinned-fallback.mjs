@@ -6,9 +6,9 @@ import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { parseEnv } from "node:util";
 import { parseHistoricalPaymentReview } from "../lib/historical-payment-review.mjs";
 
-const rollbackSha = "abd93c22f3ec5ddab6c7683e6cdc9fd07243dd54";
 const origin = "https://kermanatari.ir";
 const sha = /^[0-9a-f]{40}$/;
 class FailedCheck extends Error {}
@@ -21,7 +21,8 @@ const git = (root, ...args) => execFileSync("git", ["-C", root, ...args], {
   encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
 }).trim();
 
-function artifactAt(root) {
+function artifactAt(root, rollbackSha) {
+  requireCheck(sha.test(rollbackSha), "rollback SHA");
   const expected = path.join(path.resolve(root), "rollback-artifacts", rollbackSha);
   requireCheck(real(expected) === expected && fs.statSync(expected).isDirectory(), "artifact path");
   requireCheck(git(expected, "rev-parse", "--show-toplevel") === expected, "artifact worktree");
@@ -82,6 +83,7 @@ function protectedFile(file) {
 function approvalFor(file, candidate, artifact) {
   protectedFile(file);
   const approval = JSON.parse(fs.readFileSync(file, "utf8"));
+  const rollbackSha = path.basename(artifact);
   const expires = Date.parse(approval.expiresAt);
   const now = Date.now();
   requireCheck(sha.test(candidate) && candidate !== rollbackSha && approval.candidateSha === candidate
@@ -101,7 +103,7 @@ export function validatePaymentDrain(approval) {
   const warnOnPending = pendingRecordsPolicy === "warn";
   if (pendingRecordsPolicy !== undefined) {
     requireCheck(warnOnPending
-      && approval.supervisedRelease.activeSha === "768b24b5372a04d48e1a06156a5ad723787bd77c"
+      && sha.test(approval.supervisedRelease.activeSha)
       && approval.paymentIngressControlled === true
       && approval.unresolvedPayments === undefined && approval.liveUnresolvedPayments === undefined,
     "supervised pending-record warning policy and controlled payment ingress");
@@ -162,8 +164,51 @@ function verifyBackup(root, approval) {
   requireCheck(actual.split(" ")[0] === approval.backupSha256, "fresh backup digest");
 }
 
+function canonicalLinks(html) {
+  const links = [...html.matchAll(/<link\b[^>]*>/gi)].map(([tag]) => tag);
+  return links.filter((tag) => /\srel\s*=\s*(["'])canonical\1/i.test(tag))
+    .map((tag) => /\shref\s*=\s*(["'])(.*?)\1/i.exec(tag)?.[2]);
+}
+
+function analyticsIds(html) {
+  return [...html.matchAll(/googletagmanager\.com\/gtag\/js\?id=(G-[A-Z0-9]+)/g)].map((match) => match[1]);
+}
+
+function validateAnalytics(ids, expected, label) {
+  requireCheck(expected ? ids.size === 1 && ids.has(expected) : ids.size === 0, label);
+}
+
+export function renderedPublicSettings(html, analytics) {
+  const links = canonicalLinks(html);
+  requireCheck(links.length > 0 && links.every((href) => {
+    try { return new URL(href).href === origin + "/"; }
+    catch { return false; }
+  }), "rendered homepage canonical");
+  validateAnalytics(new Set(analyticsIds(html)), analytics, "rendered homepage analytics");
+}
+
 export function compiledPublicSettings(artifact, approval) {
-  let canonicalCount = 0;
+  const analytics = approval.publicBuild.analyticsId;
+  const manifest = JSON.parse(fs.readFileSync(path.join(artifact, ".next/prerender-manifest.json"), "utf8"));
+  requireCheck(manifest.routes && typeof manifest.routes === "object" && !Array.isArray(manifest.routes), "prerender manifest routes");
+  const output = path.join(artifact, ".next/server/app");
+  if (!Object.hasOwn(manifest.routes, "/")) {
+    // Dynamic pages supply their metadata at request time. Check the client
+    // analytics value here and validate the rendered homepage during activation.
+    function hasAnalytics(dir) {
+      return fs.readdirSync(dir, { withFileTypes: true }).some((entry) => {
+        const file = path.join(dir, entry.name);
+        if (entry.isDirectory()) return hasAnalytics(file);
+        return entry.isFile() && entry.name.endsWith(".js") &&
+          fs.readFileSync(file, "utf8").includes(analytics);
+      });
+    }
+
+    requireCheck(!analytics || hasAnalytics(path.join(artifact, ".next/static")), "compiled dynamic analytics");
+    return;
+  }
+
+  renderedPublicSettings(fs.readFileSync(path.join(output, "index.html"), "utf8"), analytics);
   const ids = new Set();
   function walk(dir) {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -171,22 +216,165 @@ export function compiledPublicSettings(artifact, approval) {
       if (entry.isDirectory()) walk(file);
       if (!entry.isFile() || !/\.(html|rsc)$/.test(entry.name)) continue;
       const html = fs.readFileSync(file, "utf8");
-      for (const [tag] of html.matchAll(/<link\b[^>]*\brel="canonical"[^>]*>/gi)) {
-        const href = /\bhref="([^"]+)"/i.exec(tag)?.[1];
+      for (const href of canonicalLinks(html)) {
         requireCheck(href && new URL(href).origin === origin, "compiled canonical origin");
-        canonicalCount++;
       }
-      for (const match of html.matchAll(/googletagmanager\.com\/gtag\/js\?id=(G-[A-Z0-9]+)/g)) ids.add(match[1]);
+      for (const id of analyticsIds(html)) ids.add(id);
     }
   }
-  walk(path.join(artifact, ".next/server/app"));
-  const analytics = approval.publicBuild.analyticsId;
-  requireCheck(canonicalCount > 0 && (analytics ? ids.size === 1 && ids.has(analytics) : ids.size === 0),
-    "compiled public settings");
+  walk(output);
+  validateAnalytics(ids, analytics, "compiled analytics");
+}
+
+function sourceAt(release, commit) {
+  requireCheck(sha.test(commit) && real(release) === release && path.basename(release) === commit
+    && git(release, "rev-parse", "--show-toplevel") === release
+    && git(release, "rev-parse", "HEAD") === commit
+    && !git(release, "status", "--porcelain", "--untracked-files=all"), "clean release worktree");
+  for (const layer of [".env.local", ".env.production", ".env.production.local"]) {
+    requireCheck(!fs.lstatSync(path.join(release, layer), { throwIfNoEntry: false }), "unexpected production dotenv layer");
+  }
+}
+
+function preparedAt(release, commit, stamp) {
+  sourceAt(release, commit);
+  protectedFile(stamp);
+  const expected = fs.readFileSync(stamp, "utf8").trim();
+  requireCheck(/^[0-9a-f]{64}$/.test(expected) && fingerprint(release) === expected, "prepared release digest");
+  const required = JSON.parse(fs.readFileSync(path.join(release, ".next/required-server-files.json"), "utf8"));
+  requireCheck(Array.isArray(required.files) && required.files.length > 0, "Next.js runtime manifest");
+  for (const file of [...required.files, ".next/BUILD_ID", ".next/server/pages/_error.js",
+    "ecosystem.config.cjs", "node_modules/next/dist/bin/next"]) {
+    const target = path.resolve(release, file);
+    requireCheck(inside(target, release) && inside(real(target), release) && fs.statSync(target).isFile(), "required build files");
+  }
+  requireCheck(fs.readFileSync(path.join(release, ".next/BUILD_ID"), "utf8").trim()
+    && fs.readdirSync(path.join(release, ".next/static/chunks"), { withFileTypes: true })
+      .some((file) => file.isFile() && /^webpack-.*\.js$/.test(file.name)), "required build ID and webpack asset");
+  const modules = createRequire(path.join(release, "package.json"));
+  const lock = modules("./package-lock.json");
+  requireCheck(modules("next/package.json").version === lock.packages["node_modules/next"].version, "installed Next.js version");
+}
+
+function productionRuntime(release, envFile, port) {
+  protectedFile(envFile);
+  const bound = path.join(release, ".env");
+  requireCheck(fs.lstatSync(bound).isSymbolicLink() && real(bound) === envFile, "protected runtime environment binding");
+  const modules = createRequire(path.join(release, "package.json"));
+  const silent = { info() {}, error() { throw new FailedCheck("dotenv parse failure"); } };
+  modules("@next/env").loadEnvConfig(release, false, silent);
+  const env = process.env;
+  const canonical = (value) => value === origin || value === origin + "/";
+  const baseUrl = env.NEXT_PUBLIC_BASE_URL?.trim() || "";
+  const analyticsId = env.NEXT_PUBLIC_GA_MEASUREMENT_ID?.trim() || "";
+  requireCheck(canonical(env.SITE_URL?.trim()) && canonical(env.NEXTAUTH_URL?.trim())
+    && (!baseUrl || canonical(baseUrl)) && (!analyticsId || /^G-[A-Z0-9]+$/.test(analyticsId)), "production public settings");
+  requireCheck(["true", "false"].includes(env.HYBRID_CHECKOUT_ENABLED)
+    && /^mongodb(?:\+srv)?:\/\//.test(env.MONGODB_URI || "") && env.NEXTAUTH_SECRET?.trim()
+    && env.ZARINPAL_MERCHANT_ID?.trim() && (!env.PORT || env.PORT === port), "protected production runtime values");
+  parseHistoricalPaymentReview(env.HISTORICAL_PAYMENT_REVIEW);
+  return { publicBuild: { baseUrl, analyticsId }, hybrid: env.HYBRID_CHECKOUT_ENABLED };
+}
+
+export function classifyRelease(repo, active, candidate) {
+  requireCheck(sha.test(active) && sha.test(candidate), "release classification SHAs");
+  const paths = git(repo, "diff", "--no-renames", "--name-only", "-z", active, candidate).split("\0");
+  const financial = [
+    /^app\/api\/(?:payment[^/]*|wallet|orders)\//,
+    /^app\/api\/.*\/(?:payment|refund|hybrid-refunds)(?:\/|$)/,
+    /^app\/api\/admin\/loyalty\/wallet\//,
+    /^app\/api\/admin\/(?:orders?|appointments)\/.*(?:cancel|settle|refund|confirm)/,
+    /^lib\/(?:mongodb|checkout-pricing|hybrid-checkout[^/]*|historical-payment-review)\./,
+    /^lib\/appointments\/(?:checkout|legacy-payment|payment-link)\./,
+    /^lib\/(?:loyalty\/wallet[^/]*|pos\/.*(?:payment|refund|sales))\./,
+    /^model\/(?:TempPayment|WalletPaymentAttempt|HybridCheckout|Order|Appointment|AppointmentReservation)\./,
+    /^model\/Loyalty Club\/Wallet[^/]*\./,
+    /^scripts\/(?:migrate-[^/]*(?:payment|wallet|refund|checkout|financial|order)|reconcile-[^/]*|payment-readiness-indexes)\./,
+    /^ops\/systemd\/kermanatari-payment-cleanup/,
+  ];
+  if (paths.some((name) => financial.some((pattern) => pattern.test(name)))) return "financial";
+  const migrations = git(repo, "diff", "--no-ext-diff", "--no-textconv", "--unified=0", active, candidate, "--",
+    "app", "lib", "model", "scripts");
+  const schemaChange = /^[+-](?![+-]).*\b(?:dropDatabase|dropCollection|renameCollection|dropIndexes?|syncIndexes)\s*\(/m;
+  const financialMutation = /^[+-](?![+-]).*\b(?:TempPayment|WalletTransaction|WalletPaymentAttempt|HybridCheckout|Wallet)\s*\.\s*(?:create|insertMany|update\w*|find\w*And\w+|delete\w*|bulkWrite)\s*\(/m;
+  return schemaChange.test(migrations) || financialMutation.test(migrations) ? "financial" : "ordinary";
+}
+
+function checkPm2(target, port, hybrid, envFile) {
+  const apps = JSON.parse(fs.readFileSync(0, "utf8")).filter((app) => app.name === "kermanatari");
+  if (target === "absent") return requireCheck(apps.length === 0, "web process still present");
+  const [app] = apps;
+  requireCheck(apps.length === 1 && app.pm2_env.status === "online" && app.pm2_env.exec_mode === "fork_mode"
+    && Number.isSafeInteger(app.pid) && app.pid > 0 && real("/proc/" + app.pid + "/cwd") === target, "active PM2 process");
+  const env = Object.fromEntries(fs.readFileSync("/proc/" + app.pid + "/environ", "utf8").split("\0")
+    .filter((entry) => entry.includes("=")).map((entry) => [entry.slice(0, entry.indexOf("=")), entry.slice(entry.indexOf("=") + 1)]));
+  requireCheck((env.PORT || "3000") === port && (env.HYBRID_CHECKOUT_ENABLED ?? hybrid) === hybrid, "active listener and Hybrid Checkout");
+  const keys = Object.keys(parseEnv(fs.readFileSync(envFile, "utf8")));
+  productionRuntime(target, envFile, port);
+  requireCheck(keys.every((key) => key === "PORT" || !(key in env) || env[key] === process.env[key]), "active process environment override");
+}
+
+function verifyFreshBackup(root) {
+  const directory = path.join(root, "backups", "predeploy");
+  requireCheck(real(directory) === directory, "backup directory");
+  const archives = fs.readdirSync(directory).filter((name) => /^mongo-\d{8}T\d{6}Z\.archive\.gz$/.test(name)).sort().reverse();
+  for (const name of archives) {
+    const archive = path.join(directory, name);
+    try {
+      const checksum = archive + ".sha256";
+      protectedFile(checksum);
+      const [backupSha256] = fs.readFileSync(checksum, "utf8").trim().split(/\s+/);
+      verifyBackup(root, { backupArchive: name, backupSha256 });
+      return;
+    } catch { /* Try the next recent archive. */ }
+  }
+  throw new FailedCheck("no fresh verified backup archive");
+}
+
+function verifySupervision(file, active, candidate, release) {
+  protectedFile(file);
+  const evidence = JSON.parse(fs.readFileSync(file, "utf8"));
+  const buildId = fs.readFileSync(path.join(release, ".next/BUILD_ID"), "utf8").trim();
+  const expires = Date.parse(evidence.expiresAt);
+  const auditEnvironment = path.join(path.dirname(file), "mongo-audit.env");
+  protectedFile(auditEnvironment);
+  requireCheck(sha.test(active) && sha.test(candidate) && evidence.activeSha === active && evidence.candidateSha === candidate
+    && evidence.buildId === buildId && evidence.paymentWritersFenced === true && evidence.migrationAndRollbackReviewed === true
+    && expires > Date.now() && expires - Date.now() <= 60 * 60_000
+    && /^[A-Za-z0-9#][A-Za-z0-9._/#-]{1,119}$/.test(evidence.reviewReference ?? ""), "financial rollout evidence");
 }
 
 function main() {
   const [mode, root, envFileArg, approvalFile, candidate, port, release] = process.argv.slice(2);
+  switch (mode) {
+    case "source": return sourceAt(root, envFileArg);
+    case "prepared": return preparedAt(root, envFileArg, approvalFile);
+    case "runtime": {
+      sourceAt(root, envFileArg);
+      const runtime = productionRuntime(root, approvalFile, candidate);
+      compiledPublicSettings(root, runtime);
+      console.log(runtime.hybrid);
+      return;
+    }
+    case "classify": return console.log(classifyRelease(root, envFileArg, approvalFile));
+    case "fresh-backup": return verifyFreshBackup(root);
+    case "rendered-public-settings": {
+      const { publicBuild } = productionRuntime(root, envFileArg, approvalFile);
+      renderedPublicSettings(fs.readFileSync(0, "utf8"), publicBuild.analyticsId);
+      return;
+    }
+    case "supervision": return verifySupervision(root, envFileArg, approvalFile, candidate);
+    case "pm2": return checkPm2(root, envFileArg, approvalFile, candidate);
+    case "used-releases": {
+      const apps = JSON.parse(fs.readFileSync(0, "utf8"));
+      for (const { pm2_env } of apps) {
+        for (const target of [pm2_env.pm_cwd, pm2_env.pm_exec_path]) {
+          if (target && fs.existsSync(target)) console.log(real(target));
+        }
+      }
+      return;
+    }
+  }
   if (mode === "auto-runtime") {
     protectedFile(approvalFile);
     const approval = JSON.parse(fs.readFileSync(approvalFile, "utf8"));
@@ -199,7 +387,11 @@ function main() {
     console.log(fingerprint(real(root)));
     return;
   }
-  const artifact = artifactAt(root);
+  const rollbackCommit = mode === "fingerprint" ? envFileArg : (() => {
+    protectedFile(approvalFile);
+    return JSON.parse(fs.readFileSync(approvalFile, "utf8")).rollbackSha;
+  })();
+  const artifact = artifactAt(root, rollbackCommit);
   if (mode === "fingerprint") {
     console.log(fingerprint(artifact));
   } else {
@@ -221,7 +413,7 @@ if (process.argv[1] && real(process.argv[1]) === fileURLToPath(import.meta.url))
   try { main(); }
   catch (error) {
     // Only print fixed check labels, never raw filesystem or dotenv exceptions.
-    console.error("Pinned fallback verification failed" + (error instanceof FailedCheck ? " (" + error.message + ")" : ""));
+    console.error("Release verification failed" + (error instanceof FailedCheck ? " (" + error.message + ")" : ""));
     process.exitCode = 1;
   }
 }

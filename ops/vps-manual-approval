@@ -1,10 +1,43 @@
-Approval-Reference: #84
-Approval-URL: https://github.com/Ramtinzand1395/kerman_next14_downgrid/issues/84
-Approved-By: Ramtinzand1395
-Reviewed-Application: e02e53a39328cc636992dc375fec41b5114e387b
+Kerman Atari VPS manual release policy
 
-The owner approved supervised release review of the financial and database
-changes for Zarinpal, wallet, game installation, product stock and MongoDB models.
-Production activation requires live financial audit, a verified backup, successful
-CI, rollback evidence and separate owner authorization for the production switch.
-Push, merge and any explicit database migration require separate authorization.
+Run deploy-vps.sh and its companion files from the same operator-installed
+policy directory as the production PM2 owner. The release worktree is the
+application artifact. Install policy updates separately so an already prepared
+application can be activated without changing its source or build.
+
+Install scripts/deploy-vps.sh, scripts/verify-pinned-fallback.mjs,
+scripts/audit-supervised-payment-drain.mjs, scripts/backup-vps.sh, and
+lib/historical-payment-review.mjs under shared/deploy-policy with their
+repository-relative paths. Replace the VPS's shared/poll-vps-release.sh with
+scripts/poll-vps-release.sh and keep the enable-auto-deploy marker absent.
+
+  bash ~/projects/kermanatari-deploy/shared/deploy-policy/scripts/deploy-vps.sh SHA --prepare
+  bash ~/projects/kermanatari-deploy/shared/deploy-policy/scripts/deploy-vps.sh SHA --manual-prepared
+
+Supply the full published vps-release SHA. Preparation establishes a protected
+fingerprint in state/prepared-SHA. Activation also verifies the active release's
+existing fingerprint for rollback, the linked production dotenv configuration,
+compiled public settings, free disk space, and a fresh verified predeploy
+backup. Backup creation uses MongoDB restore dry-run validation. The publisher
+continues to require CI. The VPS poller fetches and reports releases only.
+
+Ordinary site releases do not query or wait for payments. Direct changes to
+payment code, settlement pricing, financial schemas, or sensitive migration
+operations require --manual-prepared --supervised. Keep payment ingress and
+background financial writers fenced through activation and health checks.
+Review any migration and its rollback compatibility before the switch.
+The deployer does not apply or reverse database migrations.
+
+For a supervised activation, shared/financial-release.json is an operator-owned
+private file containing activeSha, candidateSha, buildId, reviewReference,
+expiresAt, paymentWritersFenced (true) and migrationAndRollbackReviewed (true).
+Its short validity covers the supervised maintenance window. The separate
+operator-owned private shared/mongo-audit.env must hold a read-only MONGODB_URI
+for the production database. The audit warns on pending or initiated records
+and blocks on active settlement, debits, reservations, processing, and refunds.
+
+Activation requires local login and asset checks, public homepage and login
+checks, and PM2 process validation. The previous active release is retained for
+rollback. Cleanup runs after successful activation and preserves the candidate,
+the previous active release, the previously retained target, rollback artifacts,
+and releases referenced by PM2.

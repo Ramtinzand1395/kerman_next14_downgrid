@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { compiledPublicSettings, fingerprint, validatePaymentDrain, validateRuntimeValues } from "./scripts/verify-pinned-fallback.mjs";
+import { classifyRelease, compiledPublicSettings, fingerprint, renderedPublicSettings, validatePaymentDrain, validateRuntimeValues } from "./scripts/verify-pinned-fallback.mjs";
 import { checkCompatibilityApproval, validateCompatibilityEvidence, verifyCompatibilityDiff } from "./scripts/verify-auto-compatibility.mjs";
 
 const windows = process.platform === "win32";
@@ -47,6 +47,7 @@ test("linked-payment compatibility admits ordinary application changes and flags
   write("public/banner.webp", "asset");
   const ordinary = commit();
   classify(policy, ordinary);
+  assert.equal(classifyRelease(repo, policy, ordinary), "ordinary");
   for (const [file, source] of [
     ["app/api/payment-zarinpal/verify/route.ts", "export const GET = () => Response.json(false);"],
     ["lib/settlement-helper.ts", "export const settle = () => false;"],
@@ -60,13 +61,24 @@ test("linked-payment compatibility admits ordinary application changes and flags
     ["scripts/deploy-vps.sh", "unreviewed"],
   ]) {
     write(file, source);
-    assert.throws(() => classify(policy, commit()), /supervised/, file);
+    const changed = commit();
+    assert.throws(() => classify(policy, changed), /supervised/, file);
+    if (file.includes("payment-zarinpal") || file.includes("migrate-wallet")
+      || file.endsWith("/Wallet.ts") || source.includes("renameCollection")) {
+      assert.equal(classifyRelease(repo, ordinary, changed), "financial", file);
+    }
     git("reset", "--hard", ordinary);
   }
   const blob = git("rev-parse", "HEAD:public/banner.webp");
   git("update-index", "--add", "--cacheinfo", `120000,${blob},public/linked.webp`);
   git("-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "symlink");
   assert.throws(() => classify(policy, git("rev-parse", "HEAD")), /supervised/);
+  git("reset", "--hard", ordinary);
+  write("model/StorefrontCampaign.ts", "export default {};");
+  write("app/api/admin/products/price/route.ts", "export const PATCH = () => Response.json({ price: 42 });");
+  assert.equal(classifyRelease(repo, ordinary, commit()), "ordinary");
+  write("lib/checkout-pricing.ts", "export const amount = () => 42;");
+  assert.equal(classifyRelease(repo, ordinary, commit()), "financial");
 });
 
 test("compatibility approval is bound to the existing build and restart evidence", (t) => {
@@ -97,7 +109,7 @@ test("compatibility approval is bound to the existing build and restart evidence
   }
 });
 
-test("pinned and automatic deployment, rollback, and backup retention use isolated fixtures", {
+test("manual prepared deployment, rollback, and retention use isolated fixtures", {
   skip: windows && !existsSync(bash), timeout: 180_000,
 }, () => {
   const result = spawnSync(bash, ["scripts/tests/deploy-pinned-fallback.sh"], {
@@ -114,19 +126,52 @@ test("compiled public settings and artifact content are checked independently", 
   for (const dir of [".next/cache", ".next/server/app", "public", "node_modules"]) {
     mkdirSync(join(root, dir), { recursive: true });
   }
-  const page = join(root, ".next/server/app/page.html");
-  const canonical = '<link href="https://kermanatari.ir/page" rel="canonical">';
+  writeFileSync(join(root, ".next/prerender-manifest.json"), JSON.stringify({ routes: { "/": {} } }));
+  const page = join(root, ".next/server/app/index.html");
+  const canonical = '<link href="https://kermanatari.ir/" rel="canonical">';
   writeFileSync(page, canonical + "https://www.googletagmanager.com/gtag/js?id=G-SYNTHETIC");
   const approval = { publicBuild: { siteOrigin: "https://kermanatari.ir", baseUrl: "", analyticsId: "G-SYNTHETIC" } };
   compiledPublicSettings(root, approval);
-  assert.throws(() => compiledPublicSettings(root, { publicBuild: { analyticsId: "" } }), /compiled public settings/);
+  assert.throws(() => compiledPublicSettings(root, { publicBuild: { analyticsId: "" } }), /homepage analytics/);
   const before = fingerprint(root);
   writeFileSync(join(root, ".next/cache/image"), "runtime image cache");
   assert.equal(fingerprint(root), before);
   writeFileSync(join(root, "node_modules/dependency"), "unexpected dependency contents");
   assert.notEqual(fingerprint(root), before);
   writeFileSync(page, canonical.replace("kermanatari.ir", "staging.example.test"));
-  assert.throws(() => compiledPublicSettings(root, approval), /compiled canonical origin/);
+  assert.throws(() => compiledPublicSettings(root, approval), /homepage canonical/);
+  rmSync(page);
+  assert.throws(() => compiledPublicSettings(root, approval), /index\.html/);
+});
+
+test("a dynamic homepage uses the prerender manifest, client analytics, and the rendered response", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "dynamic-release-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const dir of [".next/static/chunks", ".next/server/app"]) mkdirSync(join(root, dir), { recursive: true });
+  writeFileSync(join(root, ".next/prerender-manifest.json"), JSON.stringify({ routes: { "/about": {} } }));
+  writeFileSync(join(root, ".next/server/app/about.html"), '<link href="https://kermanatari.ir/about" rel="canonical">');
+  const chunk = join(root, ".next/static/chunks/app.js");
+  const analyticsId = "G-SYNTHETIC";
+  const approval = { publicBuild: { analyticsId } };
+  writeFileSync(chunk, 'const id = "G-STALE";');
+  assert.throws(() => compiledPublicSettings(root, approval), /compiled dynamic analytics/);
+  writeFileSync(chunk, 'const id = "G-SYNTHETIC";');
+  compiledPublicSettings(root, approval);
+  compiledPublicSettings(root, { publicBuild: { analyticsId: "" } });
+
+  const canonical = "<link rel='canonical' href='https://kermanatari.ir/'>";
+  const analytics = `<script src="https://www.googletagmanager.com/gtag/js?id=${analyticsId}"></script>`;
+  renderedPublicSettings(canonical + analytics, analyticsId);
+  renderedPublicSettings(canonical, "");
+  for (const href of ["https://staging.example.test/", "https://kermanatari.ir/about", "https://kermanatari.ir/?preview=1"]) {
+    assert.throws(() => renderedPublicSettings(canonical.replace("https://kermanatari.ir/", href) + analytics, analyticsId),
+      /homepage canonical/);
+  }
+  assert.throws(() => renderedPublicSettings(analytics, analyticsId), /homepage canonical/);
+  assert.throws(() => renderedPublicSettings(canonical, analyticsId), /homepage analytics/);
+  assert.throws(() => renderedPublicSettings(canonical + analytics, ""), /homepage analytics/);
+  assert.throws(() => renderedPublicSettings(canonical + analytics + analytics.replace(analyticsId, "G-STALE"), analyticsId),
+    /homepage analytics/);
 });
 
 test("protected runtime and public inputs fail closed without including their values", () => {
