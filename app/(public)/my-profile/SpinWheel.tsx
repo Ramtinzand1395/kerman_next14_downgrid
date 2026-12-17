@@ -1,242 +1,189 @@
 "use client";
-// app/(public)/my-profile/SpinWheel.tsx
-// گردونه شانس روزانه: نمایش جوایز، چرخش SVG با انیمیشن، نتیجه و تاریخچه
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import Skeleton from "react-loading-skeleton";
+
+import { useEffect, useRef, useState } from "react";
+import { motion, useAnimationControls, useReducedMotion } from "framer-motion";
+import { History, Sparkles } from "lucide-react";
 import { toast } from "react-toastify";
-import { Dices, History } from "lucide-react";
-import { toPersianDate } from "@/helpers/toPersianDate";
-import { apiFetch, SPIN_PRIZE_TYPE_FA, SPIN_SEGMENT_COLORS } from "@/lib/loyalty/ui";
-import { SpinPrizeType } from "@/types/loyalty";
+import ProductImage from "@/app/components/ProductImage";
+import { formatTehran } from "@/lib/campaigns/tehran";
+import { apiFetch, SPIN_PRIZE_TYPE_FA } from "@/lib/loyalty/ui";
+import type { PrizeSnapshot, WheelSegment } from "@/model/Loyalty Club/SpinHistory";
 
-interface Prize {
-  _id: string;
-  title: string;
-  type: SpinPrizeType;
-  value: number;
-  order: number;
-}
-
-interface SpinRecord {
-  _id: string;
-  dayKey: string;
-  prizeSnapshot: { title: string; type: SpinPrizeType; value: number };
-  createdAt: string;
-}
-
-interface SpinStatus {
+type SpinStatus = {
+  enabled: boolean;
   canSpin: boolean;
-  todaySpin: SpinRecord | null;
-  history: SpinRecord[];
-  prizes: Prize[];
-}
-
-const polar = (cx: number, cy: number, r: number, angleDeg: number) => {
-  const rad = ((angleDeg - 90) * Math.PI) / 180;
-  return { x: cx + r * Math.cos(rad), y: cy + r * Math.sin(rad) };
+  segments: WheelSegment[];
+  bannerUrl: string | null;
+  history: { _id: string; createdAt: string; applied: boolean; prizeSnapshot: PrizeSnapshot }[];
 };
+type Draw = { prizeId: string; prize: PrizeSnapshot; segments: WheelSegment[] };
 
-/** مسیر یک قطاع دایره (slice) */
-function slicePath(cx: number, cy: number, r: number, start: number, end: number) {
-  const s = polar(cx, cy, r, start);
-  const e = polar(cx, cy, r, end);
-  const largeArc = end - start > 180 ? 1 : 0;
-  return `M ${cx} ${cy} L ${s.x} ${s.y} A ${r} ${r} 0 ${largeArc} 1 ${e.x} ${e.y} Z`;
+function PrizeDetails({ prize }: { prize: PrizeSnapshot }) {
+  return (
+    <div className="space-y-2 break-words">
+      {prize.message && <p className="whitespace-pre-line">{prize.message}</p>}
+      {prize.type === "wallet_credit" && <p>{prize.value.toLocaleString("fa-IR")} تومان اعتبار</p>}
+      {prize.discountCode && <p>کد تخفیف <code dir="ltr" className="rounded bg-slate-100 px-2 py-1 font-bold">{prize.discountCode}</code></p>}
+      {prize.expiresAt && <p>انقضا <time dateTime={prize.expiresAt}>{formatTehran(prize.expiresAt)}</time> به وقت تهران</p>}
+      {prize.type === "free_shipping" && <p>ارسال رایگان در اولین سفارش واجد شرایط به‌صورت خودکار اعمال می‌شود.</p>}
+      {prize.type === "special_gift" && <p>برای دریافت جایزه با پشتیبانی هماهنگ کنید.</p>}
+    </div>
+  );
 }
 
 export default function SpinWheel() {
-  const [status, setStatus] = useState<SpinStatus | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [status, setStatus] = useState<SpinStatus>();
+  const [error, setError] = useState("");
   const [spinning, setSpinning] = useState(false);
-  const [rotation, setRotation] = useState(0);
-  const [result, setResult] = useState<string | null>(null);
-  const rotationRef = useRef(0);
+  const [result, setResult] = useState<PrizeSnapshot>();
+  const controls = useAnimationControls();
+  const reducedMotion = useReducedMotion();
+  const rotation = useRef(0);
+  const inFlight = useRef(false);
+  const requestId = useRef<string | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    const res = await apiFetch<SpinStatus>("/api/loyalty/spin");
-    if (res.ok && res.data) setStatus(res.data);
-    else if (res.error) toast.error(res.error);
-    setLoading(false);
-  }, []);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  const prizes = useMemo(() => status?.prizes ?? [], [status]);
-  const sliceAngle = prizes.length > 0 ? 360 / prizes.length : 360;
-
-  const handleSpin = async () => {
-    if (spinning || !status?.canSpin) return;
-    setSpinning(true);
-    setResult(null);
-
-    const res = await apiFetch<{ prize: { title: string } }>("/api/loyalty/spin", {
-      method: "POST",
-    });
-
-    if (!res.ok || !res.data) {
-      toast.error(res.error ?? "گردونه اجرا نشد؛ چند لحظه دیگر دوباره تلاش کنید.");
-      setSpinning(false);
-      return;
-    }
-
-    // یافتن اندیس جایزه برنده برای توقف گردونه روی همان قطاع
-    const winIndex = Math.max(
-      0,
-      prizes.findIndex((p) => p.title === res.data!.prize.title),
-    );
-
-    // اشاره‌گر بالای گردونه است (زاویه 0) — مرکز قطاع برنده باید به بالا برسد.
-    const targetAngle = 360 - (winIndex * sliceAngle + sliceAngle / 2);
-    const totalRotation = rotationRef.current + 360 * 5 + ((targetAngle - rotationRef.current) % 360 + 360) % 360;
-    rotationRef.current = totalRotation;
-    setRotation(totalRotation);
-
-    // پایان انیمیشن (هم‌زمان با transition مدت‌دار روی چرخ)
-    window.setTimeout(() => {
-      setResult(res.data!.prize.title);
-      setSpinning(false);
-      load();
-    }, 4200);
-  };
-
-  if (loading) {
-    return (
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <Skeleton height={320} />
-      </section>
-    );
+  async function refresh(keepDrawnFace = false) {
+    const response = await apiFetch<SpinStatus>("/api/loyalty/spin", { cache: "no-store" });
+    const next = response.data;
+    if (response.ok && next) {
+      setStatus(current => keepDrawnFace && current ? { ...next, segments: current.segments } : next);
+      setError("");
+    } else setError(response.error ?? "گردونه دریافت نشد");
   }
 
-  if (!status || prizes.length === 0) {
-    return (
-      <section className="rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm">
-        <Dices className="mx-auto h-10 w-10 text-slate-300" />
-        <p className="mt-3 text-sm text-slate-500">گردونه شانس در حال حاضر فعال نیست</p>
-      </section>
-    );
+  useEffect(() => { void refresh(); }, []);
+  useEffect(() => { if (result && !dialog.current?.open) dialog.current?.showModal(); }, [result]);
+
+  async function draw() {
+    if (inFlight.current || (!status?.canSpin && !requestId.current)) return;
+    inFlight.current = true;
+    setSpinning(true);
+    requestId.current ??= crypto.randomUUID();
+    try {
+      const response = await apiFetch<Draw>("/api/loyalty/spin", {
+        method: "POST", body: JSON.stringify({ requestId: requestId.current }),
+      });
+      if (!response.ok || !response.data) {
+        if (response.errorKind === "request" && response.status !== 429) {
+          requestId.current = null;
+          await refresh();
+        }
+        toast.error(response.error ?? "گردونه اجرا نشد");
+        return;
+      }
+
+      requestId.current = null;
+      const { prizeId, prize, segments } = response.data;
+      const index = segments.findIndex(segment => segment.id === prizeId);
+      setStatus(current => current && ({ ...current, canSpin: false, segments }));
+      if (index >= 0) {
+        const center = 360 * (index + 0.5) / segments.length;
+        rotation.current += (reducedMotion ? 0 : 360 * 4) + ((-center - rotation.current) % 360 + 360) % 360;
+        await controls.start({
+          rotate: rotation.current,
+          transition: { duration: reducedMotion ? 0 : 3.2, ease: [0.12, 0.7, 0.18, 1] },
+        });
+      }
+      setResult(prize);
+      await refresh(true);
+    } finally {
+      inFlight.current = false;
+      setSpinning(false);
+    }
   }
 
   return (
     <section className="space-y-5">
-      <div className="rounded-2xl border border-slate-200 bg-gradient-to-b from-indigo-50 to-white p-5 shadow-sm">
-        <div className="mb-4 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Dices className="h-5 w-5 text-indigo-600" />
-            <h3 className="font-bold text-slate-800">گردونه شانس روزانه</h3>
-          </div>
-          <span
-            className={`rounded-full px-3 py-1 text-xs font-medium ${
-              status.canSpin
-                ? "bg-emerald-100 text-emerald-700"
-                : "bg-slate-100 text-slate-500"
-            }`}
-          >
-            {status.canSpin ? "یک چرخش رایگان داری!" : "امروز چرخانده‌ای — فردا دوباره"}
-          </span>
-        </div>
-
-        <div className="flex flex-col items-center gap-6 py-4">
-          {/* گردونه */}
-          <div className="relative">
-            {/* اشاره‌گر */}
-            <div className="absolute -top-2 left-1/2 z-10 -translate-x-1/2">
-              <div className="h-0 w-0 border-x-[10px] border-t-[16px] border-x-transparent border-t-rose-500 drop-shadow" />
+      {!status && <p role="status">{error || "در حال دریافت گردونه…"}</p>}
+      {error && <button className="text-sm underline" onClick={() => refresh()}>تلاش دوباره</button>}
+      {status && (!status.enabled || !status.segments.length) &&
+        <p className="rounded-2xl bg-slate-50 p-6 text-center">گردونه شانس در حال حاضر فعال نیست.</p>}
+      {status?.enabled && status.segments.length > 0 && (
+        <div className="overflow-hidden rounded-3xl border border-slate-700 bg-slate-950 p-4 text-slate-50 shadow-xl sm:p-8">
+          <div className="grid items-center gap-6 lg:grid-cols-2">
+            <div className="space-y-3">
+              <Sparkles className="text-amber-300" aria-hidden="true" />
+              <h2 className="text-2xl font-black sm:text-3xl">گردونه شانس روزانه</h2>
+              <p className="text-sm text-slate-300" aria-live="polite">
+                {status.canSpin ? "یک شانس باقی مانده" : "شانس امروز به پایان رسید"}
+              </p>
+              <button type="button" disabled={spinning || (!status.canSpin && !requestId.current)} onClick={draw}
+                className="min-h-12 rounded-xl bg-amber-300 px-8 font-bold text-slate-950 shadow-md shadow-amber-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white disabled:opacity-50">
+                {spinning ? "در حال چرخش…" : requestId.current ? "بازیابی نتیجه" : "بچرخان!"}
+              </button>
             </div>
-
-            <svg
-              width={280}
-              height={280}
-              viewBox="0 0 280 280"
-              className="drop-shadow-lg"
-              style={{
-                transform: `rotate(${rotation}deg)`,
-                transition: spinning
-                  ? "transform 4.2s cubic-bezier(0.15, 0.9, 0.25, 1)"
-                  : "none",
-              }}
-            >
-              {prizes.map((p, i) => {
-                const start = i * sliceAngle;
-                const end = start + sliceAngle;
-                const mid = start + sliceAngle / 2;
-                const labelPos = polar(140, 140, 95, mid);
-                return (
-                  <g key={p._id}>
-                    <path
-                      d={slicePath(140, 140, 134, start, end)}
-                      fill={SPIN_SEGMENT_COLORS[i % SPIN_SEGMENT_COLORS.length]}
-                      stroke="#fff"
-                      strokeWidth={2}
-                    />
-                    <text
-                      x={labelPos.x}
-                      y={labelPos.y}
-                      textAnchor="middle"
-                      dominantBaseline="middle"
-                      fill="#fff"
-                      fontSize={prizes.length > 6 ? 9 : 11}
-                      fontWeight={700}
-                      transform={`rotate(${mid}, ${labelPos.x}, ${labelPos.y})`}
-                    >
-                      {p.title.length > 14 ? `${p.title.slice(0, 13)}…` : p.title}
-                    </text>
-                  </g>
-                );
-              })}
-              <circle cx={140} cy={140} r={30} fill="#fff" stroke="#e2e8f0" strokeWidth={2} />
-              <circle cx={140} cy={140} r={10} fill="#6366f1" />
-            </svg>
-          </div>
-
-          <button
-            type="button"
-            onClick={handleSpin}
-            disabled={!status.canSpin || spinning}
-            className="rounded-2xl bg-gradient-to-l from-indigo-600 to-violet-600 px-10 py-3.5 text-sm font-bold text-white shadow-lg shadow-indigo-300 transition hover:from-indigo-700 hover:to-violet-700 disabled:from-slate-300 disabled:to-slate-300 disabled:shadow-none"
-          >
-            {spinning ? "در حال چرخش…" : status.canSpin ? "بچرخان!" : "فردا دوباره بیا"}
-          </button>
-
-          {result && (
-            <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-6 py-4 text-center">
-              <p className="text-sm text-emerald-700">🎉 تبریک! جایزه شما:</p>
-              <p className="mt-1 text-lg font-bold text-emerald-800">{result}</p>
+            <div className="relative mx-auto w-full max-w-[340px] rounded-full border-4 border-indigo-400 p-2 shadow-lg shadow-indigo-500/30">
+              <span className="absolute -top-2 left-1/2 z-10 -translate-x-1/2 border-x-[13px] border-t-[22px] border-x-transparent border-t-amber-200 drop-shadow-lg" />
+              <motion.div animate={controls}><WheelFace segments={status.segments} /></motion.div>
             </div>
-          )}
-
-          {status.todaySpin && !result && (
-            <p className="text-sm text-slate-500">
-              جایزه امروز شما: <b className="text-slate-700">{status.todaySpin.prizeSnapshot.title}</b>
-            </p>
-          )}
-        </div>
-      </div>
-
-      {/* تاریخچه */}
-      {status.history.length > 0 && (
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="mb-4 flex items-center gap-2 border-b border-slate-100 pb-3">
-            <History className="h-5 w-5 text-indigo-600" />
-            <h3 className="font-bold text-slate-800">تاریخچه جوایز</h3>
           </div>
-          <ul className="divide-y divide-slate-50">
-            {status.history.map((h) => (
-              <li key={h._id} className="flex items-center justify-between py-2.5 text-sm">
-                <div>
-                  <p className="text-slate-700">{h.prizeSnapshot.title}</p>
-                  <p className="text-xs text-slate-400">
-                    {SPIN_PRIZE_TYPE_FA[h.prizeSnapshot.type]}
-                  </p>
-                </div>
-                <span className="text-xs text-slate-400">{toPersianDate(h.createdAt)}</span>
-              </li>
-            ))}
+          <ul className="mt-5 flex flex-wrap gap-2 text-xs text-slate-200" aria-label="جوایز گردونه">
+            {status.segments.map(({ id, title, color }) => <li key={id} className="flex items-center gap-1.5 rounded-lg bg-slate-800 px-2 py-1">
+              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: color }} />{title}
+            </li>)}
           </ul>
         </div>
       )}
+      {status?.enabled && !!status.segments.length && status.bannerUrl &&
+        <ProductImage src={status.bannerUrl} alt="بنر گردونه شانس" width={1200} height={420}
+          sizes="(max-width: 640px) 100vw, 760px" className="h-auto w-full rounded-2xl" />}
+
+      <dialog ref={dialog} onClose={() => setResult(undefined)} aria-labelledby="wheel-result"
+        className="m-auto max-h-[85dvh] w-[calc(100%-2rem)] max-w-md overflow-auto rounded-3xl border border-indigo-200 bg-white p-6 text-slate-900 shadow-2xl backdrop:bg-slate-950/75">
+        {result && <>
+          <Sparkles className="mb-3 text-indigo-600" aria-hidden="true" />
+          <h3 id="wheel-result" className="mb-3 text-xl font-black">{result.title}</h3>
+          <div className="text-sm text-slate-700"><PrizeDetails prize={result} /></div>
+          <button autoFocus onClick={() => dialog.current?.close()} className="mt-5 w-full rounded-xl bg-indigo-700 px-5 py-3 font-semibold text-white">بستن</button>
+        </>}
+      </dialog>
+
+      {!!status?.history.length && <div className="rounded-2xl border border-slate-200 bg-white p-5">
+        <h3 className="mb-3 flex items-center gap-2 font-bold"><History className="h-5 w-5" /> تاریخچه جوایز</h3>
+        <ul className="divide-y divide-slate-100 text-sm">
+          {status.history.map(item => <li key={item._id} className="space-y-1 py-3">
+            <p className="font-semibold">{item.prizeSnapshot.title}</p>
+            <p className="text-xs text-slate-500">{SPIN_PRIZE_TYPE_FA[item.prizeSnapshot.type]} · {formatTehran(item.createdAt)}</p>
+            {item.applied && <PrizeDetails prize={item.prizeSnapshot} />}
+          </li>)}
+        </ul>
+      </div>}
     </section>
+  );
+}
+
+function point(radius: number, degrees: number) {
+  const radians = (degrees - 90) * Math.PI / 180;
+  return { x: 150 + radius * Math.cos(radians), y: 150 + radius * Math.sin(radians) };
+}
+
+function WheelFace({ segments }: { segments: WheelSegment[] }) {
+  const angle = 360 / Math.max(1, segments.length);
+  return (
+    <svg viewBox="0 0 300 300" className="block h-auto w-full" aria-hidden="true">
+      {segments.map((segment, index) => {
+        const start = point(143, index * angle);
+        const end = point(143, (index + 1) * angle);
+        const center = (index + 0.5) * angle;
+        const label = point(96, center);
+        return (
+          <g key={segment.id}>
+            {segments.length === 1 ? <circle cx="150" cy="150" r="143" fill={segment.color} /> :
+              <path d={`M150 150 L${start.x} ${start.y} A143 143 0 ${angle > 180 ? 1 : 0} 1 ${end.x} ${end.y} Z`}
+                fill={segment.color} stroke="#0f172a" strokeWidth="2" />}
+            <text x={label.x} y={label.y} textAnchor="middle" dominantBaseline="middle"
+              transform={`rotate(${center > 90 && center < 270 ? center - 180 : center},${label.x},${label.y})`}
+              fill="white" stroke="#0f172a" strokeWidth="2.5" paintOrder="stroke"
+              fontSize={segments.length > 9 ? 9 : 12} fontWeight="bold">
+              {segment.title.length > 16 ? segment.title.slice(0, 15) + "…" : segment.title}
+            </text>
+          </g>
+        );
+      })}
+      <circle cx="150" cy="150" r="144" fill="none" stroke="#cbd5e1" strokeWidth="3" />
+      <circle cx="150" cy="150" r="25" fill="#0f172a" stroke="#e2e8f0" strokeWidth="3" />
+      <path d="M153 137l-12 15h8l-2 11 12-15h-8z" fill="#fde68a" />
+    </svg>
   );
 }

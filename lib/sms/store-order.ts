@@ -23,6 +23,25 @@ function toPersianDigits(value: string) {
   return value.replace(/\d/g, (digit) => "۰۱۲۳۴۵۶۷۸۹"[Number(digit)]);
 }
 
+export function sendStoreOrderStatusSms(order: Omit<Receipt, "registeredAt"> & { deliveryCode: string },
+  status: "READY" | "DELIVERED", at = new Date()) {
+  const eventKey = `STORE_ORDER_STATUS:${order.id}:${status}`;
+  const ready = status === "READY";
+  const date = moment(at).utcOffset(210).locale("en").format("jYYYY/jMM/jDD HH:mm");
+  return deliverBusinessSms({
+    eventKey, eventType: `STORE_ORDER_${status}`, entityType: order.entityType, entityId: order.id,
+    bodyId: ready ? 332452 : 323178, to: order.mobile,
+    args: [
+      order.sex === "مرد" ? "جناب آقای" : order.sex === "زن" ? "سرکار خانم" : "مشتری گرامی",
+      order.lastName,
+      ...(ready ? [toPersianDigits(order.deliveryCode)] : [
+        Object.hasOwn(consoleNames, order.consoleType) ? consoleNames[order.consoleType] : order.consoleType,
+        toPersianDigits(date),
+      ]),
+    ],
+  }).catch(() => ({ eventKey, state: "failed" as const, providerStatus: null, errorCode: "OUTBOX_UNAVAILABLE" }));
+}
+
 export function sendStoreOrderReceiptSms(receipt: Receipt) {
   const eventType = receipt.entityType === "StoreOrder" ? "STORE_ORDER_CREATED" : "APPOINTMENT_STORE_ORDER_CREATED";
   const eventKey = `${eventType}:${receipt.id}`;

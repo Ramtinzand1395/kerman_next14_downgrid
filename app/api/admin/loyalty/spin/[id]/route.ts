@@ -1,4 +1,5 @@
 // app/api/admin/loyalty/spin/[id]/route.ts
+import { checkSpinPrize } from "@/lib/loyalty/spin.service";
 import { SpinPrize } from "@/model/Loyalty Club/SpinHistory";
 import { fail, ok, parseBody, requireAdmin } from "@/lib/loyalty/api";
 import { spinPrizeUpdateSchema } from "@/validations/loyalty.validation";
@@ -11,12 +12,16 @@ export async function PATCH(req: Request, ctx: Ctx) {
   const { id } = await ctx.params;
   const { data, error } = await parseBody(req, spinPrizeUpdateSchema);
   if (error) return error;
-  const doc = await SpinPrize.findByIdAndUpdate(
-    id,
+  const current = await SpinPrize.findById(id).lean();
+  if (!current) return fail("جایزه یافت نشد", 404);
+  const invalid = await checkSpinPrize({ ...current, ...data });
+  if (invalid) return fail(invalid, 422);
+  const doc = await SpinPrize.findOneAndUpdate(
+    { _id: id, updatedAt: current.updatedAt },
     { $set: data! },
     { returnDocument: "after" },
   );
-  if (!doc) return fail("جایزه یافت نشد", 404);
+  if (!doc) return fail("جایزه تغییر کرده است. فهرست را دوباره بارگذاری کنید.", 409);
   return ok(doc);
 }
 

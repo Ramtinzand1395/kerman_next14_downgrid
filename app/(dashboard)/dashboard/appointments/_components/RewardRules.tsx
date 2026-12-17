@@ -28,6 +28,7 @@ export default function RewardRules({
   onToggle,
 }: Props) {
   const [rewardType, setRewardType] = useState<RewardType>("fixed");
+  const [byGameCount, setByGameCount] = useState(false);
   const [activationRule, setActivationRule] = useState<RewardSummary | null>(
     null,
   );
@@ -71,7 +72,8 @@ export default function RewardRules({
               <label className="text-sm font-bold text-slate-700">
                 تعداد مراجعه
                 <input
-                  required
+                  required={!(rewardType === "free_game" && byGameCount)}
+                  disabled={rewardType === "free_game" && byGameCount}
                   name="requiredVisits"
                   type="number"
                   min="1"
@@ -177,6 +179,24 @@ export default function RewardRules({
 
             {rewardType === "free_game" ? (
               <div className="space-y-3 rounded-2xl bg-slate-50 p-4">
+                <label className="flex items-center gap-2 text-sm font-bold">
+                  <input type="checkbox" name="byGameCount" checked={byGameCount}
+                    onChange={(event) => setByGameCount(event.target.checked)} />
+                  پاداش خودکار بر اساس تعداد بازی کپی‌خور
+                </label>
+                {byGameCount ? <div className="grid gap-3 sm:grid-cols-3">
+                  {([["paidGames", "تعداد بازی پرداختی"], ["freeGames", "تعداد بازی رایگان"]] as const).map(([name, label]) =>
+                    <label className="text-sm font-bold" key={name}>{label}
+                      <input name={name} type="number" min={1} max={100} required
+                        className="mt-1 h-10 w-full rounded-lg border px-3" />
+                    </label>)}
+                  <label className="text-sm font-bold">نوع کنسول
+                    <select name="copyDevice" className="mt-1 h-10 w-full rounded-lg border px-3" required>
+                      <option value="ps4">PS4</option>
+                      <option value="ps5">PS5</option>
+                    </select>
+                  </label>
+                </div> : <>
                 <label className="block text-xs font-bold text-slate-600">
                   شناسه دستگاه‌ها
                   <input
@@ -207,6 +227,7 @@ export default function RewardRules({
                     کپی‌خور
                   </label>
                 </div>
+                </>}
               </div>
             ) : null}
 
@@ -252,8 +273,9 @@ export default function RewardRules({
 
             <div className="rounded-2xl border border-blue-100 bg-blue-50 p-4 text-sm leading-7 text-blue-950">
               <strong className="block">پیش‌نمایش خوانا</strong>
-              بعد از تعداد مراجعه تعیین‌شده، «
-              {rewardTypeLabel[rewardType]}» برای مشتری صادر می‌شود.
+              {rewardType === "free_game" && byGameCount
+                ? "تخفیف بازی‌های رایگان در همان سفارش نصب بازی کپی‌خور اعمال می‌شود."
+                : `بعد از تعداد مراجعه تعیین‌شده، «${rewardTypeLabel[rewardType]}» برای مشتری صادر می‌شود.`}
               {rewardType === "free_shipping" ? (
                 <span className="block text-xs text-blue-700">
                   این پاداش فقط برای درخواست دارای پیک قابل استفاده است.
@@ -298,11 +320,8 @@ export default function RewardRules({
                     <div>
                       <h3 className="font-black text-slate-900">{rule.title}</h3>
                       <p className="mt-1 text-xs text-slate-500">
-                        {Number(rule.requiredVisits || 0).toLocaleString("fa-IR")}{" "}
-                        مراجعه ·{" "}
-                        {rule.recurrence === "repeat"
-                          ? "تکرارشونده"
-                          : "یک‌باره"}
+                        {rule.reward.paidGames ? "خودکار در هر سفارش واجد شرایط" :
+                          `${Number(rule.requiredVisits || 0).toLocaleString("fa-IR")} مراجعه · ${rule.recurrence === "repeat" ? "تکرارشونده" : "یک‌باره"}`}
                       </p>
                     </div>
                     <span
@@ -319,10 +338,9 @@ export default function RewardRules({
                     <p className="font-bold text-slate-900">
                       {rewardLabel(rule)}
                     </p>
-                    <p className="mt-1 text-xs text-slate-500">
-                      اعتبار:{" "}
-                      {rule.reward.validityDays.toLocaleString("fa-IR")} روز
-                    </p>
+                    {!rule.reward.paidGames && <p className="mt-1 text-xs text-slate-500">
+                      اعتبار{" "}{rule.reward.validityDays.toLocaleString("fa-IR")} روز
+                    </p>}
                   </div>
                   <button
                     type="button"
@@ -377,16 +395,12 @@ export default function RewardRules({
             <div className="mt-4 rounded-2xl bg-slate-50 p-4">
               <h3 className="font-black">{activationRule.title}</h3>
               <p className="mt-2 text-sm leading-7 text-slate-600">
-                بعد از هر{" "}
-                {Number(
-                  activationRule.requiredVisits || 0,
-                ).toLocaleString("fa-IR")}{" "}
-                مراجعه، {rewardLabel(activationRule)} صادر می‌شود.
+                {activationRule.reward.paidGames ? rewardLabel(activationRule) :
+                  `بعد از هر ${Number(activationRule.requiredVisits || 0).toLocaleString("fa-IR")} مراجعه، ${rewardLabel(activationRule)} صادر می‌شود.`}
               </p>
-              <p className="text-sm text-slate-500">
-                اعتبار:{" "}
-                {activationRule.reward.validityDays.toLocaleString("fa-IR")} روز
-              </p>
+              {!activationRule.reward.paidGames && <p className="text-sm text-slate-500">
+                اعتبار{" "}{activationRule.reward.validityDays.toLocaleString("fa-IR")} روز
+              </p>}
             </div>
             <div className="mt-5 flex gap-2">
               <button

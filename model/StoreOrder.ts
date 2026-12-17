@@ -1,4 +1,6 @@
 import mongoose from "mongoose";
+import { randomInt } from "node:crypto";
+import Appointment from "./Appointment";
 import { StoreCustomerSnapshotSchema } from "./StoreCustomerSnapshot";
 
 const storeOrderSchema = new mongoose.Schema(
@@ -46,23 +48,20 @@ const storeOrderSchema = new mongoose.Schema(
   },
 );
 
-const generateRandomCode = () => Math.floor(10000 + Math.random() * 90000);
+export async function generateStoreOrderDeliveryCode() {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const code = String(randomInt(10_000, 100_000));
+    const [manual, website] = await Promise.all([
+      mongoose.models.StoreOrder.exists({ deliveryCode: code }),
+      Appointment.exists({ storeOrderDeliveryCode: code }),
+    ]);
+    if (!manual && !website) return code;
+  }
+  throw new Error("کد تحویل در دسترس نبود؛ دوباره تلاش کنید.");
+}
 
 storeOrderSchema.pre("save", async function () {
-  if (!this.deliveryCode) {
-    let isUnique = false;
-    let newCode;
-
-    while (!isUnique) {
-      newCode = String(generateRandomCode());
-      const existing = await mongoose.models.StoreOrder.findOne({
-        deliveryCode: newCode,
-      });
-      if (!existing) isUnique = true;
-    }
-
-    this.deliveryCode = newCode;
-  }
+  if (!this.deliveryCode) this.deliveryCode = await generateStoreOrderDeliveryCode();
 });
 
 storeOrderSchema.index({ createdAt: 1, deliveryStatus: 1 });

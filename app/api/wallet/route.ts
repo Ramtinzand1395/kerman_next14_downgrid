@@ -1,7 +1,7 @@
 // app/api/wallet/route.ts
 // GET: موجودی + خلاصه کیف پول کاربر
 import { ok, requireUser } from "@/lib/loyalty/api";
-import { walletAvailable } from "@/lib/loyalty/wallet-allocation";
+import { walletAvailable, walletBuckets } from "@/lib/loyalty/wallet-allocation";
 import Wallet from "@/model/Loyalty Club/Wallet";
 export interface IExpiringCredit {
   amount: number;
@@ -28,14 +28,18 @@ export async function GET() {
   ).lean<IWallet>();
 
   const now = new Date();
-  const expiringSoon = (wallet?.expiringCredits ?? [])
-    .filter((c) => c.amount > 0 && c.expiresAt > now)
-    .reduce((s, c) => s + c.amount, 0);
+  const expiringCredits = wallet ? walletBuckets(wallet)
+    .filter(credit => credit.expiresAt > now)
+    .map(({ amount, expiresAt }) => ({ amount, expiresAt })) : [];
+  const expiringSoon = expiringCredits.reduce((sum, credit) => sum + credit.amount, 0);
+  const availableBalance = walletAvailable(wallet, now);
 
   return ok({
     balance: wallet?.balance,
-    availableBalance: walletAvailable(wallet, now),
+    availableBalance,
+    permanentBalance: Math.max(0, availableBalance - expiringSoon),
     expiringSoon,
+    expiringCredits,
     isActive: wallet?.isActive,
     hybridCheckoutEnabled: process.env.HYBRID_CHECKOUT_ENABLED === "true",
   });

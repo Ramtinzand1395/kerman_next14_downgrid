@@ -9,6 +9,7 @@ import Skeleton from "react-loading-skeleton";
 import { toast } from "react-toastify";
 import { Wallet, CreditCard, History, ChevronLeft, ChevronRight } from "lucide-react";
 import { toPersianDate } from "@/helpers/toPersianDate";
+import { formatTehran } from "@/lib/campaigns/tehran";
 import {
   apiFetch,
   faNum,
@@ -21,8 +22,9 @@ import {
 import { WALLET_TX_TYPES, WalletTxStatus, WalletTxType } from "@/types/loyalty";
 
 interface WalletSummary {
-  balance: number;
+  permanentBalance: number;
   expiringSoon: number;
+  expiringCredits: { amount: number; expiresAt: string }[];
   isActive: boolean;
 }
 
@@ -154,13 +156,13 @@ export default function MyWallet() {
         <div className="rounded-2xl border border-slate-200 bg-gradient-to-l from-indigo-600 to-violet-600 p-5 text-white shadow-sm">
           <div className="flex items-center gap-2 text-indigo-100">
             <Wallet className="h-5 w-5" />
-            <span className="text-sm">موجودی کیف پول</span>
+            <span className="text-sm">موجودی دائمی</span>
           </div>
           <p className="mt-3 text-2xl font-bold">
             {loadingSummary ? (
               <Skeleton width={120} height={28} baseColor="#818cf8" highlightColor="#a5b4fc" />
             ) : (
-              toman(summary?.balance ?? 0)
+              toman(summary?.permanentBalance ?? 0)
             )}
           </p>
         </div>
@@ -170,7 +172,11 @@ export default function MyWallet() {
           <p className="mt-3 text-xl font-bold text-amber-600">
             {loadingSummary ? <Skeleton width={100} height={24} /> : toman(summary?.expiringSoon ?? 0)}
           </p>
-          <p className="mt-1 text-xs text-slate-400">اعتبارات هدیه دارای تاریخ انقضا هستند</p>
+          {!!summary?.expiringCredits?.length && <ul className="mt-2 space-y-1 text-xs text-slate-600">
+            {summary.expiringCredits.map(({ amount, expiresAt }, index) => (
+              <li key={`${expiresAt}-${index}`}>{toman(amount)} تا <time dateTime={expiresAt}>{formatTehran(expiresAt)}</time> به وقت تهران</li>
+            ))}
+          </ul>}
         </div>
 
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">

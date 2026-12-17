@@ -1,3 +1,5 @@
+import { bagCategories } from "@/lib/catalog/bag-categories";
+
 export interface CategoryItem {
   name: string;
   slug: string;
@@ -47,6 +49,11 @@ export const categories: CategoryItem[] = [
       { name: "کیبورد", slug: "keyboard" },
       { name: "پاوربانک", slug: "powerbank" },
     ],
+  },
+  {
+    ...bagCategories[0],
+    description: "کیف حمل کنسول و کاور محافظ دسته پلی‌استیشن",
+    subcategories: bagCategories.slice(1).map(({ name, slug }) => ({ name, slug })),
   },
   {
     name: "خدمات",

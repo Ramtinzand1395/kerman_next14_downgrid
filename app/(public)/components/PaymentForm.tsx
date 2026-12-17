@@ -18,7 +18,7 @@ import { useRouter } from "@/app/components/navigation/NavigationFeedback";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "react-toastify";
 import { ButtonLoading } from "@/app/components/loading/LoadingSystem";
-import { COLLECT_SHIPPING_NOTE, shippingForServiceCart, type ShippingCalculation, type ShippingMethod } from "@/lib/shipping";
+import { freeShippingLabels, COLLECT_SHIPPING_NOTE, shippingForServiceCart, type ShippingCalculation, type ShippingMethod } from "@/lib/shipping";
 import { summarizeOrderMoney, type OrderMoneySummary } from "@/lib/orderSummary";
 import { profileRoute, serviceCartKey, serviceCheckoutPath } from "@/lib/profileRoutes";
 import OrderMoneySummaryView from "./OrderMoneySummary";
@@ -37,6 +37,8 @@ export interface AppliedCoupon {
 }
 
 type HybridQuote = {
+  spinShipping?: boolean;
+  appointmentShippingReason?: keyof typeof freeShippingLabels;
   summary: OrderMoneySummary;
   appointmentAmount?: number;
   availableBalance: number;
@@ -293,12 +295,11 @@ export default function PaymentForm({
     })),
   }), [appointmentId, selectedAddressId, selectedShippingMethod, appliedCoupon?.code, cart]);
 
-  const quoteNeeded = Boolean(appointmentId) || useWallet || (hybridEnabled && (gatewaySummary ?? orderSummary).payable === 0);
 
   useEffect(() => {
     setHybridQuote(null);
     setQuoteError("");
-    if (!quoteNeeded || activeHold || (!hybridEnabled && !appointmentId) || !shippingReady || (!buildPayload.items.length && !appointmentId)) {
+    if (activeHold || (!hybridEnabled && useWallet && !appointmentId) || !shippingReady || (!buildPayload.items.length && !appointmentId)) {
       setQuoteLoading(false);
       return;
     }
@@ -319,7 +320,7 @@ export default function PaymentForm({
       if (!controller.signal.aborted) setQuoteLoading(false);
     });
     return () => controller.abort();
-  }, [activeHold, appointmentId, buildPayload, hybridEnabled, quoteNeeded, quoteRefresh, shippingReady, useWallet]);
+  }, [activeHold, appointmentId, buildPayload, hybridEnabled, quoteRefresh, shippingReady, useWallet]);
 
   function rememberHold(record: HeldCheckout | null) {
     setHeld(record);
@@ -333,7 +334,9 @@ export default function PaymentForm({
 
   const displayedQuote = activeHold?.quote ?? hybridQuote;
   const estimate = gatewaySummary ?? orderSummary;
-  const shownSummary = quoteNeeded && displayedQuote ? displayedQuote.summary
+  const quoteNeeded = Boolean(appointmentId) || useWallet || !!displayedQuote?.spinShipping
+    || (hybridEnabled && (displayedQuote?.summary ?? estimate).payable === 0);
+  const shownSummary = displayedQuote ? displayedQuote.summary
     : { ...estimate, payable: estimate.payable + (serviceAmount ?? 0) };
 
   const redirectToLogin = () => {
@@ -497,7 +500,7 @@ export default function PaymentForm({
   };
 
   const canPayWithWallet =
-    walletActive && walletBalance !== null && walletBalance >= orderSummary.payable;
+    walletActive && walletBalance !== null && walletBalance >= shownSummary.payable;
 
   return (
     <div className="rounded-3xl border border-slate-200 bg-white p-4 shadow-sm md:p-6">
@@ -626,15 +629,19 @@ export default function PaymentForm({
                       />
                       <span>
                         <span className="block text-sm font-bold text-slate-900">
-                          {option.title} — {option.label}
+                          {option.title} — {selectedShippingMethod === option.method && shownSummary.freeShippingReason
+                            && displayedQuote?.summary.shippingCost === 0 ? "۰ تومان" : option.label}
                         </span>
+                        {option.dispatchTime && <span className="mt-1 block text-xs font-semibold text-slate-600">
+                          ساعت حرکت برنامه‌ریزی‌شدهٔ پیک {option.dispatchTime.replace(/\d/g, digit => "۰۱۲۳۴۵۶۷۸۹"[Number(digit)])} به وقت تهران
+                        </span>}
                       </span>
                     </span>
                   </label>
                 ))}
               </div>
             )}
-            {shippingInfo?.paymentTiming === "on_delivery" && (
+            {shippingInfo?.paymentTiming === "on_delivery" && !shownSummary.freeShippingReason && (
               <p className="mt-3 text-xs leading-6 text-slate-600">{COLLECT_SHIPPING_NOTE}</p>
             )}
           </div>
@@ -691,7 +698,8 @@ export default function PaymentForm({
               summary={shownSummary}
               hasProducts={cart.length > 0}
               serviceAmount={displayedQuote?.appointmentAmount ?? serviceAmount}
-              shippingLabel={!selectedAddress ? "بدون ارسال کالا" : shippingInfo?.label || "پس از انتخاب روش ارسال"}
+              shippingLabel={shownSummary.freeShippingReason ? freeShippingLabels[shownSummary.freeShippingReason]
+                : !selectedAddress ? "بدون ارسال کالا" : shippingInfo?.label || "پس از انتخاب روش ارسال"}
               compact
             />
           </div>
@@ -707,8 +715,10 @@ export default function PaymentForm({
                   onChange={(event) => setUseWallet(event.target.checked)} />
                 استفاده از موجودی کیف پول
               </label>}
-              {quoteNeeded && quoteLoading && <p role="status">در حال محاسبه سهم کیف پول…</p>}
-              {quoteNeeded && quoteError && <p role="alert" className="text-rose-700">{quoteError} <button type="button"
+              {displayedQuote?.appointmentShippingReason &&
+                <p className="font-semibold text-emerald-700">{freeShippingLabels[displayedQuote.appointmentShippingReason]}</p>}
+              {quoteLoading && <p role="status">در حال محاسبه مبلغ پرداخت…</p>}
+              {quoteError && <p role="alert" className="text-rose-700">{quoteError} <button type="button"
                 onClick={() => setQuoteRefresh((value) => value + 1)} className="underline">تلاش دوباره</button></p>}
               {useWallet && displayedQuote && (
                 <>
@@ -730,7 +740,7 @@ export default function PaymentForm({
         <button
           type="button"
           onClick={quoteNeeded || activeHold ? submitHybrid : submitOrder}
-          disabled={loading || walletLoading || (!cart.length && !appointmentId) || !shippingReady || (
+          disabled={loading || walletLoading || quoteLoading || (!cart.length && !appointmentId) || !shippingReady || (
             (quoteNeeded || Boolean(activeHold)) && (!displayedQuote || displayedQuote.blocked || quoteLoading)
           )}
           className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-900 py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:bg-slate-300"
@@ -755,7 +765,7 @@ export default function PaymentForm({
           type="button"
           onClick={payWithWallet}
           disabled={
-            loading || walletLoading || cart.length === 0 || !canPayWithWallet || !shippingReady
+            loading || walletLoading || quoteLoading || cart.length === 0 || !canPayWithWallet || !shippingReady
           }
           title={
             !canPayWithWallet && walletBalance !== null

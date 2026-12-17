@@ -239,6 +239,7 @@ export default function CourierSettings({
           <SectionLabel icon={Clock3} title="بازه‌های دریافت پیک" />
           <TimeWindowsEditor
             windows={courierWindows}
+            showDepartureTime
             max={10}
             onChange={(courierWorkingWindows) =>
               onChange({ ...settings, courierWorkingWindows })
@@ -476,21 +477,25 @@ function SectionLabel({
   );
 }
 
-function TimeWindowsEditor({
+type TimeWindow = { start: string; end: string; departureTime?: string };
+
+export function TimeWindowsEditor({
   windows,
   max,
   onChange,
+  showDepartureTime = false,
 }: {
-  windows: Array<{ start: string; end: string }>;
+  windows: TimeWindow[];
   max: number;
-  onChange: (windows: Array<{ start: string; end: string }>) => void;
+  onChange: (windows: TimeWindow[]) => void;
+  showDepartureTime?: boolean;
 }) {
   return (
     <>
       <div className="mt-3 grid gap-2 lg:grid-cols-2">
         {windows.map((window, index) => (
           <div
-            key={`${index}-${window.start}`}
+            key={index}
             className="grid grid-cols-[1fr_auto_1fr_auto] items-end gap-2 rounded-2xl bg-slate-50 p-3"
           >
             <label className="text-xs text-slate-500">
@@ -541,6 +546,13 @@ function TimeWindowsEditor({
             >
               <Trash2 className="h-4 w-4" />
             </button>
+            {showDepartureTime && <label className="col-span-full text-xs text-slate-600">
+              ساعت حرکت برنامه‌ریزی‌شدهٔ پیک
+              <input type="time" value={window.departureTime ?? ""}
+                onChange={(event) => onChange(windows.map((item, itemIndex) =>
+                  itemIndex === index ? { ...item, departureTime: event.target.value || undefined } : item))}
+                className="mt-1 block h-10 w-full rounded-xl border border-slate-200 bg-white px-2" />
+            </label>}
           </div>
         ))}
       </div>

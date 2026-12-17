@@ -22,6 +22,21 @@ export function Text({ label, value, set, type = "text", required, area = false 
   </Label>;
 }
 
+export function ColorField({ label, value, fallback, set }: {
+  label: string; value?: string; fallback: string; set: (value: string | undefined) => void;
+}) {
+  return <div className="flex items-end gap-2">
+    <input type="color" aria-label={label + "، انتخاب رنگ"} className="h-10 w-12 shrink-0 cursor-pointer"
+      value={value && /^#[0-9a-f]{6}$/i.test(value) ? value : fallback}
+      onChange={(event) => set(event.target.value)} />
+    <Label text={label}>
+      <input className={inputClass} dir="ltr" value={value ?? ""} placeholder={fallback}
+        pattern="#[0-9a-fA-F]{6}" maxLength={7} title="کد HEX شش‌رقمی مانند #FFFFFF"
+        onChange={(event) => set(event.target.value || undefined)} />
+    </Label>
+  </div>;
+}
+
 export function NumberField({ label, value, set, min = 0, max = 1000 }: {
   label: string; value: number; set: (value: number) => void; min?: number; max?: number;
 }) {

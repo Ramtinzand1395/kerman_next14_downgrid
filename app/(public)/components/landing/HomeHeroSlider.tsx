@@ -64,10 +64,11 @@ export default function HomeHeroSlider({ allSlides, children }: { allSlides: Her
     </>;
     const promoted = banners.map<HeroSlide>((banner, index) => ({
       id: campaign.id + "-" + banner.id, image: banner.desktop?.url ?? banner.mobile?.url ?? "",
-      imageAlt: banner.alt || banner.title, title: banner.title, description: "",
+      imageAlt: banner.alt || banner.title, title: banner.title, description: banner.description ?? "",
       primaryCta: { label: banner.button || "مشاهده پیشنهاد", href: banner.href || campaignHref(campaign) },
-      accent: campaign.colors.accent, panel: campaign.colors.background,
-      text: campaign.colors.text, mutedText: campaign.colors.text, buttonText: campaign.colors.background,
+      accent: campaign.colors.accent, panel: banner.mobileBackground ?? campaign.colors.background,
+      text: banner.textColor ?? campaign.colors.text, mutedText: banner.textColor ?? campaign.colors.text,
+      buttonText: banner.ctaTextColor ?? campaign.colors.background,
       banner, priority: index === 0 && mode === "replace",
       promotion: { id: campaign.id, name: campaign.name, banner: banner.id, position: "slider" },
     }));
@@ -256,7 +257,9 @@ function HeroCarousel({
                   >
                     {slide.title}
                   </Heading>
-                  <p className="mt-2 max-w-xl text-sm font-medium leading-7 text-[var(--hero-muted)] sm:mt-2.5 sm:text-[clamp(0.75rem,1.25vw,1rem)] sm:leading-6 lg:leading-7">
+                  <p className={`mt-2 text-sm font-medium leading-7 text-[var(--hero-muted)] sm:mt-2.5 sm:text-[clamp(0.75rem,1.25vw,1rem)] sm:leading-6 lg:leading-7 ${
+                      slide.banner ? "whitespace-pre-line [overflow-wrap:anywhere] sm:max-w-[min(17rem,54%)] lg:max-w-[min(17rem,48%)]" : "max-w-xl"
+                    }`}>
                     {slide.description}
                   </p>
                   <div className="mt-4 flex min-[380px]:flex-row sm:mt-4 lg:mt-5">
@@ -267,6 +270,7 @@ function HeroCarousel({
                         if (slide.promotion && slide.primaryCta.href) campaignEvent("select_promotion", slide.promotion, preview, false);
                       }}
                       tabIndex={isActive ? 0 : -1}
+                      style={{ backgroundColor: slide.banner?.ctaBackground }}
                       className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-[var(--hero-accent)] px-5 text-sm font-black text-[var(--hero-button-text)] shadow-lg transition hover:-translate-y-0.5 hover:brightness-110 focus:outline-none focus:ring-2 focus:ring-white focus:ring-offset-2 focus:ring-offset-[#082e6c] sm:min-h-11"
                     >
                       {slide.primaryCta.label}

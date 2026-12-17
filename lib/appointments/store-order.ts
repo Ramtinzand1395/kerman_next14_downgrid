@@ -28,7 +28,7 @@ export function websiteStoreOrders(activeOnly: boolean): PipelineStage[] {
       description: 1,
       updatedAt: 1,
       createdAt: "$storeOrderRegisteredAt",
-      deliveryCode: "$trackingCode",
+      deliveryCode: { $ifNull: ["$storeOrderDeliveryCode", "$trackingCode"] },
       serviceType: 1,
       consoleType: { $switch: { branches: [
         { case: { $and: [{ $eq: ["$installationType", "copy"] }, { $eq: ["$device", "ps5"] }] }, then: "ps5Copy" },

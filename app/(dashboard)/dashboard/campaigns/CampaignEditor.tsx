@@ -4,7 +4,7 @@ import { useState } from "react";
 import { bannerSlots, timerSlots, type CampaignInput, type CampaignBanner } from "@/validations/storefront-campaign";
 import { blankBanner, blankBlock, blockLabels, slotLabels } from "@/lib/campaigns/editor";
 import {
-  type Asset, buttonClass, inputClass, Check, DateField, NumberField, Panel, Photo, Select, Text,
+  type Asset, buttonClass, inputClass, Check, ColorField, DateField, NumberField, Panel, Photo, Select, Text,
 } from "./Fields";
 
 type Catalog = { products: { id: string; title: string }[]; categories: { slug: string; title: string }[] };
@@ -112,6 +112,10 @@ export default function CampaignEditor({ value, onChange, id, assets, onUpload, 
         <div className={grid}>
           {labeled(["title", "alt", "button", "href"] as const, { title: "عنوان بنر", alt: "متن جایگزین تصویر", button: "متن دکمه", href: "لینک بنر" })
             .map(([key, label]) => <Text key={key} label={label} value={banner[key]} set={(v) => bannerChange(index, { [key]: v })} />)}
+          <div className="md:col-span-2">
+            <Text label="متن زیر تیتر" value={banner.description ?? ""} area
+              set={(description) => bannerChange(index, { description })} />
+          </div>
           <Select label="موقعیت بنر" value={banner.slot} options={labeled(bannerSlots, slotLabels)}
             set={(slot) => bannerChange(index, { slot, mode: banner.mode === "append" && slot !== "slider" ? "replace" : banner.mode })} />
           <Select label="نحوه نمایش" value={banner.mode} options={modes.filter(([mode]) => mode !== "append" || banner.slot === "slider")}
@@ -123,6 +127,22 @@ export default function CampaignEditor({ value, onChange, id, assets, onUpload, 
           <DateField label="شروع اختصاصی بنر" value={banner.startsAt} set={(startsAt) => bannerChange(index, { startsAt })} />
           <DateField label="پایان اختصاصی بنر" value={banner.endsAt} set={(endsAt) => bannerChange(index, { endsAt })} />
         </div>
+        {banner.mode !== "hide" && <fieldset className="grid gap-3">
+          <legend className="mb-2 text-sm font-bold text-slate-900">رنگ‌های بنر</legend>
+          <div className={grid}>
+            {([
+              ["textColor", "رنگ متن بنر", value.colors.text],
+              ["ctaBackground", "پس‌زمینه دکمه", banner.slot === "slider" && banner.mode !== "alongside" ? value.colors.accent : "#ffffff"],
+              ["ctaTextColor", "رنگ متن دکمه", banner.slot === "slider" && banner.mode !== "alongside" ? value.colors.background : "#020617"],
+              ["mobileBackground", "پس‌زمینه زیر تصویر در موبایل", value.colors.background],
+            ] as const).map(([field, label, fallback]) => <ColorField key={field}
+              label={label} value={banner[field]} fallback={fallback}
+              set={(color) => bannerChange(index, { [field]: color })} />)}
+          </div>
+          <button type="button" className={buttonClass + " w-fit"} onClick={() => bannerChange(index, {
+            textColor: undefined, ctaBackground: undefined, ctaTextColor: undefined, mobileBackground: undefined,
+          })}>بازگرداندن رنگ‌های پیش‌فرض</button>
+        </fieldset>}
         <Check label="بنر فعال" value={banner.enabled} set={(enabled) => bannerChange(index, { enabled })} />
         {banner.mode !== "hide" && <div className={grid}>
           <Photo {...photos} label="تصویر دسکتاپ" value={banner.desktop} dimensions={dimensions[banner.slot][0]} set={(desktop) => bannerChange(index, { desktop })} />

@@ -11,6 +11,7 @@ export type OrderMoneySummary = {
   productDiscount: number;
   couponDiscount: number;
   shippingCost: number;
+  freeShippingReason?: import("./shipping").FreeShippingReason;
   payable: number;
   itemCount: number;
 };
@@ -30,6 +31,7 @@ export function summarizeOrderMoney(input: {
   totalPrice?: number | null;
   couponDiscount?: number | null;
   shippingCost?: number | null;
+  shipping?: { freeReason?: import("./shipping").FreeShippingReason } | null;
   finalPrice?: number | null;
 }): OrderMoneySummary {
   const items = Array.isArray(input.items) ? input.items : [];
@@ -57,6 +59,7 @@ export function summarizeOrderMoney(input: {
     productDiscount: Math.max(0, originalItemsTotal - itemsTotal),
     couponDiscount,
     shippingCost,
+    ...(input.shipping?.freeReason ? { freeShippingReason: input.shipping.freeReason } : {}),
     payable: storedFinalPrice || calculatedPayable,
     itemCount: items.reduce((sum, item) => sum + money(item.quantity), 0),
   };

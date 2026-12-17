@@ -24,8 +24,8 @@ import { safeParseJSON } from "@/helpers/safeParseJSON";
 import { toast } from "react-toastify";
 import ProductImage from "@/app/components/ProductImage";
 import { PageLoading } from "@/app/components/loading/LoadingSystem";
-import { calculateShippingInfo, shippingForServiceCart } from "@/lib/shipping";
-import { summarizeOrderMoney } from "@/lib/orderSummary";
+import { calculateShippingInfo, freeShippingLabels, shippingForServiceCart } from "@/lib/shipping";
+import { summarizeOrderMoney, type OrderMoneySummary } from "@/lib/orderSummary";
 import OrderMoneySummaryView from "../components/OrderMoneySummary";
 import ShippingPoster from "../components/ShippingPoster";
 import { serviceCheckoutPath, serviceCartKey } from "@/lib/profileRoutes";
@@ -140,7 +140,28 @@ export default function CartPage({ shippingSettings, service, invalidService }: 
     }
   }, [selectedAddress, shippingSettings, digitalOnly, serviceId]);
 
-  const orderSummary = useMemo(() => {
+  const [quoted, setQuoted] = useState<{ summary: OrderMoneySummary; appointmentAmount?: number; appointmentShippingReason?: keyof typeof freeShippingLabels }>();
+  const addressId = selectedAddress?._id;
+  const couponCode = appliedCoupon?.code;
+  useEffect(() => {
+    setQuoted(undefined);
+    if (activeStep === 3 || (!serviceId && !addressId) || (cart.length > 0 && !digitalOnly && !shippingInfo)) return;
+    if (!cart.length && !serviceId) return;
+    const controller = new AbortController();
+    fetch("/api/payment-hybrid", {
+      method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
+      body: JSON.stringify({ action: "quote", useWallet: false, payload: {
+        appointmentId: serviceId, addressId: digitalOnly ? undefined : addressId,
+        shippingMethod: shippingInfo?.method, couponCode,
+        items: cart.map(({ productId, variantId, quantity }) => ({ productId, variantId: variantId || undefined, quantity })),
+      } }),
+    }).then(response => response.json()).then(data => {
+      if (!controller.signal.aborted && data.success) setQuoted(data.quote);
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [activeStep, serviceId, addressId, cart, couponCode, digitalOnly, shippingInfo]);
+
+  const estimatedSummary = useMemo(() => {
     const items = cart.map((item) => ({
       price: item.price,
       discountPrice: item.discountPrice,
@@ -160,6 +181,7 @@ export default function CartPage({ shippingSettings, service, invalidService }: 
     });
     return { ...products, payable: products.payable + (service?.amount ?? 0) };
   }, [cart, shippingInfo, appliedCoupon, service]);
+  const orderSummary = quoted?.summary ?? estimatedSummary;
 
   useEffect(() => {
     if (previousCouponCartKeyRef.current === couponCartKey) return;
@@ -528,14 +550,16 @@ export default function CartPage({ shippingSettings, service, invalidService }: 
                   <OrderMoneySummaryView
                     summary={orderSummary}
                     hasProducts={cart.length > 0}
-                    serviceAmount={service?.amount}
+                    serviceAmount={quoted?.appointmentAmount ?? service?.amount}
                     shippingLabel={
-                      digitalOnly ? "بدون ارسال" : selectedAddress && shippingInfo
+                      orderSummary.freeShippingReason ? freeShippingLabels[orderSummary.freeShippingReason] : digitalOnly ? "بدون ارسال" : selectedAddress && shippingInfo
                         ? shippingInfo.label
                         : "محاسبه بر اساس آدرس"
                     }
                     compact
                   />
+                  {quoted?.appointmentShippingReason &&
+                    <p className="mt-2 text-sm font-semibold text-emerald-700">{freeShippingLabels[quoted.appointmentShippingReason]}</p>}
                 </div>
               </>
             )}

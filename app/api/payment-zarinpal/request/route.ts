@@ -1,3 +1,5 @@
+import { randomUUID, createHash } from "node:crypto";
+import { findCheckoutAttemptForRequest, HybridCheckoutError, quoteHybridCheckout, startHybridCheckout } from "@/lib/hybrid-checkout";
 import { accountMutationIsSameOrigin } from "@/lib/account-email";
 import dbConnect from "@/lib/mongodb";
 import { parseAnalyticsSession } from "@/lib/analytics/ecommerce";
@@ -39,7 +41,18 @@ export async function POST(req: NextRequest) {
 
     const payload: CheckoutPayload & { expectedTotalToman?: number } = await req.json();
     const idempotencyKey = req.headers.get("Idempotency-Key")?.trim() || null;
+    const requestId = idempotencyKey
+      ? createHash("sha256").update("gateway-spin:" + idempotencyKey).digest("hex").slice(0, 32)
+      : randomUUID();
     if (idempotencyKey) {
+      const existing = await findCheckoutAttemptForRequest(session.user.id, requestId);
+      if (existing?.snapshot.spinShippingRewardId) {
+        if (payload.expectedTotalToman !== undefined && payload.expectedTotalToman !== existing.snapshot.finalPrice) {
+          return NextResponse.json({ success: false, error: "مبلغ درخواست با پرداخت موجود مطابقت ندارد." }, { status: 409 });
+        }
+        const result = await startHybridCheckout(session.user.id, requestId, existing.confirmation, payload, false);
+        return NextResponse.json({ success: true, ...result });
+      }
       await TempPayment.init();
       const stored = await TempPayment.findOne({ userId: session.user.id, idempotencyKey,
         purpose: { $nin: ["hybrid_checkout", "wallet_charge"] } }).lean();
@@ -61,6 +74,16 @@ export async function POST(req: NextRequest) {
     if (payload.expectedTotalToman !== undefined && payload.expectedTotalToman !== finalPrice) {
       return NextResponse.json({ success: false, code: "QUOTE_CHANGED", summary: summarizeOrderMoney(snapshot),
         error: "مبلغ سفارش تغییر کرده است. مبلغ جدید را بررسی و تأیید کنید." }, { status: 409 });
+    }
+    if (snapshot.spinShippingRewardId) {
+      const user = session.user.id;
+      const { quote } = await quoteHybridCheckout(user, payload, undefined, false);
+      if (quote.summary.payable !== finalPrice || !quote.spinShipping) {
+        return NextResponse.json({ success: false, code: "QUOTE_CHANGED", summary: quote.summary,
+          error: "وضعیت جایزه ارسال تغییر کرده است. مبلغ جدید را تأیید کنید." }, { status: 409 });
+      }
+      const result = await startHybridCheckout(user, requestId, quote.confirmation, payload, false);
+      return NextResponse.json({ success: true, ...result });
     }
     const merchant_id = process.env.ZARINPAL_MERCHANT_ID?.trim();
     if (!merchant_id) {
@@ -119,6 +142,9 @@ export async function POST(req: NextRequest) {
       url: `https://payment.zarinpal.com/pg/StartPay/${authority}`,
     });
   } catch (error) {
+    if (error instanceof HybridCheckoutError) {
+      return NextResponse.json({ success: false, code: error.code, error: error.message }, { status: error.status });
+    }
     if (
       error instanceof CheckoutPricingError ||
       error instanceof InvalidShippingDestinationError ||

@@ -25,7 +25,7 @@ interface Settings {
   cashback: { defaultPercent: number; enabled: boolean };
   referral: { referrerReward: number; refereeReward: number; minFirstPurchase: number };
   loginStreak: { dailyXpRewards: number[]; daySevenWalletReward: number };
-  spin: { enabled: boolean; extraSpinCost: number };
+  freeShipping?: { enabled: boolean; minimumToman: number; postal: boolean; courier: boolean };
   wallet: { minCharge: number; maxCharge: number; giftExpiryDays: number };
 }
 
@@ -45,8 +45,11 @@ export function SettingsTab() {
   const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
-    const res = await apiFetch<Settings>("/api/admin/loyalty/settings");
-    if (res.ok && res.data) setSettings(res.data);
+    const res = await apiFetch<Settings & { spin?: unknown }>("/api/admin/loyalty/settings");
+    if (res.ok && res.data) {
+      const { spin: _spin, ...settings } = res.data;
+      setSettings(settings);
+    }
     else if (res.error) toast.error(res.error);
   }, []);
 
@@ -55,6 +58,10 @@ export function SettingsTab() {
   }, [load]);
 
   if (!settings) return <PageLoading />;
+
+  const freeShipping = settings.freeShipping ?? { enabled: false, minimumToman: 10_000_000, postal: true, courier: true };
+  const setFreeShipping = (patch: Partial<typeof freeShipping>) =>
+    setSettings({ ...settings, freeShipping: { ...freeShipping, ...patch } });
 
   const setXp = (k: keyof Settings["xp"], v: number) =>
     setSettings({ ...settings, xp: { ...settings.xp, [k]: v } });
@@ -73,6 +80,16 @@ export function SettingsTab() {
 
   return (
     <div className="space-y-5">
+      <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-5">
+        <h3 className="font-bold">ارسال رایگان بر اساس مبلغ خرید</h3>
+        <Toggle label="فعال" checked={freeShipping.enabled} onChange={(enabled) => setFreeShipping({ enabled })} />
+        <Field label="حداقل مبلغ خرید پس از تخفیف (تومان)">
+          <MoneyInput className={inputCls} min={0} value={freeShipping.minimumToman}
+            onValueChange={(value) => setFreeShipping({ minimumToman: Number(value) })} />
+        </Field>
+        <Toggle label="ارسال پستی رایگان" checked={freeShipping.postal} onChange={(postal) => setFreeShipping({ postal })} />
+        <Toggle label="پیک رایگان" checked={freeShipping.courier} onChange={(courier) => setFreeShipping({ courier })} />
+      </div>
       {/* مقادیر XP */}
       <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <h3 className="mb-4 font-bold text-slate-800">مقادیر امتیاز (XP)</h3>
@@ -214,16 +231,6 @@ export function SettingsTab() {
           </div>
 
           <div className="grid grid-cols-2 gap-5">
-            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-              <h3 className="mb-4 font-bold text-slate-800">گردونه شانس</h3>
-              <Toggle
-                checked={settings.spin.enabled}
-                onChange={(v) =>
-                  setSettings({ ...settings, spin: { ...settings.spin, enabled: v } })
-                }
-                label="فعال"
-              />
-            </div>
             <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
               <h3 className="mb-4 font-bold text-slate-800">انقضای هدیه (روز)</h3>
               <input

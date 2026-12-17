@@ -38,6 +38,7 @@ const CourierSchema = new Schema(
     regionId: { type: String, trim: true, default: "" },
     regionTitle: { type: String, trim: true, default: "" },
     pickupDate: { type: Date, required: true },
+    pickupDepartureAt: Date,
     pickupWindow: {
       start: { type: String, required: true },
       end: { type: String, required: true },
@@ -115,6 +116,7 @@ const AppointmentSchema = new Schema(
       serviceDiscountAmount: { type: Number, default: 0, min: 0 },
       serviceFinalAmount: { type: Number, default: null, min: 0 },
       shippingBaseAmount: { type: Number, default: 0, min: 0 },
+      shippingFreeReason: { type: String, enum: ["loyalty_minimum", "spin_reward"] },
       shippingDiscountAmount: { type: Number, default: 0, min: 0 },
       shippingFinalAmount: { type: Number, default: 0, min: 0 },
       totalDiscountAmount: { type: Number, default: 0, min: 0 },
@@ -133,6 +135,7 @@ const AppointmentSchema = new Schema(
     payment: {
       status: { type: String, enum: ["unpaid", "initiating", "pending", "paid", "failed"], default: "unpaid" },
       amount: { type: Number, min: 0 },
+      method: { type: String, enum: ["in_store"] },
       authority: { type: String },
       refId: { type: String },
       startedAt: { type: Date },
@@ -143,6 +146,7 @@ const AppointmentSchema = new Schema(
     },
     storeOrderCustomer: { type: Schema.Types.ObjectId, default: null },
     storeOrderCustomerSnapshot: StoreCustomerSnapshotSchema,
+    storeOrderDeliveryCode: { type: String, match: /^[1-9]\d{4}$/ },
     storeOrderDeliveredAt: { type: Date, default: null },
     storeOrderRegisteredAt: { type: Date, default: null },
     completedAt: { type: Date, default: null },
@@ -154,6 +158,9 @@ const AppointmentSchema = new Schema(
 );
 
 AppointmentSchema.index({ "payment.authority": 1 }, { unique: true, partialFilterExpression: { "payment.authority": { $type: "string" } } });
+AppointmentSchema.index({ storeOrderDeliveryCode: 1 }, {
+  unique: true, partialFilterExpression: { storeOrderDeliveryCode: { $type: "string" } },
+});
 AppointmentSchema.index({ user: 1, clientRequestKey: 1 }, { unique: true });
 AppointmentSchema.index({ serviceType: 1, startsAt: 1, status: 1 });
 AppointmentSchema.index({ fulfillment: 1, status: 1 });

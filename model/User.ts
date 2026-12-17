@@ -5,6 +5,7 @@ import { VIP_TIERS, VipTier } from "@/types/loyalty";
 interface IUser extends Document {
   username?: string;
   firstName?: string;
+  wheelDrawVersion?: number;
   lastName?: string;
   storeOrderPendingSignup?: boolean;
   legacyCustomerId?: mongoose.Types.ObjectId;
@@ -70,6 +71,7 @@ const StoreProfileSchema = new Schema<StoreProfile>(
 const UserSchema = new Schema<IUser>(
   {
     username: { type: String, default: "کاربر", required: true },
+    wheelDrawVersion: { type: Number, select: false },
     firstName: { type: String, trim: true, maxlength: 80 },
     lastName: { type: String, trim: true, maxlength: 80 },
     storeOrderPendingSignup: Boolean,

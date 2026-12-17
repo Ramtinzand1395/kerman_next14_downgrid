@@ -1,11 +1,12 @@
 import mongoose from "mongoose";
-import { DEFAULT_SHIPPING_SETTINGS } from "@/lib/shipping";
+import { DEFAULT_LOCAL_DISPATCH_TIME, DEFAULT_SHIPPING_SETTINGS } from "@/lib/shipping";
 
 const StoreShippingSettingsSchema = new mongoose.Schema(
   {
     key: { type: String, unique: true, default: "global" },
     version: { type: Number, default: 1 },
     localDelivery: {
+      dispatchTime: { type: String, default: DEFAULT_LOCAL_DISPATCH_TIME },
       enabled: { type: Boolean, default: true },
       feeToman: { type: Number, default: DEFAULT_SHIPPING_SETTINGS.localDelivery.feeToman, min: 1 },
       title: { type: String, default: DEFAULT_SHIPPING_SETTINGS.localDelivery.title },

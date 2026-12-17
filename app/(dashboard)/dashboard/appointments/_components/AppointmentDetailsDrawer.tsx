@@ -310,7 +310,7 @@ export default function AppointmentDetailsDrawer({ item: initialItem, onClose }:
             </button>
             {error && <p role="alert" className="mt-2 text-xs text-rose-700">{error} اطلاعات نمایش‌داده‌شده ممکن است قدیمی باشد.</p>}
             <dl className="mt-3 space-y-2 rounded-xl bg-slate-50 p-3 text-sm" aria-live="polite" aria-busy={loading}>
-              <PriceRow label="وضعیت پرداخت زرین‌پال" value={paymentLabels[item.payment?.status || "unpaid"] || "نامشخص"} />
+              <PriceRow label={item.payment?.method === "in_store" ? "وضعیت پرداخت حضوری" : "وضعیت پرداخت"} value={paymentLabels[item.payment?.status || "unpaid"] || "نامشخص"} />
               <div className="flex flex-wrap justify-between gap-3">
                 <dt className="text-slate-500">کد پیگیری پرداخت</dt>
                 <dd className="break-all font-mono font-bold" dir="ltr">{item.payment?.refId || "—"}</dd>

@@ -38,14 +38,14 @@ export async function POST(req: Request) {
     const userId = session.user.id;
     const input = body.data.payload;
     const checkout = { ...input, shippingMethod: input.shippingMethod ?? undefined };
-    if (process.env.HYBRID_CHECKOUT_ENABLED !== "true" && body.data.action === "quote" && !("appointmentId" in checkout)) {
+    if (process.env.HYBRID_CHECKOUT_ENABLED !== "true" && body.data.action === "quote" && body.data.useWallet && !("appointmentId" in checkout)) {
       return errorResponse("پرداخت ترکیبی موقتاً در دسترس نیست.", 503, "HYBRID_DISABLED");
     }
     await dbConnect();
     if (body.data.action === "quote") {
       await releaseExpiredHybridCheckouts(userId);
       const { quote, appointmentAmount } = await quoteHybridCheckout(userId, checkout, undefined, body.data.useWallet);
-      return NextResponse.json({ success: true, quote: { ...quote, ...(appointmentAmount > 0 ? { appointmentAmount } : {}) } }, { headers: { "Cache-Control": "no-store" } });
+      return NextResponse.json({ success: true, quote: { ...quote, ...("appointmentId" in checkout ? { appointmentAmount } : {}) } }, { headers: { "Cache-Control": "no-store" } });
     }
     const result = await startHybridCheckout(userId, body.data.requestId, body.data.confirmation, checkout, body.data.useWallet);
     return NextResponse.json({ success: true, ...result }, { headers: { "Cache-Control": "no-store" } });

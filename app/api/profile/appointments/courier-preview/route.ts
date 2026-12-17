@@ -4,6 +4,7 @@ import Address from "@/model/Address";
 import GameList from "@/model/GameList";
 import VisitReward from "@/model/VisitReward";
 import { requireUser } from "@/lib/loyalty/api";
+import { copyGameDiscount, quoteCopyGameReward } from "@/lib/appointments/rewards.service";
 import { computeAppointmentPricing } from "@/lib/appointments/policy";
 import { findCourierRegion, getAppointmentSettings } from "@/lib/appointments/settings";
 import {
@@ -19,7 +20,8 @@ export const runtime = "nodejs";
 const objectIdRegex = /^[a-f\d]{24}$/i;
 
 const courierPreviewSchema = z.object({
-  addressId: z.string().regex(objectIdRegex, "شناسه آدرس نامعتبر است"),
+  fulfillment: z.enum(["courier", "in_store"]).default("courier"),
+  addressId: z.string().regex(objectIdRegex, "شناسه آدرس نامعتبر است").optional(),
   serviceType: z.enum(["game_install", "repair"]).optional(),
   device: z.string().trim().max(60).optional(),
   installationType: z.enum(["account", "copy"]).nullable().optional(),
@@ -50,7 +52,26 @@ export async function POST(req: Request) {
     );
   }
 
-  const { addressId, serviceType, device, installationType, selectedRewardId, selectedGames } = parsed.data;
+  const { fulfillment, addressId, serviceType, device, installationType, selectedRewardId, selectedGames } = parsed.data;
+
+  if (fulfillment === "in_store") {
+    if (serviceType !== "game_install" || installationType !== "copy" || !device || !selectedGames.length) {
+      return NextResponse.json({ copyGameReward: null });
+    }
+    const platforms = installationPlatforms(device, installationType);
+    const catalog = await GameList.find({ platform: { $in: catalogPlatformAliases(platforms) } })
+      .select(INSTALLATION_GAME_FIELDS).lean() as GameCatalogDocument[];
+    let games: InstallationGame[];
+    try {
+      games = resolveInstallationGames(selectedGames, installationCatalog(catalog, platforms));
+    } catch (error) {
+      return NextResponse.json({ error: (error as Error).message }, { status: 422 });
+    }
+    return NextResponse.json({ copyGameReward: await quoteCopyGameReward({
+      serviceType, device, installationType, selectedGames: games,
+    }) });
+  }
+  if (!addressId) return NextResponse.json({ error: "شناسه آدرس نامعتبر است" }, { status: 422 });
 
   // ── 1. Load settings ──────────────────────────────────────────────────────
   const settings = await getAppointmentSettings();
@@ -165,6 +186,7 @@ export async function POST(req: Request) {
     fulfillment: "courier",
     serviceType: serviceType ?? "repair",
     serviceBaseAmount: quotedGames ? installationGameTotal(quotedGames) : null,
+    gameDiscount: await copyGameDiscount({ device, installationType, serviceType, selectedGames: quotedGames }),
     shippingBaseAmount,
     reward: rewardDetails,
     deliveryCity: addressDoc.city,

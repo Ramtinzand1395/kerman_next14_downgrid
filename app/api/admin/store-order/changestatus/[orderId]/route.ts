@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import moment from "moment-jalaali";
-import { deliverBusinessSms } from "@/lib/sms/business";
+import { sendStoreOrderStatusSms } from "@/lib/sms/store-order";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/app/api/auth/[...nextauth]/options";
 import dbConnect from "@/lib/mongodb";
@@ -9,24 +9,6 @@ import { findStoreCustomer, storeCustomerMobile, storeSmsName, toStoreCustomer }
 
 moment.loadPersian({ usePersianDigits: false });
 
-// Helper برای نام کنسول به فارسی
-function getPersianConsoleName(consoleType?: string) {
-  if (!consoleType) return "";
-  if (consoleType === "ps4" || consoleType === "copy") return "پلی استیشن ۴";
-  if (consoleType === "ps5") return "پلی استیشن ۵";
-  if (consoleType.toLowerCase() === "xbox") return "ایکس باکس";
-  return consoleType;
-}
-
-// Helper تبدیل اعداد به فارسی
-function toPersianDigits(str: string) {
-  return str.replace(/\d/g, (d) => "۰۱۲۳۴۵۶۷۸۹"[+d]);
-}
-
-// (
-//   req: NextRequest,
-//   { params }: { params: Promise<{ orderId: string }> }
-// )
 export async function PUT(
   req: NextRequest,
   { params }: { params: Promise<{ orderId: string }> }
@@ -101,54 +83,12 @@ export async function PUT(
       return NextResponse.json({ message: "وضعیت سفارش هم‌زمان تغییر کرده است." }, { status: 409 });
     }
 
-    let smsResponse = null;
-
-    if (sendSms && customer && mobile) {
-      const persianConsole = getPersianConsoleName(order.consoleType);
-
-      if (status === "آماده") {
-        smsResponse = await deliverBusinessSms({
-          eventKey: `STORE_ORDER_STATUS:${order._id}:READY`,
-          eventType: "STORE_ORDER_READY",
-          entityType: "StoreOrder",
-          entityId: order._id.toString(),
-          bodyId: 332452,
-          to: mobile,
-          args: [
-            customer.sex === "مرد" ? "جناب آقای" : customer.sex === "زن" ? "سرکار خانم" : "مشتری گرامی",
-            storeSmsName(customer),
-            toPersianDigits(order.deliveryCode),
-          ],
-        }).catch(() => ({
-          eventKey: `STORE_ORDER_STATUS:${order._id}:READY`,
-          state: "failed" as const,
-          providerStatus: null,
-          errorCode: "OUTBOX_UNAVAILABLE",
-        }));
-      }
-
-      if (status === "تحویل به مشتری") {
-        smsResponse = await deliverBusinessSms({
-          eventKey: `STORE_ORDER_STATUS:${order._id}:DELIVERED`,
-          eventType: "STORE_ORDER_DELIVERED",
-          entityType: "StoreOrder",
-          entityId: order._id.toString(),
-          bodyId: 323178,
-          to: mobile,
-          args: [
-            customer.sex === "مرد" ? "جناب آقای" : customer.sex === "زن" ? "سرکار خانم" : "مشتری گرامی",
-            storeSmsName(customer),
-            persianConsole,
-            toPersianDigits(deliveryDate || ""),
-          ],
-        }).catch(() => ({
-          eventKey: `STORE_ORDER_STATUS:${order._id}:DELIVERED`,
-          state: "failed" as const,
-          providerStatus: null,
-          errorCode: "OUTBOX_UNAVAILABLE",
-        }));
-      }
-    }
+    const smsResponse = sendSms && customer && mobile && status !== "دریافت از مشتری"
+      ? await sendStoreOrderStatusSms({
+          entityType: "StoreOrder", id: String(order._id), mobile, lastName: storeSmsName(customer),
+          sex: customer.sex, consoleType: order.consoleType, deliveryCode: order.deliveryCode,
+        }, status === "آماده" ? "READY" : "DELIVERED")
+      : null;
 
     return NextResponse.json({
       message: "سفارش تغییر کرد.",

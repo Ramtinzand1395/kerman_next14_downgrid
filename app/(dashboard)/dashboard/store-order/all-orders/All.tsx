@@ -168,7 +168,7 @@ export default function AllStoreOrders() {
                     <td className="p-3">
                       {order.appointmentId ? (
                         <Link className="text-indigo-700" href={websiteOrderUrl({ _id: order.appointmentId, fulfillment: order.fulfillment })}>
-                          {order.deliveryDate ? toPersianDate(order.deliveryDate) : "ادامه عملیات پیک"}
+                          {order.deliveryDate ? toPersianDate(order.deliveryDate) : order.fulfillment === "courier" ? "ادامه عملیات پیک" : "مشاهدهٔ سفارش حضوری"}
                         </Link>
                       ) : order.deliveryDate}
                     </td>

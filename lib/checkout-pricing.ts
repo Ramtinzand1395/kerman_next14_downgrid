@@ -12,6 +12,9 @@ import {
   createOrderShippingSnapshot,
   type ShippingMethod,
 } from "@/lib/shipping";
+import SpinHistory from "@/model/Loyalty Club/SpinHistory";
+import { getSettings } from "@/lib/loyalty/experience.service";
+import type { FreeShippingReason } from "@/lib/shipping";
 import { getStoreShippingSettings } from "@/lib/shippingSettings";
 import {
   getVariantAttributeSelections,
@@ -31,6 +34,18 @@ export type CheckoutPayload = {
   shippingMethod?: ShippingMethod;
   analytics?: unknown;
 };
+
+export async function qualifiesForFreeShipping(amount: number, method: "postal" | "courier") {
+  const rule = (await getSettings()).freeShipping;
+  return !!(rule?.enabled && rule[method] && amount >= rule.minimumToman);
+}
+
+export async function findSpinShippingReward(user: string, session?: mongoose.ClientSession) {
+  const reward = await SpinHistory.findOne({
+    user, applied: true, "prizeSnapshot.type": "free_shipping", shippingReservation: null, shippingUsedAt: null,
+  }).sort({ createdAt: 1, _id: 1 }).select("_id").session(session ?? null).lean();
+  return reward ? String(reward._id) : undefined;
+}
 
 export class CheckoutPricingError extends Error {}
 
@@ -218,10 +233,6 @@ export async function priceCheckout(userId: string, payload: CheckoutPayload, se
     postalCode: address.postalCode,
     address: address.address,
   }, payload.shippingMethod, await getStoreShippingSettings()), hasValidatedService);
-  const shippingCost = shippingInfo ? shippingInfo.feeToman : 0;
-  const shippingPaymentType = shippingInfo?.paymentType ?? "PREPAID";
-  const shipping = shippingInfo && addressSnapshot ? createOrderShippingSnapshot(shippingInfo, addressSnapshot) : undefined;
-
   const totalPrice = checkoutItems.reduce((acc, item) => acc + item.total, 0);
 
   const couponItems = normalizedItems.map((item, index) => ({
@@ -250,6 +261,22 @@ export async function priceCheckout(userId: string, payload: CheckoutPayload, se
     couponDiscount = validation.discountAmount!;
   }
 
+  let freeReason: FreeShippingReason | undefined;
+  let spinShippingRewardId: string | undefined;
+  if (shippingInfo && shippingInfo.feeToman !== 0) {
+    if (await qualifiesForFreeShipping(totalPrice - couponDiscount, shippingInfo.method === "kerman_local" ? "courier" : "postal")) {
+      freeReason = "loyalty_minimum";
+    } else {
+      spinShippingRewardId = await findSpinShippingReward(userId, session);
+      if (spinShippingRewardId) freeReason = "spin_reward";
+    }
+  }
+  const shippingCost = freeReason ? 0 : shippingInfo ? shippingInfo.feeToman : 0;
+  const shippingPaymentType = freeReason ? "PREPAID" : shippingInfo?.paymentType ?? "PREPAID";
+  const shipping = shippingInfo && addressSnapshot ? createOrderShippingSnapshot(shippingInfo, addressSnapshot) : undefined;
+  if (shipping && freeReason) Object.assign(shipping, {
+    freeReason, feeToman: 0, feeStatus: "fixed", paymentTiming: "online",
+  });
   const finalPrice = totalPrice - couponDiscount + (shippingCost ?? 0);
 
 
@@ -267,6 +294,8 @@ export async function priceCheckout(userId: string, payload: CheckoutPayload, se
     sellerSnapshot: createStoreIdentitySnapshot(),
     items: checkoutItems,
     totalPrice, shippingCost, shippingPaymentType, shipping, finalPrice, couponCode, couponDiscount,
-    couponItems,
+    couponItems, spinShippingRewardId,
+    appointmentShippingDiscount: undefined as number | undefined,
+    appointmentShippingReason: undefined as FreeShippingReason | undefined,
   };
 }

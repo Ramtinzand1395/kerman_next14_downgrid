@@ -22,6 +22,18 @@ test("Kerman local delivery uses the configured fixed fee", () => {
   assert.equal(result.feeToman, KERMAN_SHIPPING_COST);
   assert.equal(result.paymentTiming, "online");
   assert.equal(result.feeStatus, "fixed");
+  assert.equal(result.dispatchTime, "12:00");
+});
+
+test("configured local courier departure is returned with the option and saved in the order snapshot", () => {
+  const settings = structuredClone(DEFAULT_SHIPPING_SETTINGS);
+  settings.localDelivery.dispatchTime = "14:35";
+  const address = { province: "کرمان", city: "کرمان", postalCode: "7616912345" };
+  const options = getAvailableShippingMethods(address, settings);
+  const local = options.find(option => option.method === "kerman_local");
+  assert.equal(local.dispatchTime, "14:35");
+  assert.equal(createOrderShippingSnapshot(local, address).dispatchTime, "14:35");
+  assert.ok(options.filter(option => option.method !== "kerman_local").every(option => !option.dispatchTime));
 });
 
 test("Kerman fixed-price delivery cannot disappear because of legacy disabled settings", () => {

@@ -5,7 +5,8 @@ import { toast } from "react-toastify";
 import Skeleton from "react-loading-skeleton";
 import "react-loading-skeleton/dist/skeleton.css";
 import ProductImage from "@/app/components/ProductImage";
-import { YALDA_SMS_CAMPAIGN, YALDA_SMS_VIP_LABEL } from "@/lib/campaigns/yalda-sms";
+
+import UserAddresses from "./UserAddresses";
 
 interface Favorite {
   _id: string;
@@ -31,7 +32,6 @@ interface User {
   totalPurchase: number;
   createdAt: string;
   updatedAt?: string;
-  yaldaSmsVipJoinedAt?: string;
 }
 
 interface Summary {
@@ -76,7 +76,6 @@ export default function UsersPage() {
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
-  const [yaldaSmsVip, setYaldaSmsVip] = useState(false);
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [roleFilter, setRoleFilter] = useState<"all" | User["role"]>("all");
@@ -103,7 +102,6 @@ export default function UsersPage() {
         });
         if (debouncedQuery) params.set("query", debouncedQuery);
         if (roleFilter !== "all") params.set("role", roleFilter);
-        if (yaldaSmsVip) params.set("campaign", YALDA_SMS_CAMPAIGN);
 
         const res = await fetch(`/api/admin/user?${params.toString()}`, {
           cache: "no-store",
@@ -131,7 +129,7 @@ export default function UsersPage() {
 
     fetchUsers();
     return () => controller.abort();
-  }, [debouncedQuery, page, roleFilter, yaldaSmsVip]);
+  }, [debouncedQuery, page, roleFilter]);
 
   const overview = useMemo(() => {
     return [
@@ -212,26 +210,6 @@ export default function UsersPage() {
       </div>
 
       <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm md:p-5">
-        <div className="mb-4 flex flex-wrap gap-2">
-          {[false, true].map((campaign) => (
-            <button
-              key={String(campaign)}
-              type="button"
-              aria-pressed={yaldaSmsVip === campaign}
-              onClick={() => {
-                if (yaldaSmsVip === campaign) return;
-                setLoading(true);
-                setYaldaSmsVip(campaign);
-                setPage(1);
-              }}
-              className={`rounded-xl border px-4 py-2 text-sm font-medium ${yaldaSmsVip === campaign
-                ? "border-teal-700 bg-teal-700 text-white"
-                : "border-slate-200 text-slate-700 hover:border-teal-600"}`}
-            >
-              {campaign ? YALDA_SMS_VIP_LABEL : "همه کاربران"}
-            </button>
-          ))}
-        </div>
         <div className="grid gap-3 md:grid-cols-3">
           <input
             value={query}
@@ -306,13 +284,11 @@ export default function UsersPage() {
                   </span>
                 </div>
 
-                <dl className="mt-4 grid grid-cols-3 gap-2 text-center">
-                  <div className="rounded-lg bg-slate-50 p-2">
-                    <dt className="text-xs text-slate-500">آدرس</dt>
-                    <dd className="text-base font-bold text-slate-900">
-                      {(user.addressCount ?? 0).toLocaleString("fa-IR")}
-                    </dd>
-                  </div>
+                <div className="mt-4 rounded-lg border border-slate-200 p-3">
+                  <UserAddresses id={user._id} count={user.addressCount ?? 0} />
+                </div>
+
+                <dl className="mt-3 grid grid-cols-2 gap-2 text-center">
                   <div className="rounded-lg bg-slate-50 p-2">
                     <dt className="text-xs text-slate-500">سفارش موفق</dt>
                     <dd className="text-base font-bold text-slate-900">
@@ -332,12 +308,6 @@ export default function UsersPage() {
                     تاریخ عضویت:{" "}
                     {new Date(user.createdAt).toLocaleDateString("fa-IR")}
                   </p>
-                  {user.yaldaSmsVipJoinedAt && (
-                    <p>
-                      عضویت در کمپین یلدا{" "}
-                      {new Date(user.yaldaSmsVipJoinedAt).toLocaleDateString("fa-IR", { timeZone: "Asia/Tehran" })}
-                    </p>
-                  )}
                   <p>
                     مجموع خرید:{" "}
                     {(user.totalPurchase ?? 0).toLocaleString("fa-IR")}{" "}
@@ -374,9 +344,7 @@ export default function UsersPage() {
 
       {!loading && !loadError && users.length === 0 && (
         <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center text-slate-500">
-          {yaldaSmsVip && !query.trim() && roleFilter === "all"
-            ? "هنوز کسی عضو فهرست کمپین یلدا نشده است."
-            : "کاربری با این مشخصات پیدا نشد."}
+          کاربری با این مشخصات پیدا نشد.
         </div>
       )}
 

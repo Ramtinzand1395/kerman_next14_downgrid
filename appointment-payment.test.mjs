@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import ts from 'typescript';
+import { loadApplication } from './scripts/test-load-application.mjs';
 import * as courierPolicy from './lib/appointments/courier-policy.ts';
 const require = createRequire(import.meta.url);
 const id = 'a'.repeat(24);
@@ -49,6 +50,62 @@ test('checkout link requires session, ownership, completion and an unpaid review
   assert.equal((await harness({current:{status:'confirmed'}}).post()).status,409);
   assert.equal((await harness({current:{payment:{status:'paid'}}}).post()).status,409);
   assert.equal((await harness({current:{status:'completed',pricing:{known:true,finalAmount:0}}}).post()).status,409);
+});
+
+test('in-store appointment does not issue an online checkout link', async () => {
+  const result = await harness({current: {
+    _id: id, fulfillment: 'in_store', status: 'completed',
+    pricing: {known: true, finalAmount: 125000}, payment: {status: 'unpaid'},
+  }}).post();
+  assert.equal(result.status, 409);
+});
+
+test('in-store handoff records payment once and uses the manual delivery SMS pattern', async () => {
+  const timestamp = new Date();
+  const appointment = {
+    _id: id, user: id, fulfillment: 'in_store', status: 'completed',
+    trackingCode: 'KA1', phone: '09123456789', customerName: 'Test',
+    device: 'ps5', updatedAt: timestamp, storeOrderRegisteredAt: timestamp,
+    pricing: {known: true, finalAmount: 125000}, payment: {status: 'pending'},
+    toObject() { return {...this}; },
+  };
+  const outbox = [];
+  let writes = 0;
+  const loadRoute = loadApplication({
+    '@/lib/mongodb': async () => {},
+    '@/lib/account-email': {accountMutationIsSameOrigin: () => true},
+    '@/lib/loyalty/api': {
+      requireAppointmentOperator: async () => ({userId: id}),
+      fail: (error, status) => ({error, status}), ok: data => ({data, status: 200}),
+    },
+    '@/lib/notifications/service': {notifyUser: async () => {}},
+    '@/lib/sms/business': {deliverBusinessSms: async event => { outbox.push(event); return {state: 'sent'}; }},
+    '@/model/Appointment': {
+      findById: async () => appointment,
+      findOneAndUpdate: async (filter, update) => {
+        assert.equal(filter.storeOrderDeliveredAt, null);
+        assert.deepEqual(filter['payment.status'].$in, [null, 'unpaid', 'failed']);
+        assert.equal(filter.updatedAt, appointment.updatedAt);
+        writes++;
+        Object.assign(appointment, update.$set, {updatedAt: new Date(+timestamp + 1)});
+        return appointment;
+      },
+    },
+  });
+  const { PATCH } = loadRoute('app/api/admin/appointments/[id]/route');
+  const deliver = () => PATCH(new Request('https://example.test', {
+    method: 'PATCH', body: JSON.stringify({deliverStoreOrder: true, expectedUpdatedAt: timestamp.toISOString()}),
+  }), {params: Promise.resolve({id})});
+
+  assert.equal((await deliver()).status, 409);
+  assert.equal(writes, 0);
+  appointment.payment = {status: 'unpaid'};
+  assert.equal((await deliver()).status, 200);
+  assert.deepEqual(appointment.payment, {status: 'paid', method: 'in_store', amount: 125000, paidAt: appointment.storeOrderDeliveredAt});
+  assert.equal((await deliver()).status, 200);
+  assert.equal(writes, 1);
+  assert.equal(outbox.length, 1);
+  assert.equal(outbox[0].bodyId, 323178);
 });
 
 test('payment link leads to the existing service checkout without submitting a payment', async () => {

@@ -88,6 +88,8 @@ export function formatRewardDescription(reward: {
   maxDiscountAmount?: number | null;
   maxShippingCost?: number | null;
   shippingRegion?: string;
+  paidGames?: number | null;
+  freeGames?: number | null;
 }): string {
   switch (reward.type) {
     case "percent": {
@@ -99,6 +101,7 @@ export function formatRewardDescription(reward: {
     case "fixed":
       return `${(reward.value ?? 0).toLocaleString("fa-IR")} تومان تخفیف`;
     case "free_game":
+      if (reward.paidGames && reward.freeGames) return `به‌ازای ${reward.paidGames} بازی کپی‌خور، ${reward.freeGames} بازی رایگان`;
       return "یک نصب بازی رایگان";
     case "free_shipping": {
       const regionNote = reward.shippingRegion ? ` (${reward.shippingRegion})` : "";
@@ -109,6 +112,12 @@ export function formatRewardDescription(reward: {
     default:
       return "پاداش نوبت";
   }
+}
+
+export function copyGameRuleDiscount(prices: number[], paidGames: number, freeGames: number) {
+  if (![paidGames, freeGames].every(value => Number.isSafeInteger(value) && value > 0)) return 0;
+  const count = Math.floor(prices.length / (paidGames + freeGames)) * freeGames;
+  return [...prices].sort((a, b) => a - b).slice(0, count).reduce((sum, price) => sum + price, 0);
 }
 
 export function computeRewardDiscount(input: {
@@ -149,6 +158,7 @@ export function computeAppointmentPricing(input: {
   serviceType: ServiceType;
   serviceBaseAmount?: number | null;
   shippingBaseAmount?: number;
+  gameDiscount?: number;
   reward?: {
     type: "fixed" | "percent" | "free_game" | "free_shipping";
     value: number;
@@ -166,7 +176,8 @@ export function computeAppointmentPricing(input: {
       ? Math.max(0, Math.round(input.serviceBaseAmount))
       : null;
 
-  let serviceDiscount = 0;
+  let serviceDiscount = Math.min(rawServiceBase ?? 0, input.gameDiscount ?? 0);
+  const serviceAfterGames = rawServiceBase === null ? null : rawServiceBase - serviceDiscount;
   let shippingDiscount = 0;
 
   if (input.reward) {
@@ -185,12 +196,12 @@ export function computeAppointmentPricing(input: {
               : shippingBase;
         }
       }
-    } else if (rawServiceBase !== null && rawServiceBase >= minAmount) {
-      serviceDiscount = computeRewardDiscount({
+    } else if (serviceAfterGames !== null && serviceAfterGames >= minAmount) {
+      serviceDiscount += computeRewardDiscount({
         type: input.reward.type,
         value: input.reward.value,
         maxDiscountAmount: input.reward.maxDiscountAmount,
-        baseAmount: rawServiceBase,
+        baseAmount: serviceAfterGames,
         serviceType: input.serviceType,
       });
     }
@@ -282,6 +293,9 @@ export function validateRewardRuleData(data: {
     minAmount?: number;
     shippingRegion?: string;
     maxShippingCost?: number | null;
+    paidGames?: number | null;
+    freeGames?: number | null;
+    eligibleDevices?: string[];
   };
 }): { valid: boolean; error?: string } {
   if (
@@ -292,6 +306,12 @@ export function validateRewardRuleData(data: {
     return { valid: false, error: "تاریخ پایان باید بعد از تاریخ شروع باشد." };
   }
   if (!data.reward) return { valid: false, error: "اطلاعات پاداش الزامی است." };
+  if (data.reward.paidGames != null || data.reward.freeGames != null) {
+    if (data.reward.type !== "free_game" || !data.reward.paidGames || !data.reward.freeGames
+      || !(data.reward.eligibleDevices?.length && data.reward.eligibleDevices.every(device => ["ps4", "ps5"].includes(device)))) {
+      return { valid: false, error: "تعداد بازی‌های پرداختی و رایگان و کنسول کپی‌خور را مشخص کنید." };
+    }
+  }
   if (data.reward.type === "percent") {
     const val = Number(data.reward.value ?? 0);
     if (val <= 0 || val > 100) {

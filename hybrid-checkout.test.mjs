@@ -82,7 +82,8 @@ test("hybrid checkout commits and recovers on an isolated MongoDB replica set", 
   await mongoose.connect(uri);
   const originalFetch = globalThis.fetch;
   t.after(async () => { globalThis.fetch = originalFetch; await mongoose.disconnect(); await mongo.stop(); });
-  await t.test("read-only drain catches work outside the historical scope in a snapshot", async () => {
+  const spinShippingOnly = process.env.HYBRID_SPIN_TEST_ONLY === "true";
+  if (!spinShippingOnly) await t.test("read-only drain catches work outside the historical scope in a snapshot", async () => {
     const client = mongoose.connection.getClient();
     const db = client.db("supervised_drain_synthetic");
     const temp = db.collection("temppayments");
@@ -212,6 +213,98 @@ test("hybrid checkout commits and recovers on an isolated MongoDB replica set", 
     f.payload = { appointmentId: String(f.appointment._id) };
     return f;
   }
+
+  await t.test("spin shipping reserves once, releases on failure, and loses priority to the club minimum", async () => {
+    const Spins = load("model/Loyalty Club/SpinHistory").default;
+    const Settings = load("model/Loyalty Club/LoyaltySettings").default;
+    const { invalidateSettingsCache } = load("lib/loyalty/experience.service");
+    await Spins.init();
+    const f = await fixture(0, { digital: false, price: 500_000 });
+    const address = await Address.create({ userId: f.user._id, province: "کرمان", city: "کرمان",
+      postalCode: "7613912345", address: "خیابان آزمایشی", plaque: "1" });
+    Object.assign(f.payload, { addressId: String(address._id), shippingMethod: "kerman_local" });
+    const reward = await Spins.create({ user: f.user._id, dayKey: "synthetic", prize: new mongoose.Types.ObjectId(),
+      applied: true, prizeSnapshot: { title: "ارسال رایگان", type: "free_shipping", value: 0 } });
+    try {
+      await Settings.updateOne({ key: "global" }, { $set: { freeShipping: {
+        enabled: true, minimumToman: 500_000, postal: true, courier: true,
+      } } }, { upsert: true });
+      invalidateSettingsCache();
+      const threshold = await quote(f, false);
+      assert.equal(threshold.summary.freeShippingReason, "loyalty_minimum");
+      assert.equal(threshold.summary.shippingCost, 0);
+      assert.equal(threshold.spinShipping, false);
+      const reduction = await Coupon.create({ code: "SHIPPING-NET", type: "fixed", value: 100 });
+      f.payload.couponCode = reduction.code;
+      assert.equal((await quote(f, false)).summary.freeShippingReason, "spin_reward");
+      delete f.payload.couponCode;
+      await Settings.updateOne({ key: "global" }, { $set: { "freeShipping.enabled": false } });
+      invalidateSettingsCache();
+      const q = await quote(f, false);
+      assert.equal(q.summary.freeShippingReason, "spin_reward");
+      assert.equal(q.summary.payable, 500_000);
+      const competing = await Promise.allSettled([start(f, q, randomUUID(), false), start(f, q, randomUUID(), false)]);
+      const succeeded = competing.filter(result => result.status === "fulfilled");
+      assert.equal(succeeded.length, 1);
+      const first = succeeded[0].value;
+      assert.equal((await quote(f, false)).spinShipping, false);
+      verifyMode = "unpaid";
+      await hybrid.verifyHybridCheckout(first.authority, "NOK");
+      assert.equal((await Spins.findById(reward._id)).shippingReservation, undefined);
+      verifyMode = "success";
+      const paid = await start(f, await quote(f, false), randomUUID(), false);
+      assert.equal((await hybrid.verifyHybridCheckout(paid.authority, "OK")).status, "completed");
+      assert.ok((await Spins.findById(reward._id)).shippingUsedAt);
+      assert.equal((await Order.findOne({ user: f.user._id })).shipping.freeReason, "spin_reward");
+      assert.equal((await quote(f, false)).spinShipping, false);
+
+      const service = await serviceFixture(2_000);
+      await Appointment.updateOne({ _id: service.appointment._id }, { $set: {
+        "pricing.shippingDiscountAmount": 0, "pricing.shippingFinalAmount": 200, "pricing.finalAmount": 1_200,
+      } });
+      await Spins.create({ user: service.user._id, dayKey: "synthetic", prize: new mongoose.Types.ObjectId(),
+        applied: true, prizeSnapshot: { title: "ارسال رایگان", type: "free_shipping", value: 0 } });
+      const serviceQuote = await quote(service);
+      assert.equal(serviceQuote.summary.payable, 1_000);
+      assert.equal(serviceQuote.summary.freeShippingReason, "spin_reward");
+      await start(service, serviceQuote);
+      const booked = await Appointment.findById(service.appointment._id);
+      assert.equal(booked.pricing.shippingFinalAmount, 0);
+      assert.equal(booked.pricing.shippingFreeReason, "spin_reward");
+      assert.equal(booked.payment.walletPaidAmount, 1_000);
+
+      const postal = await fixture(0, { digital: false, price: 500_000 });
+      const postalAddress = await Address.create({ userId: postal.user._id, province: "تهران", city: "تهران",
+        postalCode: "1234567890", address: "خیابان آزمایشی", plaque: "1" });
+      Object.assign(postal.payload, { addressId: String(postalAddress._id), shippingMethod: "post_pishtaz" });
+      await Spins.create({ user: postal.user._id, dayKey: "synthetic", prize: new mongoose.Types.ObjectId(),
+        applied: true, prizeSnapshot: { title: "ارسال رایگان", type: "free_shipping", value: 0 } });
+      const Shipping = load("model/StoreShippingSettings").default;
+      await Shipping.updateOne({ key: "global" }, { $set: { "postPishtaz.enabled": true } }, { upsert: true });
+      const postalQuote = await hybrid.quoteHybridCheckout(postal.userId, postal.payload, undefined, false);
+      await Shipping.updateOne({ key: "global" }, { $set: { "postPishtaz.enabled": false } });
+      assert.equal(postalQuote.snapshot.shipping.feeToman, 0);
+      assert.equal(postalQuote.snapshot.shipping.paymentTiming, "online");
+      assert.equal(postalQuote.snapshot.shippingPaymentType, "PREPAID");
+      assert.equal(postalQuote.quote.summary.payable, 500_000);
+
+      const Rule = load("model/VisitRewardRule").default;
+      const { copyGameDiscount } = load("lib/appointments/rewards.service");
+      await Rule.create({ title: "Automatic copy game", isActive: true, requiredVisits: 1,
+        reward: { type: "free_game", paidGames: 10, freeGames: 1, eligibleDevices: ["ps5"] } });
+      const selectedGames = Array.from({ length: 22 }, (_, index) => ({ platform: "ps5Copy", gameId: String(index), price: 100 }));
+      const gameOrder = { serviceType: "game_install", installationType: "copy", device: "ps5", selectedGames };
+      assert.equal(await copyGameDiscount(gameOrder), 200);
+      assert.equal(await copyGameDiscount({ ...gameOrder, installationType: "account" }), 0);
+      assert.equal(await copyGameDiscount({ ...gameOrder, device: "ps4" }), 0);
+      await Rule.deleteOne({ title: "Automatic copy game" });
+    } finally {
+      verifyMode = "success";
+      invalidateSettingsCache();
+    }
+  });
+
+  if (spinShippingOnly) return;
 
   await t.test("courier installation and repair complete through appointment, store intake, checkout and review routes", async () => {
     const clientRoutes = load("app/api/profile/appointments/route");

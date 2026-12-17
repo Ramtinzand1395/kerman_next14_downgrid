@@ -4,7 +4,8 @@ import { parseAnalyticsSession } from "@/lib/analytics/ecommerce";
 import { payableServiceStages } from "@/lib/appointments/courier-policy";
 import { findCheckoutAppointment, isPayableAppointment, servicePaymentLock, servicePaymentSnapshot } from "@/lib/appointments/checkout";
 import { reconcileLegacyAppointmentPayment } from "@/lib/appointments/legacy-payment";
-import { priceCheckout, type CheckoutPayload } from "@/lib/checkout-pricing";
+import SpinHistory from "@/model/Loyalty Club/SpinHistory";
+import { findSpinShippingReward, priceCheckout, qualifiesForFreeShipping, type CheckoutPayload } from "@/lib/checkout-pricing";
 import { splitCheckout } from "@/lib/hybrid-checkout-policy";
 import { releaseCoupon, reserveCheckoutCoupon } from "@/lib/loyalty/coupon.service";
 import { allocateWalletFunds, walletAvailable, type WalletCreditBucket } from "@/lib/loyalty/wallet-allocation";
@@ -47,6 +48,8 @@ const serviceCartSignature = (payload: PaymentPayload) => JSON.stringify([
   payload.addressId ?? null, payload.shippingMethod ?? null, payload.couponCode ?? null,
   (payload.items ?? []).map(({ productId, variantId, quantity }) => `${productId}:${variantId ?? ""}:${quantity}`).sort(),
 ]);
+const serviceOriginalAmount = (attempt: Attempt) =>
+  serviceAmount(attempt) + (attempt.snapshot.appointmentShippingDiscount ?? 0);
 const serviceAmount = (attempt: Attempt) => attempt.appointment ? attempt.appointmentAmount ?? attempt.snapshot.finalPrice : 0;
 const productTender = (attempt: Attempt) => {
   const total = attempt.snapshot.finalPrice - serviceAmount(attempt);
@@ -55,6 +58,10 @@ const productTender = (attempt: Attempt) => {
 };
 const checkoutInProgress = () => new HybridCheckoutError("SERVICE_PAYMENT_IN_PROGRESS", 409, "پرداخت خدمات در حال بررسی است. وضعیت را دوباره بررسی کنید.");
 const legacyInitiationCutoff = () => new Date(Date.now() - 120_000);
+
+export function findCheckoutAttemptForRequest(userId: string, requestId: string) {
+  return findAttempt(attemptId(userId, requestId));
+}
 
 function findAttempt(id: Types.ObjectId, session?: ClientSession) {
   return HybridCheckout.findById(id).session(session ?? null).lean();
@@ -91,9 +98,12 @@ export async function quoteHybridCheckout(userId: string, payload: PaymentPayloa
         && (current.serviceCartSignature ?? serviceCartSignature({})) === serviceCartSignature(payload)
         && String(current.user) === userId && activeStates.includes(current.status) && current.expiresAt > new Date()) {
         const summary = summarizeOrderMoney(current.snapshot);
+        if (!current.snapshot.items.length) summary.freeShippingReason ??= current.snapshot.appointmentShippingReason;
         const { walletAmount, gatewayAmount } = current;
         return {
           quote: { walletAmount, gatewayAmount, summary, confirmation: current.confirmation, requestId: current.serviceRequestId,
+            spinShipping: !!current.snapshot.spinShippingRewardId,
+            appointmentShippingReason: current.snapshot.appointmentShippingReason,
             adjusted: false, blocked: false, availableBalance: walletAmount, postPurchaseBalance: 0,
             minimum: checkoutGatewayMinimum(), walletActive: true },
           snapshot: current.snapshot, wallet: null, now: new Date(), appointmentAmount: serviceAmount(current),
@@ -102,11 +112,29 @@ export async function quoteHybridCheckout(userId: string, payload: PaymentPayloa
       throw checkoutInProgress();
     }
   }
-  const appointmentAmount = appointment?.pricing.finalAmount ?? 0;
+  const originalAmount = appointment?.pricing.finalAmount ?? 0;
   const snapshot = appointment && !payload.items?.length
     ? servicePaymentSnapshot(appointment)
     : await priceCheckout(userId, payload, session, Boolean(appointment));
-  if (appointmentAmount && snapshot.items.length) snapshot.finalPrice += appointmentAmount;
+  const courierFee = appointment?.fulfillment === "courier" ? appointment.pricing.shippingFinalAmount ?? 0 : 0;
+  if (courierFee > 0) {
+    if (await qualifiesForFreeShipping(originalAmount - courierFee, "courier")) {
+      snapshot.appointmentShippingReason = "loyalty_minimum";
+    } else if (!snapshot.spinShippingRewardId) {
+      const reward = await findSpinShippingReward(userId, session);
+      if (reward) {
+        snapshot.spinShippingRewardId = reward;
+        snapshot.appointmentShippingReason = "spin_reward";
+      }
+    }
+    if (snapshot.appointmentShippingReason) snapshot.appointmentShippingDiscount = courierFee;
+  }
+  const appointmentAmount = originalAmount - (snapshot.appointmentShippingDiscount ?? 0);
+  if (appointment && snapshot.items.length) snapshot.finalPrice += appointmentAmount;
+  else if (snapshot.appointmentShippingDiscount) {
+    snapshot.finalPrice = appointmentAmount;
+    snapshot.shippingCost = 0;
+  }
   const wallet = await Wallet.findOne({ user: userId }).session(session ?? null);
   const now = new Date();
   const availableBalance = walletAvailable(wallet, now);
@@ -114,15 +142,17 @@ export async function quoteHybridCheckout(userId: string, payload: PaymentPayloa
   const split = splitCheckout(snapshot.finalPrice, useWallet ? availableBalance : 0, minimum);
   split.postPurchaseBalance = availableBalance - split.walletAmount;
   const summary = summarizeOrderMoney(snapshot);
+  if (!snapshot.items.length) summary.freeShippingReason ??= snapshot.appointmentShippingReason;
   const confirmation = hash(JSON.stringify({
     userId, appointmentId, appointmentAmount, address: snapshot.addressSnapshot, shipping: snapshot.shipping, coupon: snapshot.couponCode,
     items: snapshot.items.map((item) => [
       String(item.product), String(item.variantId ?? ""), item.quantity, item.price, item.discountPrice,
     ]).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
-    summary, availableBalance, useWallet, ...split,
+    summary, availableBalance, useWallet, spinShippingRewardId: snapshot.spinShippingRewardId, ...split,
   }));
   return {
-    quote: { ...split, summary, availableBalance, minimum, confirmation, walletActive: wallet?.isActive !== false },
+    quote: { ...split, summary, availableBalance, minimum, confirmation, spinShipping: !!snapshot.spinShippingRewardId,
+      appointmentShippingReason: snapshot.appointmentShippingReason, walletActive: wallet?.isActive !== false },
     snapshot, wallet, now, appointmentAmount,
   };
 }
@@ -174,19 +204,37 @@ async function settleCheckout(attempt: Attempt, session: ClientSession) {
     throw new Error("HYBRID_PAYMENT_SNAPSHOT_INCONSISTENT");
   }
 
+  if (snapshot.spinShippingRewardId) {
+    const consumed = await SpinHistory.updateOne({
+      _id: snapshot.spinShippingRewardId, user: attempt.user, shippingReservation: id, shippingUsedAt: null,
+    }, { $set: { shippingUsedAt: verifiedAt } }, { session });
+    if (!consumed.modifiedCount) throw expired();
+  }
   if (appointment) {
     const tender = productTender(attempt);
+    const shippingDiscount = snapshot.appointmentShippingDiscount ?? 0;
     const updated = await Appointment.updateOne({
       ...servicePaymentLock(appointment, attempt.user, id), ...payableServiceStages,
-      "pricing.finalAmount": serviceAmount(attempt),
+      "pricing.finalAmount": serviceOriginalAmount(attempt),
     }, { $set: {
       "payment.status": "paid", "payment.paidAt": verifiedAt,
       "payment.walletPaidAmount": attempt.walletAmount - tender.wallet,
       "payment.gatewayPaidAmount": attempt.gatewayAmount - tender.gateway,
       ...(attempt.authority ? { "payment.authority": attempt.authority } : {}),
       ...(attempt.paymentRefId ? { "payment.refId": String(attempt.paymentRefId) } : {}),
-    }, $push: { history: { from: "pending", to: "paid", actorType: "system", at: verifiedAt, note: "پرداخت خدمات تأیید شد" } } }, { session });
+      ...(shippingDiscount ? {
+        "pricing.shippingFreeReason": snapshot.appointmentShippingReason,
+        "pricing.shippingFinalAmount": 0, "pricing.finalAmount": serviceAmount(attempt),
+      } : {}),
+    }, ...(shippingDiscount ? { $inc: {
+      "pricing.shippingDiscountAmount": shippingDiscount,
+      "pricing.totalDiscountAmount": shippingDiscount,
+      "pricing.discountAmount": shippingDiscount,
+    } } : {}), $push: { history: { from: "pending", to: "paid", actorType: "system", at: verifiedAt, note: "پرداخت خدمات تأیید شد" } } }, { session });
     if (!updated.matchedCount) throw expired();
+    if (shippingDiscount) await Appointment.updateOne({ _id: appointment, courier: { $type: "object" } }, {
+      $set: { "courier.finalShippingCost": 0 }, $inc: { "courier.freeShippingDiscount": shippingDiscount },
+    }, { session });
   }
   if (!appointment || snapshot.items.length) {
     await createPaidProductOrder(attempt, verifiedAt, session);
@@ -227,10 +275,11 @@ async function reserve(userId: string, requestId: string, confirmation: string, 
         throw new HybridCheckoutError("WALLET_INSUFFICIENT", 402, "موجودی قابل استفاده کیف پول کافی نیست.");
       }
       if (quote.blocked) throw new HybridCheckoutError("GATEWAY_MINIMUM", 409, "مانده سفارش کمتر از حداقل مبلغ درگاه است.");
-      if (!appointment && snapshot.finalPrice && (!quote.walletAmount || !wallet)) {
+      if (!appointment && !snapshot.spinShippingRewardId && snapshot.finalPrice && (!quote.walletAmount || !wallet)) {
         throw new HybridCheckoutError("GATEWAY_ONLY", 409, "پرداخت این سفارش از طریق درگاه انجام می‌شود.");
       }
-      if (appointment && quote.walletAmount && quote.gatewayAmount && process.env.HYBRID_CHECKOUT_ENABLED !== "true") {
+      if (!walletOnlyRequest && process.env.HYBRID_CHECKOUT_ENABLED !== "true"
+        && ((!appointment && !snapshot.spinShippingRewardId) || (quote.walletAmount && quote.gatewayAmount))) {
         throw new HybridCheckoutError("HYBRID_DISABLED", 503, "پرداخت ترکیبی موقتاً در دسترس نیست. پرداخت با درگاه را انتخاب کنید.");
       }
       const merchant = quote.gatewayAmount ? walletMerchant() : null;
@@ -244,13 +293,20 @@ async function reserve(userId: string, requestId: string, confirmation: string, 
       if (appointment) {
         const locked = await Appointment.updateOne({
           _id: appointment, user: userId, reservationFinalizedAt: { $ne: null },
-          "pricing.known": true, "pricing.finalAmount": appointmentAmount,
+          "pricing.known": true, "pricing.finalAmount": appointmentAmount + (snapshot.appointmentShippingDiscount ?? 0),
           $and: [payableServiceStages, { $or: [
             { "payment.status": { $in: [null, "unpaid", "failed"] } },
             { "payment.status": "initiating", "payment.authority": null, "payment.startedAt": { $lt: legacyInitiationCutoff() } },
           ] }],
         }, { $set: { payment: { status: "pending", amount: appointmentAmount, startedAt: now, checkoutAttempt: id } } }, { session });
         if (!locked.matchedCount) throw checkoutInProgress();
+      }
+
+      if (snapshot.spinShippingRewardId) {
+        const reserved = await SpinHistory.updateOne({
+          _id: snapshot.spinShippingRewardId, user: userId, shippingReservation: null, shippingUsedAt: null,
+        }, { $set: { shippingReservation: id } }, { session });
+        if (!reserved.modifiedCount) throw new HybridCheckoutError("QUOTE_CHANGED", 409, "جایزه ارسال در پرداخت دیگری رزرو شده است.");
       }
 
       if (snapshot.couponCode && !await reserveCheckoutCoupon({
@@ -321,6 +377,9 @@ async function releaseFunds(attempt: Attempt, reason: string, session: ClientSes
     await Appointment.updateOne(servicePaymentLock(attempt.appointment, attempt.user, attempt._id),
       { $set: { "payment.status": "failed" } }, { session });
   }
+  if (attempt.snapshot.spinShippingRewardId) await SpinHistory.updateOne({
+    _id: attempt.snapshot.spinShippingRewardId, shippingReservation: attempt._id, shippingUsedAt: null,
+  }, { $unset: { shippingReservation: 1 } }, { session });
   await releaseCoupon(String(attempt._id), session);
   if (!attempt.walletAmount) return;
   const balance = await restoreWallet(attempt, attempt.walletAmount, 0, session);
@@ -382,7 +441,7 @@ export async function startHybridCheckout(userId: string, requestId: string, con
   const appointment = serviceId(payload);
   let attempt = await findAttempt(attemptId(userId, requestId));
   if (!attempt) {
-    if (!appointment && process.env.HYBRID_CHECKOUT_ENABLED !== "true") {
+    if (!appointment && useWallet && process.env.HYBRID_CHECKOUT_ENABLED !== "true") {
       throw new HybridCheckoutError("HYBRID_DISABLED", 503, "پرداخت ترکیبی موقتاً در دسترس نیست.");
     }
     attempt = await reserve(userId, requestId, confirmation, payload, useWallet);
@@ -711,6 +770,11 @@ export async function refundCancelledOrder(orderId: string, performedBy: string,
     order.set("loyaltyProcessingStartedAt", undefined);
     order.set("loyaltyProcessingExpiresAt", undefined);
     await order.save({ session });
+    if (attempt?.snapshot.shipping?.freeReason === "spin_reward" && attempt.snapshot.spinShippingRewardId) {
+      await SpinHistory.updateOne({
+        _id: attempt.snapshot.spinShippingRewardId, shippingReservation: attempt._id, shippingUsedAt: { $ne: null },
+      }, { $unset: { shippingReservation: 1, shippingUsedAt: 1 } }, { session });
+    }
     await releaseCoupon(orderId, session, now);
     if (attempt) await HybridCheckout.updateOne({ _id: attempt._id },
       { $set: { effectsCompletedAt: now }, $unset: { nextEffectsAt: 1 } }, { session });

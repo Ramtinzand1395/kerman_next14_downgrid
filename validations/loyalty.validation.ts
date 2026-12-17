@@ -147,7 +147,10 @@ const spinPrizeFieldsSchema = z.object({
   title: z.string().min(2).max(120),
   type: z.enum(SPIN_PRIZE_TYPES),
   value: z.number().min(0),
-  coupon: objectId.optional(),
+  coupon: objectId.nullable().optional(),
+  winText: z.string().trim().max(1000).optional(),
+  expiryHours: z.number().int().min(1).max(8760).optional(),
+  expiresAt: z.iso.datetime().transform(value => new Date(value)).nullable().optional(),
   weight: z.number().min(0).max(100_000),
   isActive: z.boolean(),
   order: z.number().int(),
@@ -231,9 +234,21 @@ export const loyaltySettingsSchema = z.object({
     .partial()
     .optional(),
   spin: z
-    .object({ enabled: z.boolean(), extraSpinCost: z.number().int().min(0) })
+    .object({
+      enabled: z.boolean(),
+      extraSpinCost: z.number().int().min(0),
+      banner: z.object({
+        url: z.url().max(1000).refine(value =>
+          /^https:\/\/res\.cloudinary\.com\/[^/]+\/image\/upload\/[^/]/.test(value),
+        "آدرس تصویر Cloudinary معتبر نیست").nullable(),
+        enabled: z.boolean(),
+      }).refine(banner => !banner.enabled || !!banner.url, "ابتدا تصویر بنر را انتخاب کنید").optional(),
+    })
     .partial()
     .optional(),
+  freeShipping: z.object({
+    enabled: z.boolean(), minimumToman: z.number().int().min(0), postal: z.boolean(), courier: z.boolean(),
+  }).partial().optional(),
   wallet: z
     .object({
       minCharge: z.number().int().min(0),

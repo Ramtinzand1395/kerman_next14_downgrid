@@ -56,6 +56,7 @@ export async function GET(req: Request) {
       { customerName: regex },
       { phone: regex },
       { trackingCode: regex },
+      { storeOrderDeliveryCode: regex },
     ];
   }
 
@@ -92,6 +93,7 @@ export async function GET(req: Request) {
       .lean(),
     VisitRewardRule.find({
       isActive: true,
+      "reward.paidGames": null,
       $and: [
         { $or: [{ startsAt: null }, { startsAt: { $lte: now } }] },
         { $or: [{ endsAt: null }, { endsAt: { $gte: now } }] },
@@ -179,6 +181,7 @@ export async function GET(req: Request) {
         status: item.courier.status,
         pickupDate: item.courier.pickupDate,
         pickupWindow: item.courier.pickupWindow,
+        pickupDepartureAt: item.courier.pickupDepartureAt,
         regionTitle: item.courier.regionTitle || "",
         shippingBaseAmount: item.pricing?.shippingBaseAmount ?? item.courier.totalShippingCost,
         shippingDiscountAmount: item.pricing?.shippingDiscountAmount ?? item.courier.freeShippingDiscount,

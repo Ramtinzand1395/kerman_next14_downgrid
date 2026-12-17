@@ -3,7 +3,7 @@ import AppointmentReservation from "@/model/AppointmentReservation";
 import { requireUser } from "@/lib/loyalty/api";
 import { courierSlotKey } from "@/lib/appointments/policy";
 import {
-  courierWindowIsConfigured,
+  findConfiguredCourierWindow,
   getAppointmentSettings,
   isWindowInPast,
   tehranDateTime,
@@ -67,18 +67,22 @@ export async function GET(req: Request) {
   const windows: Array<{
     start: string;
     end: string;
+    departureTime?: string;
+    departurePassed?: boolean;
     remaining: number;
     available: boolean;
   }> = [];
 
   for (const win of settings.courierWorkingWindows || []) {
-    const isConfigured = courierWindowIsConfigured(date, win, settings);
-    const inPast = isWindowInPast(date, win.end, now);
+    const isConfigured = findConfiguredCourierWindow(date, win, settings);
+    const inPast = isWindowInPast(date, win.departureTime ?? win.end, now);
 
     if (!isConfigured || inPast) {
       windows.push({
         start: win.start,
         end: win.end,
+        departureTime: win.departureTime,
+        departurePassed: Boolean(win.departureTime && inPast),
         remaining: 0,
         available: false,
       });
@@ -96,6 +100,7 @@ export async function GET(req: Request) {
     windows.push({
       start: win.start,
       end: win.end,
+      departureTime: win.departureTime,
       remaining,
       available: remaining > 0,
     });

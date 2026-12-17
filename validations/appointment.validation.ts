@@ -122,6 +122,8 @@ export const visitRewardRuleSchema = z
       maxDiscountAmount: z.number().int().min(0).nullable().optional(),
       minAmount: z.number().int().min(0).default(0),
       combinable: z.boolean().default(false),
+      paidGames: z.number().int().min(1).max(100).nullable().optional(),
+      freeGames: z.number().int().min(1).max(100).nullable().optional(),
       eligibleDevices: z.array(z.string()).default([]),
       eligibleInstallationTypes: z.array(z.enum(["account", "copy"])).default([]),
       shippingRegion: z.string().max(120).default(""),

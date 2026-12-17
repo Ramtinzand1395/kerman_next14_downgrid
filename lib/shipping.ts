@@ -37,9 +37,13 @@ type CarrierCollectSetting = {
   description: string;
 };
 
+export const DEFAULT_LOCAL_DISPATCH_TIME = "12:00";
+export const SHIPPING_CLOCK_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
+
 export interface StoreShippingSettings {
   version: 1;
   localDelivery: {
+    dispatchTime?: string;
     enabled: boolean;
     feeToman: number;
     title: string;
@@ -63,6 +67,7 @@ export interface StoreShippingSettings {
 export const DEFAULT_SHIPPING_SETTINGS: StoreShippingSettings = {
   version: 1,
   localDelivery: {
+    dispatchTime: DEFAULT_LOCAL_DISPATCH_TIME,
     enabled: true,
     feeToman: KERMAN_SHIPPING_COST,
     title: KERMAN_LOCAL_SHIPPING_TITLE,
@@ -124,6 +129,7 @@ export function normalizeCityName(name: unknown): string {
 }
 
 export interface ShippingCalculation {
+  dispatchTime?: string;
   method: ShippingMethod;
   title: string;
   feeToman: number | null;
@@ -137,7 +143,16 @@ export interface ShippingCalculation {
   description: string;
 }
 
+export type FreeShippingReason = "loyalty_minimum" | "spin_reward";
+
+export const freeShippingLabels: Record<FreeShippingReason, string> = {
+  loyalty_minimum: "ارسال رایگان به دلیل رسیدن به حداقل خرید باشگاه",
+  spin_reward: "ارسال رایگان با جایزه گردونه شانس",
+};
+
 export interface OrderShippingSnapshot {
+  dispatchTime?: string;
+  freeReason?: FreeShippingReason;
   method: ShippingMethod;
   title: string;
   feeToman: number | null;
@@ -205,6 +220,7 @@ export function getAvailableShippingMethods(
     const fee = settings.localDelivery.feeToman;
     methods.push({
       method: "kerman_local",
+      dispatchTime: settings.localDelivery.dispatchTime ?? DEFAULT_LOCAL_DISPATCH_TIME,
       title: settings.localDelivery.title,
       feeToman: fee,
       cost: fee,
@@ -281,7 +297,7 @@ export function calculateShippingInfo(
 
 export function shippingForServiceCart(selection: ShippingCalculation, hasService: boolean): ShippingCalculation {
   if (!hasService || selection.method !== "kerman_local") return selection;
-  return { ...selection, feeToman: 0, cost: 0, label: "۰ تومان", description: "هزینهٔ پیک در مبلغ سفارش خدمات لحاظ شده است." };
+  return { ...selection, dispatchTime: undefined, feeToman: 0, cost: 0, label: "۰ تومان", description: "هزینهٔ پیک در مبلغ سفارش خدمات لحاظ شده است." };
 }
 
 export function createOrderShippingSnapshot(
@@ -290,6 +306,7 @@ export function createOrderShippingSnapshot(
 ): OrderShippingSnapshot {
   return {
     method: selection.method,
+    ...(selection.dispatchTime ? { dispatchTime: selection.dispatchTime } : {}),
     title: selection.title,
     feeToman: selection.feeToman,
     paymentTiming: selection.paymentTiming,
@@ -315,6 +332,11 @@ export function formatOrderShippingDisplay(order: {
   feeToman: number | null;
   trackingCode?: string | null;
 } {
+  if (order.shipping?.freeReason) return {
+    title: order.shipping.title || "ارسال",
+    label: freeShippingLabels[order.shipping.freeReason],
+    isCollect: false, feeToman: 0, trackingCode: order.shipping.trackingCode,
+  };
   if (order.shipping?.method === "tipax" || order.shipping?.method === "post_pishtaz") {
     const setting = order.shipping.method === "tipax"
       ? DEFAULT_SHIPPING_SETTINGS.tipax

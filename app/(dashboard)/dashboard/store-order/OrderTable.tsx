@@ -2,7 +2,6 @@
 
 import Link from "next/link";
 import { websiteOrderUrl } from "@/lib/appointments/store-order";
-import { sendAppointmentPaymentLink } from "../appointments/_components/send-payment-link";
 import { useMemo, useState } from "react";
 import { toast } from "react-toastify";
 
@@ -66,7 +65,9 @@ const OrderTable = ({
     }
 
     const confirmChange = window.confirm(
-      `آیا از تغییر وضعیت به «${newStatus}» مطمئن هستید؟`,
+      order.appointmentId && newStatus === "تحویل به مشتری"
+        ? "تحویل به مشتری و ثبت مبلغ نهایی به‌عنوان پرداخت حضوری تأیید شود؟"
+        : `آیا از تغییر وضعیت به «${newStatus}» مطمئن هستید؟`,
     );
     if (!confirmChange) return;
 
@@ -74,30 +75,25 @@ const OrderTable = ({
     setWorkingId(orderId);
     try {
       if (order.appointmentId) {
-        if (newStatus !== "آماده" || order.serviceBaseAmount == null) {
+        const delivering = newStatus === "تحویل به مشتری";
+        if (!delivering && (newStatus !== "آماده" || order.serviceBaseAmount == null)) {
           throw new Error("مبلغ خدمت را از فرم سفارش تکمیل کنید.");
         }
         const response = await fetch(`/api/admin/appointments/${order.appointmentId}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ status: "completed", baseAmount: order.serviceBaseAmount, expectedUpdatedAt: order.updatedAt }),
+          body: JSON.stringify({
+            ...(delivering ? { deliverStoreOrder: true } : { status: "completed", baseAmount: order.serviceBaseAmount }),
+            expectedUpdatedAt: order.updatedAt,
+          }),
         });
         const payload = await response.json();
         if (!response.ok) {
           if (response.status === 409) onWebsiteOrderChanged();
           throw new Error(payload.error || "سفارش آماده نشد.");
         }
-        toast.success("سفارش آماده شد.");
-        if (payload.data?.storeOrderSmsStatus === "failed") {
-          toast.warning("سفارش آماده شد، اما پیامک بررسی اعلان‌ها و پرداخت ارسال نشد.");
-        }
-        if (Number(payload.data?.pricing?.finalAmount) > 0) {
-          try {
-            toast.info(await sendAppointmentPaymentLink(order.appointmentId));
-          } catch (reason) {
-            toast.warning(reason instanceof Error ? `سفارش آماده شد. ${reason.message}` : "ارسال لینک پرداخت ناموفق بود.");
-          }
-        }
+        toast.success(delivering ? "تحویل و پرداخت حضوری ثبت شد." : "سفارش آماده شد.");
+        if (payload.data?.storeOrderSmsStatus === "failed") toast.warning("وضعیت ثبت شد، اما پیامک ارسال نشد.");
         onWebsiteOrderChanged();
         return;
       }
@@ -192,16 +188,12 @@ const OrderTable = ({
                         <Link href={websiteOrderUrl({ _id: order.appointmentId, fulfillment: order.fulfillment })} className="rounded-lg border border-indigo-200 px-2 py-1 text-xs font-bold text-indigo-800">
                           {order.deliveryStatus} · مدیریت مراحل پیک
                         </Link>
-                      ) : statusOrder.map((status) => order.appointmentId && status === "تحویل به مشتری" ? (
-                        <Link key={status} href={websiteOrderUrl({ _id: order.appointmentId, fulfillment: order.fulfillment })}
-                          className="rounded-lg border border-indigo-200 px-2 py-1 text-xs font-bold text-indigo-800">
-                          ادامه عملیات پیک
-                        </Link>
-                      ) : (
+                      ) : statusOrder.map((status) => (
                         <button
                           key={status}
                           type="button"
-                          disabled={Boolean(workingId)}
+                          disabled={Boolean(workingId) || (!!order.appointmentId &&
+                            status === "تحویل به مشتری" && order.deliveryStatus !== "آماده")}
                           onClick={() =>
                             changeStatus(
                               order._id,

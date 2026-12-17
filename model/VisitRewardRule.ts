@@ -13,6 +13,8 @@ const VisitRewardRuleSchema = new Schema(
     reward: {
       type: { type: String, enum: ["fixed", "percent", "free_game", "free_shipping"], required: true },
       value: { type: Number, default: 0, min: 0 },
+      paidGames: { type: Number, min: 1 },
+      freeGames: { type: Number, min: 1 },
       maxDiscountAmount: { type: Number, default: null, min: 0 },
       minAmount: { type: Number, default: 0, min: 0 },
       combinable: { type: Boolean, default: false },

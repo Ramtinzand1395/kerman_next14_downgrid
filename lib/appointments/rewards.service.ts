@@ -2,12 +2,54 @@ import type { ClientSession } from "mongoose";
 import Appointment from "@/model/Appointment";
 import VisitReward from "@/model/VisitReward";
 import VisitRewardRule from "@/model/VisitRewardRule";
+import GameList from "@/model/GameList";
+import { catalogPlatformAliases, gameKey, installationCatalog, INSTALLATION_GAME_FIELDS, type GameCatalogDocument, type InstallationGame } from "./games";
 import {
+  copyGameRuleDiscount,
   computeRewardDiscount,
   formatRewardDescription,
   FulfillmentType,
   ServiceType,
 } from "./policy";
+
+export async function quoteCopyGameReward(input: {
+  serviceType?: string | null; installationType?: string | null; device?: string | null;
+  selectedGames?: readonly InstallationGame[];
+}, session?: ClientSession) {
+  if (input.serviceType !== "game_install" || input.installationType !== "copy" || !input.selectedGames?.length) return null;
+  const games = input.selectedGames.filter(game => game.platform === "copy" || game.platform === "ps5Copy");
+  if (!games.length) return null;
+  const now = new Date();
+  const rules = await VisitRewardRule.find({
+    isActive: true, "reward.type": "free_game", "reward.paidGames": { $gt: 0 },
+    "reward.eligibleDevices": input.device,
+    $and: [
+      { $or: [{ startsAt: null }, { startsAt: { $lte: now } }] },
+      { $or: [{ endsAt: null }, { endsAt: { $gte: now } }] },
+    ],
+  }).session(session ?? null).lean();
+  if (!rules.length) return null;
+  const platforms = Array.from(new Set(games.map(game => game.platform)));
+  const catalog = games.some(game => game.price == null)
+    ? await GameList.find({ platform: { $in: catalogPlatformAliases(platforms) } })
+      .select(INSTALLATION_GAME_FIELDS).session(session ?? null).lean() as GameCatalogDocument[]
+    : [];
+  const fallback = new Map(installationCatalog(catalog, platforms).map(game => [gameKey(game), game.price]));
+  const prices = games.map(game => game.price ?? fallback.get(gameKey(game)));
+  const validPrices = prices.every((value): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0);
+  const quotes = rules.flatMap(({ reward }) => {
+    const { paidGames, freeGames } = reward;
+    if (![paidGames, freeGames].every(value => Number.isSafeInteger(value) && value > 0)) return [];
+    const freeCount = Math.floor(games.length / (paidGames + freeGames)) * freeGames;
+    if (!freeCount) return [];
+    return [{ freeCount, discount: validPrices ? copyGameRuleDiscount(prices, paidGames, freeGames) : null }];
+  });
+  return quotes.sort((a, b) => (b.discount ?? 0) - (a.discount ?? 0) || b.freeCount - a.freeCount)[0] ?? null;
+}
+
+export async function copyGameDiscount(input: Parameters<typeof quoteCopyGameReward>[0], session?: ClientSession) {
+  return (await quoteCopyGameReward(input, session))?.discount ?? 0;
+}
 
 export async function getVisitRewardSummary(userId: string) {
   const now = new Date();
@@ -21,6 +63,7 @@ export async function getVisitRewardSummary(userId: string) {
       .lean(),
     VisitRewardRule.find({
       isActive: true,
+      "reward.paidGames": null,
       $and: [
         { $or: [{ startsAt: null }, { startsAt: { $lte: now } }] },
         { $or: [{ endsAt: null }, { endsAt: { $gte: now } }] },
@@ -88,6 +131,7 @@ export async function issueVisitRewards(appointmentId: string) {
     const rules = await VisitRewardRule.find({
       isActive: true,
       eligibleServices: appointment.serviceType,
+      "reward.paidGames": null,
       $and: [
         { $or: [{ startsAt: null }, { startsAt: { $lte: now } }] },
         { $or: [{ endsAt: null }, { endsAt: { $gte: now } }] },

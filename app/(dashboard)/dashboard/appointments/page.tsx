@@ -218,7 +218,7 @@ function AppointmentsAdminContent() {
   };
 
   const deliverStoreOrder = async (item: AppointmentItem) => {
-    if (!window.confirm("تحویل دستگاه به مشتری ثبت شود؟")) return;
+    if (!window.confirm("تحویل دستگاه و ثبت مبلغ نهایی به‌عنوان پرداخت حضوری تأیید شود؟")) return;
     setWorkingId(item._id);
     setNotice("");
     try {
@@ -229,7 +229,9 @@ function AppointmentsAdminContent() {
       });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || "تحویل ثبت نشد.");
-      setNotice("تحویل حضوری ثبت شد.");
+      setNotice(payload.data?.storeOrderSmsStatus === "failed"
+        ? "تحویل و پرداخت حضوری ثبت شد، اما پیامک ارسال نشد."
+        : "تحویل و پرداخت حضوری ثبت شد.");
       await loadAppointments();
     } catch (reason) {
       setNotice(reason instanceof Error ? reason.message : "تحویل ثبت نشد.");
@@ -281,7 +283,7 @@ function AppointmentsAdminContent() {
       }
       setSettlement(null);
       setTransitionRequest(null);
-      if (status === "completed" && Number(payload.data?.pricing?.finalAmount) > 0) {
+      if (status === "completed" && item.fulfillment === "courier" && Number(payload.data?.pricing?.finalAmount) > 0) {
         try {
           setNotice(await sendAppointmentPaymentLink(item._id));
         } catch (paymentError) {
@@ -364,6 +366,7 @@ function AppointmentsAdminContent() {
     event.preventDefault();
     const formElement = event.currentTarget;
     const form = new FormData(formElement);
+    const byGameCount = form.get("rewardType") === "free_game" && form.get("byGameCount") === "on";
     setWorkingId("rules");
     setNotice("");
     try {
@@ -372,8 +375,8 @@ function AppointmentsAdminContent() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           title: String(form.get("title")),
-          requiredVisits: Number(form.get("requiredVisits")),
-          eligibleServices: form.getAll("services"),
+          requiredVisits: byGameCount ? 1 : Number(form.get("requiredVisits")),
+          eligibleServices: byGameCount ? ["game_install"] : form.getAll("services"),
           recurrence: String(form.get("recurrence")),
           reward: {
             type: String(form.get("rewardType")),
@@ -382,11 +385,13 @@ function AppointmentsAdminContent() {
               Number(form.get("maxDiscountAmount")) || null,
             minAmount: Number(form.get("minAmount")) || 0,
             combinable: form.get("combinable") === "on",
-            eligibleDevices: String(form.get("eligibleDevices") || "")
+            paidGames: byGameCount ? Number(form.get("paidGames")) : undefined,
+            freeGames: byGameCount ? Number(form.get("freeGames")) : undefined,
+            eligibleDevices: byGameCount ? [String(form.get("copyDevice"))] : String(form.get("eligibleDevices") || "")
               .split(",")
               .map((item) => item.trim())
               .filter(Boolean),
-            eligibleInstallationTypes: form.getAll("installationTypes"),
+            eligibleInstallationTypes: byGameCount ? ["copy"] : form.getAll("installationTypes"),
             shippingRegion: String(form.get("shippingRegion") || ""),
             maxShippingCost: Number(form.get("maxShippingCost")) || null,
             validityDays: Number(form.get("validityDays")) || 30,

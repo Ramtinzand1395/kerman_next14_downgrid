@@ -53,6 +53,7 @@ export interface ICoupon {
    * تعداد استفاده شده
    */
   usedCount: number;
+  wheelAwardVersion?: number;
 
   /**
    * محصولات محدود
@@ -142,6 +143,7 @@ const CouponSchema = new Schema<ICoupon>(
       min: 1,
     },
 
+    wheelAwardVersion: { type: Number, select: false },
     usedCount: {
       type: Number,
       default: 0,

@@ -11,7 +11,7 @@ export function findCheckoutAppointment(id: string, user: string, session?: Clie
 
 export function isPayableAppointment(appointment: Awaited<ReturnType<typeof findCheckoutAppointment>>) {
   const amount = appointment?.pricing?.finalAmount;
-  return Boolean(appointment && serviceAmountFinalized(appointment) && appointment.pricing?.known
+  return Boolean(appointment && appointment.fulfillment !== "in_store" && serviceAmountFinalized(appointment) && appointment.pricing?.known
     && Number.isSafeInteger(amount) && amount > 0 && Number.isSafeInteger(amount * 10));
 }
 
@@ -33,6 +33,9 @@ export function servicePaymentSnapshot(
     address: undefined,
     addressSnapshot: undefined,
     shipping: undefined,
+    spinShippingRewardId: undefined,
+    appointmentShippingDiscount: undefined,
+    appointmentShippingReason: undefined,
     buyerSnapshot: { name: appointment.customerName, mobile: appointment.phone },
     sellerSnapshot: createStoreIdentitySnapshot(),
   };

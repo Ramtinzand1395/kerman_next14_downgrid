@@ -40,6 +40,7 @@ export type PricingSummary = {
   shippingBaseAmount?: number;
   shippingDiscountAmount?: number;
   shippingFinalAmount?: number;
+  shippingFreeReason?: import("@/lib/shipping").FreeShippingReason;
   totalDiscountAmount?: number;
   baseAmount: number | null;
   discountAmount: number;
@@ -48,6 +49,8 @@ export type PricingSummary = {
 
 export type RewardDefinition = {
   type: RewardType;
+  paidGames?: number | null;
+  freeGames?: number | null;
   value: number;
   maxDiscountAmount?: number | null;
   minAmount: number;
@@ -84,6 +87,7 @@ export type CourierSummary = {
   addressId?: string;
   pickupDate?: string;
   pickupWindow?: { start: string; end: string };
+  pickupDepartureAt?: string;
   regionTitle?: string;
   pickupShippingCost?: number;
   returnShippingCost?: number;
@@ -167,6 +171,7 @@ export type AppointmentItem = {
     status: CourierStatus;
     pickupDate: string;
     pickupWindow: { start: string; end: string };
+    pickupDepartureAt?: string;
     regionTitle: string;
     shippingBaseAmount: number;
     shippingDiscountAmount: number;
@@ -186,12 +191,14 @@ export type AppointmentItem = {
     amount?: number;
     refId?: string;
     paidAt?: string;
+    method?: "in_store";
     walletPaidAmount?: number;
     gatewayPaidAmount?: number;
   };
   completedAt?: string | null;
   createdAt?: string;
   storeOrderRegisteredAt?: string | null;
+  storeOrderDeliveryCode?: string;
   storeOrderDeliveredAt?: string | null;
   updatedAt?: string;
 };
@@ -210,7 +217,7 @@ export type AppointmentSettings = {
   courierEnabled?: boolean;
   courierBookingDaysAhead?: number;
   courierCapacityPerWindow?: number;
-  courierWorkingWindows?: Array<{ start: string; end: string }>;
+  courierWorkingWindows?: Array<{ start: string; end: string; departureTime?: string }>;
   courierClosedWeekdays?: number[];
   courierClosedDates?: string[];
   courierRegions?: Array<{

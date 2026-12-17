@@ -98,7 +98,11 @@ export function formatTehranDate(value: string) {
 
 export function rewardLabel(rule: RewardSummary) {
   const reward = rule.reward;
-  if (reward.type === "free_game") return "یک نصب بازی رایگان";
+  if (reward.type === "free_game") {
+    return reward.paidGames && reward.freeGames
+      ? `به‌ازای ${reward.paidGames.toLocaleString("fa-IR")} بازی کپی‌خور، ${reward.freeGames.toLocaleString("fa-IR")} بازی رایگان`
+      : "یک نصب بازی رایگان";
+  }
   if (reward.type === "free_shipping") {
     return `ارسال رایگان${reward.maxShippingCost ? ` تا سقف ${toman(reward.maxShippingCost)}` : ""}`;
   }
@@ -131,6 +135,7 @@ export function getCourierView(item: AppointmentItem): CourierView | null {
     status: courierStatusAfterService(item.courier.status, item.status),
     pickupDate: item.courier.pickupDate || item.startsAt,
     pickupWindow: item.courier.pickupWindow || { start: "", end: "" },
+    pickupDepartureAt: item.courier.pickupDepartureAt,
     regionTitle: item.courier.regionTitle || "",
     shippingBaseAmount:
       item.pricing?.shippingBaseAmount ??

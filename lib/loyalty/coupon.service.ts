@@ -38,6 +38,23 @@ function computeDiscount(
   });
 }
 
+export function couponWindowError(coupon: ICoupon, now = new Date()) {
+  if (!coupon.isActive) return "کد تخفیف معتبر نیست";
+  if (coupon.startsAt && coupon.startsAt > now) return "این کد هنوز فعال نشده است";
+  if (coupon.expiresAt && coupon.expiresAt < now) return "این کد منقضی شده است";
+}
+
+export function couponLimitReached(coupon: ICoupon) {
+  return !!coupon.usageLimit && coupon.usedCount >= coupon.usageLimit;
+}
+
+export async function couponUserLimitReached(
+  coupon: ICoupon & { _id: mongoose.Types.ObjectId }, user: string, session?: mongoose.ClientSession,
+) {
+  const uses = await CouponUsage.countDocuments({ user, coupon: coupon._id, releasedAt: null }).session(session ?? null);
+  return uses >= coupon.perUserLimit;
+}
+
 export async function validateCoupon(
   input: ValidateCouponInput,
   session?: mongoose.ClientSession,
@@ -47,14 +64,9 @@ export async function validateCoupon(
 
   const couponQuery = Coupon.findOne({ code });
   const coupon = await (session ? couponQuery.session(session) : couponQuery);
-  if (!coupon || !coupon.isActive)
-    return { ok: false, error: "کد تخفیف معتبر نیست" };
-
-  const now = new Date();
-  if (coupon.startsAt && coupon.startsAt > now)
-    return { ok: false, error: "این کد هنوز فعال نشده است" };
-  if (coupon.expiresAt && coupon.expiresAt < now)
-    return { ok: false, error: "این کد منقضی شده است" };
+  if (!coupon) return { ok: false, error: "کد تخفیف معتبر نیست" };
+  const error = couponWindowError(coupon);
+  if (error) return { ok: false, error };
 
   // کوپن خصوصی
   if (coupon.scope === "private") {
@@ -73,18 +85,12 @@ export async function validateCoupon(
   }
 
   // سقف استفاده کلی
-  if (coupon.usageLimit && coupon.usedCount >= coupon.usageLimit) {
+  if (couponLimitReached(coupon)) {
     return { ok: false, error: "ظرفیت استفاده از این کد تکمیل شده است" };
   }
 
   // سقف استفاده به‌ازای کاربر
-  const userUsesQuery = CouponUsage.countDocuments({
-    coupon: coupon._id,
-    user: input.userId,
-    releasedAt: null,
-  });
-  const userUses = await (session ? userUsesQuery.session(session) : userUsesQuery);
-  if (userUses >= coupon.perUserLimit) {
+  if (await couponUserLimitReached(coupon, input.userId, session)) {
     return { ok: false, error: "شما قبلاً از این کد استفاده کرده‌اید" };
   }
 

@@ -13,6 +13,7 @@ import type { CustomerServiceReview, DeliveryReviewSlot } from "@/lib/review-sta
 import ServiceReviewButton from "./ServiceReviewButton";
 import DeliveryReviewButton from "./DeliveryReviewButton";
 import { ButtonLoading, Skeleton } from "@/app/components/loading/LoadingSystem";
+import { freeShippingLabels } from "@/lib/shipping";
 import { serviceCheckoutPath } from "@/lib/profileRoutes";
 
 
@@ -193,11 +194,18 @@ export default function MyGameOrders() {
                 <div className="space-y-3 p-4 text-sm">
                   <p className="flex items-start gap-2 text-slate-700"><CalendarClock className="mt-0.5 h-4 w-4 shrink-0 text-[#001A6E]" /><strong>{dateTime(item.startsAt)}</strong></p>
                   <p className="text-slate-600">دستگاه: <strong className="text-slate-900">{devices[item.device] || item.device}</strong></p>
+                  {item.storeOrderDeliveryCode && <p className="text-sm font-bold text-slate-800">
+                    کد تحویل <bdi dir="ltr">{item.storeOrderDeliveryCode.replace(/\d/g, digit => "۰۱۲۳۴۵۶۷۸۹"[Number(digit)])}</bdi>
+                  </p>}
                   {item.installationType && <p className="text-slate-600">نوع نصب: <strong className="text-slate-900">{item.installationType === "copy" ? "کپی‌خور" : "اکانتی / قانونی"}</strong></p>}
                   <InstallationGameSummary games={item.selectedGames} showPrices={isCopyCourierInstallation(item)} />
                   {item.repairIssue && <p className="text-slate-600">مشکل: <strong className="text-slate-900">{issues[item.repairIssue] || item.repairIssue}</strong></p>}
                   {item.description && <p className="rounded-xl bg-slate-50 p-3 leading-6 text-slate-600">{item.description}</p>}
                   {item.fulfillment === "courier" && item.courier?.addressSnapshot ? <p className="flex items-start gap-2 rounded-xl bg-cyan-50 p-3 text-xs leading-6 text-cyan-900"><MapPin className="mt-0.5 h-4 w-4 shrink-0" /> {item.courier.addressSnapshot.city}، {item.courier.addressSnapshot.address}</p> : <p className="flex items-start gap-2 rounded-xl bg-blue-50 p-3 text-xs leading-6 text-blue-900"><MapPin className="mt-0.5 h-4 w-4 shrink-0" /> خیابان ناصریه بین کوچه ۲ و ۴ نبش داروخانه مادر</p>}
+                  {item.courier?.pickupDepartureAt && <p className="text-sm font-bold text-slate-700">
+                    حرکت برنامه‌ریزی‌شدهٔ پیک {dateTime(item.courier.pickupDepartureAt)}
+                  </p>}
+                  {item.pricing?.shippingFreeReason && <p className="text-sm font-bold text-emerald-700">{freeShippingLabels[item.pricing.shippingFreeReason]}</p>}
                   {item.fulfillment === "courier" && item.courier && (
                     <div className="rounded-2xl border border-slate-200 p-3"><p className="text-xs font-bold text-slate-700">{item.courier.status === "cancelled" ? "پیک لغو شد" : "مسیر رفت‌وبرگشت پیک"}</p><div className="mt-3"><CourierProgress workflow={workflow} /></div><div className="mt-3 border-t border-slate-100 pt-3 text-xs text-slate-600"><div className="flex justify-between"><span>هزینه پیک</span><strong>{item.pricing?.shippingFinalAmount !== undefined ? `${item.pricing.shippingFinalAmount.toLocaleString("fa-IR")} تومان` : item.courier.finalShippingCost !== undefined ? `${item.courier.finalShippingCost.toLocaleString("fa-IR")} تومان` : "نامشخص"}</strong></div></div></div>
                   )}
@@ -207,7 +215,9 @@ export default function MyGameOrders() {
                         ? `${finalized ? "مبلغ نهایی" : "جمع سفارش"}: ${(item.pricing.finalAmount || 0).toLocaleString("fa-IR")} تومان`
                         : "هزینه پس از بررسی مشخص می‌شود"}
                     </span>
-                    {item.payment?.status === "paid" ? <span className="text-xs font-bold text-emerald-700">پرداخت موفق{item.payment.refId ? ` · کد پیگیری ${item.payment.refId}` : ""}</span> : finalized && item.pricing?.known && Number(item.pricing.finalAmount) > 0 ? (
+                    {item.payment?.status === "paid" ? <span className="text-xs font-bold text-emerald-700">{item.payment.method === "in_store" ? "پرداخت حضوری ثبت شد" : "پرداخت موفق"}{item.payment.refId ? ` · کد پیگیری ${item.payment.refId}` : ""}</span> : item.fulfillment === "in_store" && finalized ? (
+                      <span className="text-xs font-bold text-slate-600">پرداخت هنگام تحویل حضوری</span>
+                    ) : finalized && item.pricing?.known && Number(item.pricing.finalAmount) > 0 ? (
                       <Link href={serviceCheckoutPath(item._id)} className="rounded-xl bg-blue-800 px-4 py-2 text-xs font-bold text-white">افزودن به سبد و پرداخت</Link>
                     ) : null}
                     {cancellable && (

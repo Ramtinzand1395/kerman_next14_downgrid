@@ -2,6 +2,8 @@ import StoreShippingSettings from "@/model/StoreShippingSettings";
 import dbConnect from "@/lib/mongodb";
 import {
   DEFAULT_SHIPPING_SETTINGS,
+  DEFAULT_LOCAL_DISPATCH_TIME,
+  SHIPPING_CLOCK_PATTERN,
   formatLocalShippingPolicyText,
   type StoreShippingSettings as StoreShippingSettingsValue,
 } from "@/lib/shipping";
@@ -23,6 +25,8 @@ export function normalizeShippingSettings(value: any): StoreShippingSettingsValu
       // settings may still contain `false`; normalize those records safely at
       // read time without requiring a production data migration.
       enabled: true,
+      dispatchTime: typeof value?.localDelivery?.dispatchTime === "string" && SHIPPING_CLOCK_PATTERN.test(value.localDelivery.dispatchTime)
+        ? value.localDelivery.dispatchTime : DEFAULT_LOCAL_DISPATCH_TIME,
       feeToman: localFee,
       title:
         localTitle === "ارسال شهری کرمان"

@@ -2,7 +2,7 @@
 
 import Image, { getImageProps } from "next/image";
 import { Gift, Megaphone, Sparkles } from "lucide-react";
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import {
   eligibleCampaigns, selectBanners, countdownTarget, campaignStatus, type DisplayCampaign,
 } from "@/lib/campaigns/policy";
@@ -56,8 +56,19 @@ export function CampaignBannerImage({ banner, priority = false, fill = false }: 
 export function CampaignBannerCard({ campaign, banner }: { campaign: DisplayCampaign; banner: CampaignBanner }) {
   const identity = { id: campaign.id, name: campaign.name, banner: banner.id, position: banner.slot };
   const href = banner.href || campaignHref(campaign);
+  const caption = (banner.description || banner.textColor || banner.mobileBackground) && banner.title;
+  const hasPanel = banner.description || caption || (banner.mobileBackground && banner.button && href);
+  const cta = banner.button && href && <span
+    className={`${hasPanel ? "" : "absolute bottom-3 start-3 "}rounded-lg bg-white px-4 py-2 text-sm font-bold text-slate-950`}
+    style={{ backgroundColor: banner.ctaBackground, color: banner.ctaTextColor }}>{banner.button}</span>;
   const content = <><CampaignBannerImage banner={banner} />
-    {banner.button && href && <span className="absolute bottom-3 start-3 rounded-lg bg-white px-4 py-2 text-sm font-bold text-slate-950">{banner.button}</span>}
+    {hasPanel ?
+      <div className={`grid min-w-0 justify-items-start gap-2 bg-[var(--banner-panel)] p-3 md:absolute md:bottom-3 md:start-3 md:bg-transparent md:p-0 ${banner.description ? "md:max-w-[min(17rem,30%)]" : ""}`}
+        style={{ "--banner-panel": banner.mobileBackground ?? campaign.colors.background, color: banner.textColor ?? campaign.colors.text } as CSSProperties}>
+        {caption && <span className={banner.textColor || banner.description ? "text-sm font-bold" : "text-sm font-bold md:hidden"}>{caption}</span>}
+        {banner.description && <p className="max-w-full whitespace-pre-line [overflow-wrap:anywhere] text-sm leading-6">{banner.description}</p>}
+        {cta}
+      </div> : cta}
   </>;
   return <figure className="relative my-3 overflow-hidden rounded-2xl">
     <CampaignImpression identity={identity} />

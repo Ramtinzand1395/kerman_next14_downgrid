@@ -33,7 +33,7 @@ import {
   USER_CANCELLABLE_STATUSES,
 } from "./policy";
 import {
-  courierWindowIsConfigured,
+  findConfiguredCourierWindow,
   findCourierRegion,
   getAppointmentSettings,
   isWindowInPast,
@@ -41,7 +41,7 @@ import {
   tehranDateKey,
   tehranDateTime,
 } from "./settings";
-import { releaseVisitReward, reserveVisitReward } from "./rewards.service";
+import { copyGameDiscount, releaseVisitReward, reserveVisitReward } from "./rewards.service";
 
 export type CreateAppointmentInput =
   | {
@@ -196,10 +196,8 @@ export async function createAppointment(userId: string, input: CreateAppointment
     if (parsedStart > lastBookable) {
       return { error: "این تاریخ خارج از بازه مجاز رزرو پیک است.", status: 422 } as const;
     }
-    if (
-      !courierWindowIsConfigured(courierInput.pickupDate, courierInput.pickupWindow, settings) ||
-      isWindowInPast(courierInput.pickupDate, courierInput.pickupWindow.end, now)
-    ) {
+    const window = findConfiguredCourierWindow(courierInput.pickupDate, courierInput.pickupWindow, settings);
+    if (!window || isWindowInPast(courierInput.pickupDate, window.departureTime ?? window.end, now)) {
       return { error: "بازه انتخابی پیک در دسترس نیست.", status: 422 } as const;
     }
 
@@ -231,6 +229,7 @@ export async function createAppointment(userId: string, input: CreateAppointment
       regionTitle: region.title,
       pickupDate: new Date(`${courierInput.pickupDate}T00:00:00+03:30`),
       pickupWindow: courierInput.pickupWindow,
+      pickupDepartureAt: window.departureTime ? tehranDateTime(courierInput.pickupDate, window.departureTime) : undefined,
       status: "pending",
       pickupShippingCost,
       returnShippingCost,
@@ -306,7 +305,7 @@ export async function createAppointment(userId: string, input: CreateAppointment
       const docs = await GameList.find({ platform: { $in: catalogPlatformAliases(platforms) } })
         .select(INSTALLATION_GAME_FIELDS).lean() as GameCatalogDocument[];
       try {
-        selectedGames = resolveInstallationGames(gameRefs, installationCatalog(docs, platforms, pricedCourier));
+        selectedGames = resolveInstallationGames(gameRefs, installationCatalog(docs, platforms, input.installationType === "copy"));
       } catch (error) {
         return { error: (error as Error).message, status: 422 } as const;
       }
@@ -332,6 +331,7 @@ export async function createAppointment(userId: string, input: CreateAppointment
       fulfillment,
       serviceType: input.serviceType,
       serviceBaseAmount: gameTotal,
+      gameDiscount: await copyGameDiscount({ ...input, selectedGames }),
       shippingBaseAmount,
       reward: null,
       deliveryCity,
@@ -409,6 +409,7 @@ export async function createAppointment(userId: string, input: CreateAppointment
       fulfillment,
       serviceType: input.serviceType,
       serviceBaseAmount: appointment.pricing?.serviceBaseAmount,
+      gameDiscount: appointment.pricing?.serviceDiscountAmount,
       shippingBaseAmount,
       reward: rewardDetails,
       deliveryCity,
@@ -547,10 +548,8 @@ export async function rescheduleAppointment(
     if (!parsedStart || !parsedEnd || parsedStart <= now) {
       return { error: "زمان جدید پیک نامعتبر یا گذشته است.", status: 422 } as const;
     }
-    if (
-      !courierWindowIsConfigured(pickupDate, pickupWindow, settings) ||
-      isWindowInPast(pickupDate, pickupWindow.end, now)
-    ) {
+    const window = findConfiguredCourierWindow(pickupDate, pickupWindow, settings);
+    if (!window || isWindowInPast(pickupDate, window.departureTime ?? window.end, now)) {
       return { error: "بازه جدید پیک در دسترس نیست.", status: 422 } as const;
     }
 
@@ -576,6 +575,7 @@ export async function rescheduleAppointment(
           slotKey: nextKey,
           "courier.pickupDate": new Date(`${pickupDate}T00:00:00+03:30`),
           "courier.pickupWindow": pickupWindow,
+          "courier.pickupDepartureAt": window.departureTime ? tehranDateTime(pickupDate, window.departureTime) : null,
         },
         $push: {
           history: {

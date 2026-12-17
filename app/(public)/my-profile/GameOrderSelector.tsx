@@ -47,7 +47,7 @@ import { formatPrice } from "@/helpers/Price";
 
 type Step = 1 | 2 | 3 | 4 | 5;
 type Slot = { startsAt: string; endsAt: string; time: string; remaining: number; available: boolean };
-type CourierWindow = { start: string; end: string; remaining: number; available: boolean };
+type CourierWindow = { start: string; end: string; departureTime?: string; departurePassed?: boolean; remaining: number; available: boolean };
 type AddressItem = { _id: string; province: string; city: string; address: string; plaque?: string; unit?: string; postalCode?: string };
 type CourierPreview = {
   eligible: boolean;
@@ -55,6 +55,7 @@ type CourierPreview = {
   reason?: "COURIER_DISABLED" | "OUT_OF_REGION";
   region?: { id: string; title: string; city: string };
   selectedGames?: InstallationGame[];
+  copyGameReward?: { freeCount: number; discount: number | null } | null;
   pricing?: PricingSummary & {
     pickupShippingCost: number;
     returnShippingCost: number;
@@ -87,6 +88,7 @@ type CreatedAppointment = {
   fulfillment?: Fulfillment;
   courier?: {
     pickupWindow?: { start: string; end: string };
+    pickupDepartureAt?: string;
     addressSnapshot?: AddressItem & { recipientName?: string; recipientPhone?: string };
   };
   pricing?: PricingSummary;
@@ -452,7 +454,8 @@ export default function GameOrderSelector({
     setCourierPreview(null);
     setCourierPreviewError("");
     setCourierPreviewLoading(false);
-    if (fulfillment !== "courier" || !selectedAddressId || !serviceType) return;
+    const isInStoreCopy = fulfillment === "in_store" && allowsCopyPricing && selectedGames.length > 0;
+    if (!isInStoreCopy && (fulfillment !== "courier" || !selectedAddressId || !serviceType)) return;
 
     const controller = new AbortController();
     setCourierPreviewLoading(true);
@@ -460,7 +463,8 @@ export default function GameOrderSelector({
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        addressId: selectedAddressId,
+        fulfillment,
+        addressId: isInStoreCopy ? undefined : selectedAddressId,
         serviceType,
         device,
         installationType: installationType || null,
@@ -472,9 +476,10 @@ export default function GameOrderSelector({
     })
       .then(async (response) => {
         const payload = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(payload.error || "هزینه پیک محاسبه نشد؛ آدرس را دوباره انتخاب کنید.");
+        if (!response.ok) throw new Error(payload.error || (isInStoreCopy ? "تخفیف نصب بررسی نشد." : "هزینه پیک محاسبه نشد؛ آدرس را دوباره انتخاب کنید."));
         if (controller.signal.aborted) return;
         setCourierPreview(payload as CourierPreview);
+        if (isInStoreCopy) return;
         const enabled = Boolean(payload.courierEnabled);
         setCourierSupported(enabled);
         if (!enabled) setFulfillment((current) => current === "courier" ? null : current);
@@ -718,6 +723,9 @@ export default function GameOrderSelector({
             <div className="rounded-2xl bg-slate-50 p-4">
               <p className="text-xs text-slate-500">هزینه پیک</p>
               <p className="mt-2 font-bold text-slate-900">{created.pricing?.shippingFinalAmount !== undefined ? toman(created.pricing.shippingFinalAmount) : "هزینه در پاسخ سامانه اعلام نشد"}</p>
+              {created.courier?.pickupDepartureAt && <p className="mt-1 text-sm font-bold">
+                حرکت برنامه‌ریزی‌شدهٔ پیک {persianDate(created.courier.pickupDepartureAt, { hour: "2-digit", minute: "2-digit" })}
+              </p>}
               <p className="mt-1 text-sm text-slate-700">{created.pricing?.finalAmount != null
                 ? `جمع سفارش ${formatPrice(created.pricing.finalAmount)} تومان` : "مبلغ خدمت پس از بررسی مشخص می‌شود."}</p>
             </div>
@@ -962,7 +970,10 @@ export default function GameOrderSelector({
                     {!selectedDate ? (
                       <div className="rounded-2xl border border-dashed border-slate-300 p-7 text-center text-sm text-slate-500">ابتدا روز را انتخاب کنید.</div>
                     ) : fulfillment === "courier" ? (
-                      courierLoading ? <div className="flex items-center justify-center gap-2 py-12 text-sm text-slate-500"><Loader2 className="h-5 w-5 animate-spin" /> در حال دریافت ظرفیت پیک…</div> : courierError ? <div role="alert" className="rounded-2xl bg-rose-50 p-4 text-sm text-rose-700">{courierError}</div> : courierWindows.length === 0 ? <div className="rounded-2xl bg-slate-50 p-7 text-center text-sm text-slate-500">برای این روز بازه پیک فعالی وجود ندارد.</div> : <div className="grid gap-2 sm:grid-cols-2">{courierWindows.map((window) => <button key={`${window.start}-${window.end}`} type="button" disabled={!window.available} onClick={() => setSelectedCourierWindow(window)} aria-pressed={selectedCourierWindow?.start === window.start} className={`rounded-2xl border p-4 text-right disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400 ${selectedCourierWindow?.start === window.start ? "border-[#001A6E] bg-blue-50 text-[#001A6E]" : "border-slate-200"}`}><strong className="block">{fa(window.start)} تا {fa(window.end)}</strong><span className="mt-1 block text-xs">{window.available ? `${fa(window.remaining)} ظرفیت باقی‌مانده` : "تکمیل ظرفیت"}</span></button>)}</div>
+                      courierLoading ? <div className="flex items-center justify-center gap-2 py-12 text-sm text-slate-500"><Loader2 className="h-5 w-5 animate-spin" /> در حال دریافت ظرفیت پیک…</div> : courierError ? <div role="alert" className="rounded-2xl bg-rose-50 p-4 text-sm text-rose-700">{courierError}</div> : courierWindows.length === 0 ? <div className="rounded-2xl bg-slate-50 p-7 text-center text-sm text-slate-500">برای این روز بازه پیک فعالی وجود ندارد.</div> : <div className="grid gap-2 sm:grid-cols-2">{courierWindows.map((window) => <button key={`${window.start}-${window.end}`} type="button" disabled={!window.available} onClick={() => setSelectedCourierWindow(window)} aria-pressed={selectedCourierWindow?.start === window.start} className={`rounded-2xl border p-4 text-right disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400 ${selectedCourierWindow?.start === window.start ? "border-[#001A6E] bg-blue-50 text-[#001A6E]" : "border-slate-200"}`}><strong className="block">دریافت دستگاه {fa(window.start)} تا {fa(window.end)}</strong>
+                        {window.departureTime && <span className="mt-1 block text-sm font-bold">حرکت پیک ساعت {fa(window.departureTime)}</span>}
+                        <span className="mt-1 block text-xs">{window.available ? `${fa(window.remaining)} ظرفیت باقی‌مانده`
+                          : window.departurePassed ? "ساعت حرکت این بازه گذشته است" : "تکمیل ظرفیت"}</span></button>)}</div>
                     ) : slotsLoading ? (
                       <div className="flex items-center justify-center gap-2 py-12 text-sm text-slate-500"><Loader2 className="h-5 w-5 animate-spin" /> در حال دریافت ظرفیت واقعی…</div>
                     ) : slotsError ? (
@@ -998,15 +1009,27 @@ export default function GameOrderSelector({
                     <div><dt className="text-slate-500">روش دریافت</dt><dd className="mt-1 font-bold">{fulfillment === "courier" ? "ارسال با پیک" : "مراجعه حضوری"}</dd></div>
                     <div><dt className="text-slate-500">روز و ساعت</dt><dd className="mt-1 font-bold">{selectedDate && persianDate(`${selectedDate}T12:00:00+03:30`, { weekday: "long", month: "long", day: "numeric" })} · {fulfillment === "courier" ? `${fa(selectedCourierWindow?.start || "")} تا ${fa(selectedCourierWindow?.end || "")}` : fa(selectedSlot?.time || "")}</dd></div>
                     <div><dt className="text-slate-500">آدرس</dt><dd className="mt-1 font-bold leading-7">{fulfillment === "courier" ? `${selectedAddress?.city || ""}، ${selectedAddress?.address || ""}${selectedAddress?.plaque ? `، پلاک ${selectedAddress.plaque}` : ""}` : storeAddress}</dd></div>
+                    {fulfillment === "courier" && <div><dt className="text-slate-500">حرکت برنامه‌ریزی‌شدهٔ پیک</dt>
+                      <dd className="mt-1 font-bold">{selectedCourierWindow?.departureTime ? `ساعت ${fa(selectedCourierWindow.departureTime)} به وقت تهران` : "هنوز اعلام نشده"}</dd>
+                    </div>}
                     {fulfillment === "courier" && courierPreview?.pricing && <div><dt className="text-slate-500">هزینه نهایی پیک</dt><dd className="mt-1 font-bold">{toman(courierPreview.pricing.shippingFinalAmount)}</dd></div>}
                     {courierPreview?.pricing?.serviceDiscountAmount ? <div><dt className="text-slate-500">تخفیف نصب</dt><dd className="mt-1 font-bold">{discountToman(courierPreview.pricing.serviceDiscountAmount)}</dd></div> : null}
                     {courierPreview?.pricing?.finalAmount != null && <div><dt className="text-slate-500">جمع سفارش با پیک</dt><dd className="mt-1 font-black">{toman(courierPreview.pricing.finalAmount)}</dd></div>}
                     {description && <div className="sm:col-span-2"><dt className="text-slate-500">توضیحات</dt><dd className="mt-1 whitespace-pre-wrap leading-7">{description}</dd></div>}
                   </dl>
+                  {fulfillment === "in_store" && allowsCopyPricing && courierPreviewLoading && <p role="status" className="text-sm text-slate-600">در حال بررسی تخفیف نصب…</p>}
+                  {fulfillment === "in_store" && allowsCopyPricing && courierPreviewError && <p role="alert" className="text-sm text-rose-700">{courierPreviewError}</p>}
+                  {courierPreview?.copyGameReward && <div className="rounded-2xl bg-emerald-50 p-4 text-sm text-emerald-900">
+                    <p className="font-bold">تخفیف خودکار نصب · {fa(courierPreview.copyGameReward.freeCount)} بازی رایگان</p>
+                    {courierPreview.copyGameReward.discount != null && <p className="mt-1">تخفیف برآوردی {toman(courierPreview.copyGameReward.discount)}</p>}
+                    <p className="mt-1">{courierPreview.copyGameReward.discount == null
+                      ? "برآورد مبلغ تخفیف به قیمت ثبت‌شدهٔ بازی‌ها نیاز دارد."
+                      : "مبلغ نهایی هنگام تسویه مشخص می‌شود."}</p>
+                  </div>}
                   <div>
-                    <h3 className="flex items-center gap-2 font-black text-slate-900"><Sparkles className="h-5 w-5 text-amber-500" /> پاداش‌های قابل استفاده</h3>
+                    <h3 className="flex items-center gap-2 font-black text-slate-900"><Sparkles className="h-5 w-5 text-amber-500" /> پاداش‌های قابل انتخاب</h3>
                     {usableRewards.length === 0 ? (
-                      <p className="mt-3 rounded-2xl bg-slate-50 p-4 text-sm text-slate-500">در حال حاضر پاداش قابل استفاده‌ای برای این خدمت ندارید.</p>
+                      <p className="mt-3 rounded-2xl bg-slate-50 p-4 text-sm text-slate-500">برای این خدمت پاداش انتخابی ندارید.</p>
                     ) : (
                       <div className="mt-3 space-y-2">
                         <button type="button" onClick={() => setSelectedRewardId("")} className={`w-full ${choiceClass(!selectedRewardId)}`}>بدون استفاده از پاداش</button>
@@ -1059,6 +1082,9 @@ export default function GameOrderSelector({
             {fulfillment === "courier" && <div className="flex justify-between gap-3"><dt className="text-slate-500">آدرس</dt><dd className="max-w-44 text-left text-xs font-bold leading-6">{selectedAddress ? `${selectedAddress.city}، ${selectedAddress.address}` : "انتخاب نشده"}</dd></div>}
             <div className="flex justify-between gap-3"><dt className="text-slate-500">روز</dt><dd className="text-left font-bold">{selectedDate ? persianDate(`${selectedDate}T12:00:00+03:30`, { weekday: "long", month: "long", day: "numeric" }) : "انتخاب نشده"}</dd></div>
             <div className="flex justify-between gap-3"><dt className="text-slate-500">ساعت</dt><dd className="font-bold">{fulfillment === "courier" && selectedCourierWindow ? `${fa(selectedCourierWindow.start)} تا ${fa(selectedCourierWindow.end)}` : selectedSlot ? fa(selectedSlot.time) : "انتخاب نشده"}</dd></div>
+            {fulfillment === "courier" && selectedCourierWindow?.departureTime && <div className="flex justify-between gap-3">
+              <dt className="text-slate-500">ساعت حرکت پیک</dt><dd className="font-bold">{fa(selectedCourierWindow.departureTime)}</dd>
+            </div>}
             {fulfillment === "courier" && courierPreview?.region && <div className="flex justify-between gap-3"><dt className="text-slate-500">منطقه پیک</dt><dd className="text-left text-xs font-bold">{courierPreview.region.title || courierPreview.region.city}</dd></div>}
             {fulfillment === "courier" && courierPreview?.pricing && <>
               <div className="flex justify-between gap-3"><dt className="text-slate-500">هزینه رفت</dt><dd className="text-left text-xs font-bold">{toman(courierPreview.pricing.pickupShippingCost)}</dd></div>

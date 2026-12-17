@@ -53,11 +53,11 @@ export function slotIsConfigured(
   });
 }
 
-export function courierWindowIsConfigured(
+export function findConfiguredCourierWindow(
   date: string,
   window: { start: string; end: string },
   settings: {
-    courierWorkingWindows: Array<{ start: string; end: string }>;
+    courierWorkingWindows: Array<{ start: string; end: string; departureTime?: string }>;
     courierClosedWeekdays: number[];
     courierClosedDates: string[];
   },
@@ -66,9 +66,9 @@ export function courierWindowIsConfigured(
     settings.courierClosedDates.includes(date) ||
     settings.courierClosedWeekdays.includes(weekdayForTehranDate(date))
   ) {
-    return false;
+    return undefined;
   }
-  return settings.courierWorkingWindows.some(
+  return settings.courierWorkingWindows.find(
     (w) => w.start === window.start && w.end === window.end,
   );
 }

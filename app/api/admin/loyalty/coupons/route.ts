@@ -12,7 +12,8 @@ export async function GET(req: NextRequest) {
   const page = Math.max(1, Number(sp.get("page")) || 1);
   const limit = Math.min(50, Math.max(1, Number(sp.get("limit")) || 20));
   const filter: Record<string, unknown> = {};
-  if (sp.get("search")) filter.code = { $regex: sp.get("search")!.toUpperCase(), $options: "i" };
+  const search = sp.get("search")?.trim().slice(0, 100);
+  if (search) filter.code = { $regex: search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), $options: "i" };
   if (sp.get("isActive")) filter.isActive = sp.get("isActive") === "true";
 
   const [items, total] = await Promise.all([

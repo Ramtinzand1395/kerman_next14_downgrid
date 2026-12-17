@@ -40,7 +40,9 @@ export interface ILoyaltySettings extends Document {
     enabled: boolean;
     /** هزینه چرخش اضافه (تومان) — ۰ = غیرفعال */
     extraSpinCost: number;
+    banner?: { url: string | null; enabled: boolean };
   };
+  freeShipping?: { enabled: boolean; minimumToman: number; postal: boolean; courier: boolean };
   wallet: {
     /** حداقل مبلغ شارژ */
     minCharge: number;
@@ -88,6 +90,16 @@ const LoyaltySettingsSchema = new Schema<ILoyaltySettings>(
       _id: false,
       enabled: { type: Boolean, default: true },
       extraSpinCost: { type: Number, default: 0 },
+      banner: {
+        url: { type: String, default: null },
+        enabled: { type: Boolean, default: false },
+      },
+    },
+    freeShipping: {
+      enabled: { type: Boolean, default: false },
+      minimumToman: { type: Number, default: 10_000_000 },
+      postal: { type: Boolean, default: true },
+      courier: { type: Boolean, default: true },
     },
     wallet: {
       _id: false,

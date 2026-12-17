@@ -216,7 +216,7 @@ export default function AppointmentsTable({
                     ویرایش بازی‌ها
                   </button>
                 )}
-                {finalized && item.payment?.status !== "paid" && Number(item.pricing?.finalAmount) > 0 && (
+                {courier && finalized && item.payment?.status !== "paid" && Number(item.pricing?.finalAmount) > 0 && (
                   <button type="button" disabled={workingId === item._id} onClick={() => onRequestPayment(item)} className="rounded-xl bg-emerald-700 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">کپی یا ارسال لینک سبد خرید</button>
                 )}
                 {["pending", "confirmed"].includes(item.status) && (!courier || ["pending", "scheduled"].includes(courier.status)) && item.payment?.status !== "paid" && (

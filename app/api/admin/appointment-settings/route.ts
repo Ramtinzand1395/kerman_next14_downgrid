@@ -22,7 +22,7 @@ const schema = z.object({
   courierEnabled: z.boolean().optional(),
   courierBookingDaysAhead: z.number().int().min(1).max(60).optional(),
   courierCapacityPerWindow: z.number().int().min(1).max(50).optional(),
-  courierWorkingWindows: z.array(z.object({ start: time, end: time })).min(1).max(10).optional(),
+  courierWorkingWindows: z.array(z.object({ start: time, end: time, departureTime: time.optional() })).min(1).max(10).optional(),
   courierClosedWeekdays: z.array(z.number().int().min(0).max(6)).max(7).optional(),
   courierClosedDates: z.array(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).max(180).optional(),
   courierRegions: z
@@ -57,8 +57,15 @@ export async function PATCH(req: Request) {
   for (const block of parsed.data.workingBlocks ?? []) {
     if (block.start >= block.end) return fail("شروع هر بازه حضوری باید قبل از پایان آن باشد.", 422);
   }
-  for (const block of parsed.data.courierWorkingWindows ?? []) {
+  const windows = parsed.data.courierWorkingWindows ?? [];
+  if (new Set(windows.map(({ start, end }) => `${start}-${end}`)).size !== windows.length) {
+    return fail("بازه‌های دریافت پیک نباید تکراری باشند.", 422);
+  }
+  for (const block of windows) {
     if (block.start >= block.end) return fail("شروع هر بازه پیک باید قبل از پایان آن باشد.", 422);
+    if (block.departureTime && block.departureTime > block.start) {
+      return fail("ساعت حرکت پیک باید در زمان شروع بازهٔ دریافت یا پیش از آن باشد.", 422);
+    }
   }
   const doc = await AppointmentSettings.findOneAndUpdate(
     { key: "global" },

@@ -1,12 +1,13 @@
 import { z } from "zod";
 import { requireAdmin, ok, fail } from "@/lib/loyalty/api";
 import StoreShippingSettings from "@/model/StoreShippingSettings";
-import { isValidIranDestination } from "@/lib/shipping";
+import { isValidIranDestination, SHIPPING_CLOCK_PATTERN } from "@/lib/shipping";
 import { getStoreShippingSettings, normalizeShippingSettings } from "@/lib/shippingSettings";
 
 const text = z.string().trim().min(2).max(500);
 const schema = z.object({
   localDelivery: z.object({
+    dispatchTime: z.string().regex(SHIPPING_CLOCK_PATTERN, "ساعت حرکت پیک معتبر نیست.").optional(),
     enabled: z.boolean(),
     feeToman: z.number().int().min(1).max(100_000_000),
     title: text.max(100),
@@ -54,9 +55,14 @@ export async function PATCH(req: Request) {
   );
   if (invalidCity) return fail(`شهر «${invalidCity}» متعلق به استان انتخاب‌شده نیست.`, 422);
 
+  const { localDelivery, ...normalized } = normalizeShippingSettings(parsed.data);
+  const localUpdate = parsed.data.localDelivery.dispatchTime
+    ? { localDelivery }
+    : Object.fromEntries(Object.entries(localDelivery).filter(([key]) => key !== "dispatchTime")
+      .map(([key, value]) => [`localDelivery.${key}`, value]));
   const updated = await StoreShippingSettings.findOneAndUpdate(
     { key: "global" },
-    { $set: { ...normalizeShippingSettings(parsed.data), version: 1, updatedBy: auth.userId } },
+    { $set: { ...normalized, ...localUpdate, version: 1, updatedBy: auth.userId } },
     { upsert: true, returnDocument: "after", setDefaultsOnInsert: true, runValidators: true },
   );
   return ok(normalizeShippingSettings(updated));
