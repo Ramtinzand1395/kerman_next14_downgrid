@@ -18,6 +18,7 @@ const fixtures = [
 const refs = [{ platform: 'ps4', gameId: id4 }, { platform: 'ps5', gameId: id5 }];
 const copyRefs = [{ platform: 'copy', gameId: id4 }, { platform: 'ps5Copy', gameId: id5 }];
 const legal = games.installationCatalog(fixtures, games.installationPlatforms('ps5', 'account'));
+const noCopyGameReward = { copyGameDiscount: async () => 0, quoteCopyGameReward: async () => null };
 
 function loadModule(path, deps) {
   const module = { exports: {} };
@@ -95,10 +96,10 @@ function serviceHarness({ docs = fixtures } = {}) {
       getAppointmentSettings: async () => ({supportedDevices:[],bookingDaysAhead:21,slotMinutes:30,serviceCapacity:{game_install:2,repair:2},maxActiveAppointmentsPerUser:3,courierEnabled:true,courierRoundTripMultiplier:2}),
       tehranDateKey: () => '2026-11-03', slotIsConfigured: () => true,
       findCourierRegion: () => ({id:'kerman', title:'Kerman', shippingCost:50000}),
-      courierWindowIsConfigured: () => true, isWindowInPast: () => false,
+      findConfiguredCourierWindow: (_date, window) => window, isWindowInPast: () => false,
       tehranDateTime: () => new Date(Date.now()+86400_000),
     },
-    './rewards.service': {reserveVisitReward:async()=>null,releaseVisitReward:async()=>{}},
+    './rewards.service': {...noCopyGameReward,reserveVisitReward:async()=>null,releaseVisitReward:async()=>{}},
   };
   return { service: loadModule('./lib/appointments/service.ts', deps), writes, notifications };
 }
@@ -209,7 +210,8 @@ test('courier catalog pricing leaves unknown games for review and does not treat
   const inStore = serviceHarness();
   assert.ok((await inStore.service.createAppointment(idX, {...base(), installationType:'copy', selectedGames:copyRefs})).appointment);
   assert.equal(inStore.writes[0].pricing.known, false);
-  assert.ok(inStore.writes[0].selectedGames.every(game => game.price === undefined));
+  assert.equal(inStore.writes[0].pricing.finalAmount, null);
+  assert.deepEqual(inStore.writes[0].selectedGames.map(game => game.price), [100_000, 150_000]);
   assert.equal(games.installationGameTotal([{ price: 0 }]), 0);
 });
 
@@ -219,6 +221,7 @@ test('courier preview prices copy versions only and rejects stale copy quotes du
     'next/server': { NextResponse: { json: (body, init) => Response.json(body, init) } },
     '@/validations/appointment.validation': validation,
     '@/lib/appointments/policy': policy,
+    '@/lib/appointments/rewards.service': noCopyGameReward,
     '@/lib/appointments/settings': {
       getAppointmentSettings: async () => ({ courierEnabled: true, courierRoundTripMultiplier: 2 }),
       findCourierRegion: () => ({ id:'kerman', title:'Kerman', city:'Kerman', shippingCost:50_000 }),
