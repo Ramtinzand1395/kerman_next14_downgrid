@@ -51,9 +51,15 @@ function applySet(record, values) {
 }
 function managementRoute(family, stored) {
   let update;
-  const model = { findByIdAndUpdate: async (_id, value) => { update = value; return applySet(stored, value.$set); } };
+  const updateDocument = async (_filter, value) => { update = value; return applySet(stored, value.$set); };
+  const model = {
+    findByIdAndUpdate: updateDocument,
+    findById: () => ({ lean: async () => stored }),
+    findOneAndUpdate: updateDocument,
+  };
   const route = load(`./app/api/admin/loyalty/${family.name}/[id]/route.ts`, {
     "@/lib/loyalty/api": api, "@/validations/loyalty.validation": schemas,
+    "@/lib/loyalty/spin.service": { checkSpinPrize: async () => undefined },
     [`@/model/Loyalty Club/${family.module ?? family.model}`]: family.module ? { [family.model]: model } : model,
   });
   return { patch: (body) => route.PATCH(new Request("https://example.test", { method: "PATCH", body: JSON.stringify(body) }), { params: Promise.resolve({ id }) }), get update() { return update; } };

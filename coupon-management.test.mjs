@@ -92,7 +92,7 @@ function serviceHarness(changes = {}) {
   ];
   const service = load("./lib/loyalty/coupon.service.ts", {
     "@/model/Loyalty Club/Coupon": { findOne: async () => coupon },
-    "@/model/Loyalty Club/CouponUsage": { countDocuments: async () => 0 },
+    "@/model/Loyalty Club/CouponUsage": { countDocuments: () => ({ session: async () => 0 }) },
     "@/model/Category": { find: () => { categoryReads++; return { select: () => ({ lean: async () => rows }) }; } },
     "./coupon.policy": policy,
     "@/lib/catalog/category-seo": categoryPolicy,

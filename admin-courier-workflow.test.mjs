@@ -37,7 +37,7 @@ function harness({ printFailure = false, smsState = "sent", catalogPrice, instal
     '@/lib/account-email': {accountMutationIsSameOrigin: req => req.headers.get("origin") === "https://example.test"},
     '@/lib/loyalty/api':{requireAppointmentOperator:async()=>({userId:id}),ok:data=>({status:200,data}),fail:(error,status)=>({status,error})},
     '@/lib/appointments/service':{rescheduleAppointment:async()=>{}},
-    '@/lib/appointments/rewards.service':{issueVisitRewards:async()=>{},redeemVisitReward:async()=>{redeemed++;return {discount:0,shippingDiscount:0};},releaseVisitReward:async()=>{}},
+    '@/lib/appointments/rewards.service':{issueVisitRewards:async()=>{},redeemVisitReward:async()=>{redeemed++;return {discount:0,shippingDiscount:0};},releaseVisitReward:async()=>{},copyGameDiscount:async()=>0},
     '@/lib/appointments/games':games,
     '@/lib/appointments/store-order-details': orderDetails,
     '@/lib/print/store-order-payload': receiptPayload,
@@ -56,11 +56,13 @@ function harness({ printFailure = false, smsState = "sent", catalogPrice, instal
       find:()=>({select:()=>({lean:async()=>[{platform:installationType === 'copy' ? 'ps5Copy' : 'ps5',items:[{_id:id,name:'Test Game',size:27.5,price:catalogPrice}]}]})}),
     }},
     '@/model/VisitReward' :{default:{}},'@/model/AppointmentReservation':{default:{}},
+    '@/model/StoreOrder':{generateStoreOrderDeliveryCode:async()=> '12345'},
     '@/lib/sms/business':smsTransport,
     '@/lib/sms/store-order':receiptSms,
     '@/lib/sms/order-patterns':orderPatterns,
     '@/lib/notifications/service':{notifyUser:async n=>{notices.push(n);},notifyAdmins:async()=>{}},
     '@/model/Appointment':{default:{
+      init:async()=>{},
       findById:async()=>structuredClone(current),
       findOneAndUpdate:async(filter,update)=>{
         assert.equal(filter.status,current.status);
@@ -191,6 +193,7 @@ test('website in-store orders register and complete through the manual stages wi
   assert.equal(h.current.pricing.finalAmount,500000);
   assert.equal((await h.patch({deliverStoreOrder:true})).status,409);
   assert.equal((await h.patch({status:'completed',baseAmount:500000})).status,200);
+  assert.equal(h.messages.find(m=>m.bodyId===332452).args[2],'۱۲۳۴۵');
   assert.equal((await h.patch({deliverStoreOrder:true})).status,200);
   assert.ok(h.current.storeOrderDeliveredAt);
   assert.equal((await h.patch({deliverStoreOrder:true})).status,200);
@@ -217,6 +220,7 @@ test('courier shop registration and ready send the two matching SMS templates on
   assert.equal(h.messages[1].status,'confirmed');
   assert.equal(h.current.courier.status,'return_ready');
   assert.deepEqual(h.messages[1].args,['KA1']);
+  assert.equal(h.current.storeOrderDeliveryCode,'12345');
   assert.equal(h.messages[1].notices,h.notices.length);
   assert.equal((await h.payment()).data.smsStatus,'sent');
   assert.equal((await h.payment()).data.smsStatus,'sent');
