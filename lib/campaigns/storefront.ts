@@ -4,7 +4,7 @@ import { Types } from "mongoose";
 import dbConnect from "@/lib/mongodb";
 import StorefrontCampaign from "@/model/StorefrontCampaign";
 import type { CampaignInput, CampaignRecord } from "@/validations/storefront-campaign";
-import { boundaries, type CampaignSnapshot } from "./policy";
+import { boundaries, SNAPSHOT_MAX_AGE, type CampaignSnapshot } from "./policy";
 
 type Stored = {
   _id: Types.ObjectId;
@@ -44,18 +44,46 @@ export function pack(input: CampaignInput) {
   return { slug, startsAt, endsAt, advertAt: advertAt ?? startsAt, priority, content };
 }
 
-export const snapshot = cache(async (): Promise<CampaignSnapshot> => {
-  noStore();
+const queryTimeout = 1_500;
+const snapshotTimeout = 2_500;
+type SnapshotCache = { generation: number; last?: CampaignSnapshot; pending?: Promise<CampaignSnapshot> };
+const scope = globalThis as typeof globalThis & { storefrontCampaignCache?: SnapshotCache };
+const shared = scope.storefrontCampaignCache ??= { generation: 0 };
+
+export function invalidateCampaignSnapshot() {
+  shared.generation++;
+  shared.last = undefined;
+  shared.pending = undefined;
+}
+
+class CampaignReadTimeout extends Error {}
+
+async function withinReadDeadline<T>(work: (expired: () => boolean) => Promise<T>): Promise<T> {
+  let timedOut = false;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
-    const work = async () => {
+    return await Promise.race([
+      work(() => timedOut),
+      new Promise<T>((_, reject) => {
+        timeout = setTimeout(() => { timedOut = true; reject(new CampaignReadTimeout()); }, snapshotTimeout);
+      }),
+    ]);
+  } finally { clearTimeout(timeout); }
+}
+
+async function readSnapshot(): Promise<CampaignSnapshot> {
+  const generation = shared.generation;
+  try {
+    const result = await withinReadDeadline(async (expired) => {
       await dbConnect();
+      if (expired()) throw new CampaignReadTimeout();
       const now = new Date();
       const filter = { state: "published", deletedAt: null, endsAt: { $gt: now } };
       const [rows, future] = await Promise.all([
         StorefrontCampaign.find({ ...filter, advertAt: { $lte: now } }, publicFields)
-          .sort({ priority: -1, startsAt: -1, _id: 1 }).maxTimeMS(350).lean<Stored[]>(),
+          .sort({ priority: -1, startsAt: -1, _id: 1 }).maxTimeMS(queryTimeout).lean<Stored[]>(),
         StorefrontCampaign.findOne({ ...filter, advertAt: { $gt: now } }, { advertAt: 1 })
-          .sort({ advertAt: 1 }).maxTimeMS(350).lean<Pick<Stored, "advertAt">>(),
+          .sort({ advertAt: 1 }).maxTimeMS(queryTimeout).lean<Pick<Stored, "advertAt">>(),
       ]);
       const campaigns = rows.map((row) => {
         const { description: _description, landing, ...campaign } = unpack(row);
@@ -64,32 +92,57 @@ export const snapshot = cache(async (): Promise<CampaignSnapshot> => {
       const serverNow = now.getTime();
       const next = Math.min(future?.advertAt?.getTime() ?? Infinity,
         ...campaigns.flatMap(boundaries).filter((time) => time > serverNow));
-      return { serverNow, campaigns, nextAt: Number.isFinite(next) ? next : null };
-    };
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        work(),
-        new Promise<CampaignSnapshot>((_, reject) => {
-          timeout = setTimeout(() => reject(new Error("Campaign query timeout")), 450);
-        }),
-      ]);
-    } finally { clearTimeout(timeout); }
+      return { serverNow, confirmedAt: serverNow, campaigns, nextAt: Number.isFinite(next) ? next : null };
+    });
+    if (generation !== shared.generation) throw new Error("Campaign snapshot invalidated");
+    shared.last = result;
+    return result;
+  } catch (error) {
+    console.warn("Storefront campaign snapshot unavailable", { reason: error instanceof CampaignReadTimeout ? "timeout" : "read failed" });
+    throw new Error("Campaign snapshot unavailable");
+  }
+}
+
+export function freshSnapshot(): Promise<CampaignSnapshot> {
+  noStore();
+  if (shared.pending) return shared.pending;
+  const pending = readSnapshot().finally(() => {
+    if (shared.pending === pending) shared.pending = undefined;
+  });
+  shared.pending = pending;
+  return pending;
+}
+
+export const snapshot = cache(async (): Promise<CampaignSnapshot> => {
+  try {
+    return await freshSnapshot();
   } catch {
-    return { serverNow: Date.now(), campaigns: [], nextAt: Date.now() + 60_000 };
+    const serverNow = Date.now();
+    const last = shared.last;
+    if (last && last.confirmedAt != null && serverNow - last.confirmedAt < SNAPSHOT_MAX_AGE) {
+      return { ...last, serverNow };
+    }
+    shared.last = undefined;
+    return { serverNow, confirmedAt: null, campaigns: [], nextAt: null };
   }
 });
 
 export const findLanding = cache(async (slug: string) => {
   noStore();
   try {
-    await dbConnect();
-    const row = await StorefrontCampaign.findOne({
-      slug, deletedAt: null, state: "published", advertAt: { $lte: new Date() },
-      "content.landing.enabled": true,
-    }, publicFields).maxTimeMS(500).lean<Stored>();
+    const row = await withinReadDeadline(async (expired) => {
+      await dbConnect();
+      if (expired()) throw new CampaignReadTimeout();
+      return StorefrontCampaign.findOne({
+        slug, deletedAt: null, state: "published", advertAt: { $lte: new Date() },
+        "content.landing.enabled": true,
+      }, publicFields).maxTimeMS(queryTimeout).lean<Stored>();
+    });
     return row ? unpack(row) : null;
-  } catch { return null; }
+  } catch (error) {
+    console.warn("Storefront campaign landing unavailable", { reason: error instanceof CampaignReadTimeout ? "timeout" : "read failed" });
+    throw new Error("Campaign landing unavailable");
+  }
 });
 
 export async function listAdminCampaigns() {

@@ -3,7 +3,33 @@ import type { CampaignBanner, CampaignRecord, CampaignInput } from "@/validation
 export type DisplayCampaign = Omit<CampaignRecord, "description" | "landing"> & {
   landing: Pick<CampaignRecord["landing"], "enabled">;
 };
-export type CampaignSnapshot = { serverNow: number; campaigns: DisplayCampaign[]; nextAt: number | null };
+export type CampaignSnapshot = {
+  serverNow: number;
+  campaigns: DisplayCampaign[];
+  nextAt: number | null;
+  confirmedAt?: number | null;
+};
+export const SNAPSHOT_MAX_AGE = 5 * 60_000;
+export const SNAPSHOT_POLL_INTERVAL = 60_000;
+
+export function mergeSnapshot(previous: CampaignSnapshot, incoming: CampaignSnapshot) {
+  const confirmedAt = incoming.confirmedAt;
+  if (confirmedAt == null || confirmedAt <= (previous.confirmedAt ?? -Infinity)) return previous;
+  return {
+    ...incoming,
+    campaigns: JSON.stringify(previous.campaigns) === JSON.stringify(incoming.campaigns)
+      ? previous.campaigns : incoming.campaigns,
+  };
+}
+
+export function snapshotExpiresAt(snapshot: CampaignSnapshot) {
+  return snapshot.confirmedAt === undefined ? Infinity : (snapshot.confirmedAt ?? snapshot.serverNow) + SNAPSHOT_MAX_AGE;
+}
+
+export function nextDisplayBoundary(snapshot: CampaignSnapshot, now: number) {
+  return Math.min(...snapshot.campaigns.flatMap(boundaries).filter((time) => time > now),
+    snapshotExpiresAt(snapshot) > now ? snapshotExpiresAt(snapshot) : Infinity);
+}
 export type Device = "mobile" | "desktop";
 export const timestamp = (value: string | null) => value ? Date.parse(value) : null;
 
@@ -19,6 +45,7 @@ export function visibleOn(settings: { mobile: boolean; desktop: boolean }, devic
 }
 
 export function eligibleCampaigns(snapshot: CampaignSnapshot, now: number, device: Device) {
+  if (now >= snapshotExpiresAt(snapshot)) return [];
   return snapshot.campaigns.filter((campaign) => {
     const status = campaignStatus(campaign, now);
     return visibleOn(campaign, device) && (status === "before" || status === "active");

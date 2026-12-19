@@ -2,11 +2,11 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
-import { type CampaignSnapshot } from "@/lib/campaigns/policy";
+import { mergeSnapshot, nextDisplayBoundary, SNAPSHOT_POLL_INTERVAL, type CampaignSnapshot } from "@/lib/campaigns/policy";
+import { campaignSnapshotSchema } from "@/validations/storefront-campaign";
 
 type Clock = { snapshot: CampaignSnapshot; now: number; readNow: () => number; preview: boolean };
 const Context = createContext<Clock | null>(null);
-const maxDelay = 2_147_483_647;
 
 export function useCampaignClock() {
   return useContext(Context);
@@ -18,16 +18,27 @@ export default function CampaignProvider({ initial, preview = false, children }:
   children: ReactNode;
 }) {
   const pathname = usePathname();
-  const previousPath = useRef(pathname);
-  const [clock, setClock] = useState(() => ({ snapshot: initial, anchor: initial.serverNow, mark: 0 }));
+  const [snapshot, setSnapshot] = useState(initial);
   const [now, setNow] = useState(initial.serverNow);
-  const readNow = useCallback(() => clock.anchor + (preview ? 0 : Math.max(0, performance.now() - clock.mark)),
-    [clock, preview]);
+  const clock = useRef({ snapshot: initial, anchor: initial.serverNow, mark: 0 });
+  const refreshRef = useRef<() => void>(() => {});
+  const readNow = useCallback(() => clock.current.anchor + (preview ? 0 : Math.max(0, performance.now() - clock.current.mark)), [preview]);
+
+  const acceptSnapshot = useCallback((incoming: CampaignSnapshot) => {
+    const previous = clock.current.snapshot;
+    const next = preview ? incoming : mergeSnapshot(previous, incoming);
+    if (next === previous) return false;
+    const anchor = preview ? incoming.serverNow : Math.max(readNow(), incoming.serverNow);
+    clock.current = { snapshot: next, anchor, mark: performance.now() };
+    setSnapshot(next);
+    setNow(anchor);
+    return true;
+  }, [preview, readNow]);
 
   useEffect(() => {
-    setClock({ snapshot: initial, anchor: initial.serverNow, mark: performance.now() });
-    setNow(initial.serverNow);
-  }, [initial]);
+    if (clock.current.mark === 0) clock.current.mark = performance.now();
+    if (acceptSnapshot(initial) && !preview) refreshRef.current();
+  }, [initial, acceptSnapshot, preview]);
 
   useEffect(() => {
     if (!preview) return;
@@ -40,51 +51,69 @@ export default function CampaignProvider({ initial, preview = false, children }:
 
   useEffect(() => {
     if (preview) return;
+    let timer: ReturnType<typeof setTimeout>;
+    function tick() {
+      const current = readNow();
+      setNow(current);
+      const next = nextDisplayBoundary(snapshot, current);
+      if (Number.isFinite(next)) timer = setTimeout(tick, Math.min(2_147_483_647, Math.max(1, next - current)));
+    }
+    tick();
+    const visible = () => { if (!document.hidden) { clearTimeout(timer); tick(); } };
+    document.addEventListener("visibilitychange", visible);
+    window.addEventListener("pageshow", visible);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", visible);
+      window.removeEventListener("pageshow", visible);
+    };
+  }, [snapshot, preview, readNow]);
+
+  useEffect(() => {
+    if (preview) return;
     let request: AbortController | undefined;
     let timer: ReturnType<typeof setTimeout>;
     let disposed = false;
-    function later(when: number | null) {
+    let failures = 0;
+    function later(delay: number) {
       clearTimeout(timer);
-      if (when === null) return;
-      timer = setTimeout(() => {
-        if (when > readNow() + 10) { later(when); return; }
-        void refresh();
-      }, Math.max(0, Math.min(maxDelay, when - readNow())));
+      timer = setTimeout(() => void refresh(), delay);
+    }
+    function schedule() {
+      const current = readNow();
+      const latest = clock.current.snapshot;
+      const boundary = latest.nextAt !== null ? latest.nextAt - current : Infinity;
+      later(failures ? Math.min(SNAPSHOT_POLL_INTERVAL, 5_000 * 2 ** (failures - 1))
+        : Math.max(250, Math.min(SNAPSHOT_POLL_INTERVAL, boundary)));
     }
     async function refresh() {
+      if (disposed || request) return;
+      clearTimeout(timer);
       setNow(readNow());
-      request?.abort();
       const controller = new AbortController();
       request = controller;
       const timeout = setTimeout(() => controller.abort(), 5000);
       try {
         const response = await fetch("/api/campaigns/active", { cache: "no-store", signal: controller.signal });
         if (!response.ok) throw new Error("Campaign status unavailable");
-        const snapshot: CampaignSnapshot = await response.json();
-        if (disposed || request !== controller) return;
-        setClock((previous) => ({
-          snapshot: {
-            ...snapshot,
-            campaigns: JSON.stringify(previous.snapshot.campaigns) === JSON.stringify(snapshot.campaigns)
-              ? previous.snapshot.campaigns : snapshot.campaigns,
-          },
-          anchor: snapshot.serverNow, mark: performance.now(),
-        }));
-        setNow(snapshot.serverNow);
+        const incoming: unknown = await response.json();
+        const parsed = campaignSnapshotSchema.safeParse(incoming);
+        if (!parsed.success || controller.signal.aborted) throw new Error("Invalid campaign snapshot");
+        if (disposed) return;
+        if (!acceptSnapshot(parsed.data)) throw new Error("Old campaign snapshot");
+        failures = 0;
       } catch {
-        if (disposed || request !== controller) return;
-        const serverNow = readNow();
-        setClock({ snapshot: { serverNow, campaigns: [], nextAt: serverNow + 60_000 }, anchor: serverNow, mark: performance.now() });
-      } finally { clearTimeout(timeout); }
+        if (!disposed) failures = Math.min(failures + 1, 5);
+      } finally {
+        clearTimeout(timeout);
+        request = undefined;
+        if (!disposed) schedule();
+      }
     }
-    const next = clock.snapshot.campaigns.length
-      ? Math.min(clock.snapshot.nextAt ?? Infinity, clock.snapshot.serverNow + 60_000)
-      : clock.snapshot.nextAt;
-    later(next);
-    if (previousPath.current !== pathname) {
-      previousPath.current = pathname;
-      if (pathname.startsWith("/campaigns/") || readNow() - clock.snapshot.serverNow >= 60_000) void refresh();
-    }
+    refreshRef.current = () => void refresh();
+    const latest = clock.current.snapshot;
+    if (latest.confirmedAt == null || latest.confirmedAt !== latest.serverNow || (latest.nextAt !== null && latest.nextAt <= readNow())) later(250);
+    else schedule();
     const visible = () => { if (!document.hidden) void refresh(); };
     const restored = (event: PageTransitionEvent) => { if (event.persisted) void refresh(); };
     document.addEventListener("visibilitychange", visible);
@@ -92,14 +121,24 @@ export default function CampaignProvider({ initial, preview = false, children }:
     window.addEventListener("online", visible);
     return () => {
       disposed = true;
+      refreshRef.current = () => {};
       request?.abort();
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", visible);
       window.removeEventListener("pageshow", restored);
       window.removeEventListener("online", visible);
     };
-  }, [clock.snapshot, pathname, preview, readNow]);
+  }, [preview, readNow, acceptSnapshot]);
 
-  const value = useMemo(() => ({ snapshot: clock.snapshot, now, readNow, preview }), [clock.snapshot, now, preview, readNow]);
+  const previousPath = useRef(pathname);
+  useEffect(() => {
+    if (previousPath.current === pathname) return;
+    previousPath.current = pathname;
+    if (pathname.startsWith("/campaigns/") || readNow() - (clock.current.snapshot.confirmedAt ?? 0) >= SNAPSHOT_POLL_INTERVAL) {
+      refreshRef.current();
+    }
+  }, [pathname, readNow]);
+
+  const value = useMemo(() => ({ snapshot, now, readNow, preview }), [snapshot, now, preview, readNow]);
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }

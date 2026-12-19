@@ -94,6 +94,7 @@ function HeroCarousel({
     [allSlides, courierEnabled],
   );
   const slideCount = slides.length;
+  const slideIds = slides.map(({ id }) => id).join(",");
   const [{ activeSlideId, visitedSlides }, setCarousel] = useState({
     activeSlideId: slides[0].id,
     visitedSlides: [slides[0].id],
@@ -107,10 +108,11 @@ function HeroCarousel({
   const pointerStart = useRef<{ x: number; y: number } | null>(null);
 
   const goToSlide = useCallback((getIndex: (current: number) => number) => {
+    const ids = slideIds.split(",");
     setCarousel((current) => {
-      const currentIndex = slides.findIndex((slide) => slide.id === current.activeSlideId);
+      const currentIndex = ids.indexOf(current.activeSlideId);
       const nextIndex = (getIndex(currentIndex) + slideCount) % slideCount;
-      const activeSlideId = slides[nextIndex].id;
+      const activeSlideId = ids[nextIndex];
       return {
         activeSlideId,
         visitedSlides: current.visitedSlides.includes(activeSlideId)
@@ -118,7 +120,7 @@ function HeroCarousel({
           : [...current.visitedSlides, activeSlideId],
       };
     });
-  }, [slideCount, slides]);
+  }, [slideCount, slideIds]);
 
   const goToNext = useCallback(() => goToSlide((current) => current + 1), [goToSlide]);
   const goToPrevious = useCallback(() => goToSlide((current) => current - 1), [goToSlide]);

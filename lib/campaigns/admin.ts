@@ -2,7 +2,7 @@ import { fail, requireAdmin } from "@/lib/loyalty/api";
 import StorefrontCampaign from "@/model/StorefrontCampaign";
 import { objectId, type CampaignInput } from "@/validations/storefront-campaign";
 import { conflictingSlots } from "./policy";
-import { getAdminCampaign, listAdminCampaigns } from "./storefront";
+import { getAdminCampaign, invalidateCampaignSnapshot, listAdminCampaigns } from "./storefront";
 
 export async function withCampaignAdmin(
   id: string | null, handler: (actor: string) => Promise<Response>,
@@ -17,7 +17,7 @@ export async function withCampaignAdmin(
     if (error && typeof error === "object" && "code" in error && error.code === 11000) {
       return fail("این اسلاگ قبلاً استفاده شده است", 409);
     }
-    console.error("Storefront campaign administration:", error);
+    console.error("Storefront campaign administration unavailable");
     return fail("سرویس مدیریت کمپین در دسترس نیست", 503);
   }
 }
@@ -52,5 +52,7 @@ export async function mutateCampaign(
     $inc: { revision: 1 },
     $push: { audit: audit(actor, action) },
   });
-  return changed.modifiedCount ? getAdminCampaign(id) : undefined;
+  if (!changed.modifiedCount) return undefined;
+  invalidateCampaignSnapshot();
+  return getAdminCampaign(id);
 }

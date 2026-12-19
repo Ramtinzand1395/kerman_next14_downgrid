@@ -133,6 +133,18 @@ export type CampaignRecord = CampaignInput & {
   id: string;
   state: "draft" | "published" | "paused";
 };
+export const campaignSnapshotSchema = z.object({
+  serverNow: z.number().int().positive(),
+  confirmedAt: z.number().int().positive(),
+  nextAt: z.number().int().positive().nullable(),
+  campaigns: z.array(z.object({
+    ...campaignSchema.shape,
+    id: z.string().min(1),
+    state: z.literal("published"),
+    landing: z.object({ enabled: z.boolean() }),
+  }).omit({ description: true })),
+}).refine(({ confirmedAt, serverNow, nextAt }) =>
+  confirmedAt === serverNow && (nextAt === null || nextAt > serverNow));
 export const editSchema = z.object({ campaign: campaignSchema, revision: z.number().int().nonnegative() });
 export const actionSchema = z.object({
   action: z.enum(["publish", "start", "pause", "copy", "delete"]),

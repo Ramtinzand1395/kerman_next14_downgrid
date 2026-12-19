@@ -104,7 +104,7 @@ export function CampaignCountdown({ campaign, inline = false }: { campaign: Disp
     return () => clearInterval(interval);
   }, [clock, target]);
   if (!clock || !target) return null;
-  let remaining = Math.max(0, Math.ceil((target - (tick ?? clock.now)) / 1000));
+  let remaining = Math.max(0, Math.ceil((target - Math.max(tick ?? clock.now, clock.now)) / 1000));
   const digits = units.filter(([key]) => campaign.timer.units.includes(key)).map(([key, label, size]) => {
     const value = Math.floor(remaining / size);
     remaining %= size;
@@ -173,7 +173,10 @@ export function CampaignLandingGate({ campaign, children, archive }: {
   const clock = useCampaignClock();
   if (!clock) return null;
   if (clock.now >= Date.parse(campaign.endsAt ?? "")) return <>{archive}</>;
-  const latest = clock.snapshot.campaigns.find(({ id }) => id === campaign.id);
+  const snapshot = clock.snapshot.confirmedAt === null ? { ...clock.snapshot, campaigns: [campaign] } : clock.snapshot;
+  const latest = clock.preview ? snapshot.campaigns.find(({ id }) => id === campaign.id)
+    : eligibleCampaigns(snapshot, clock.now, "mobile").find(({ id }) => id === campaign.id)
+      ?? eligibleCampaigns(snapshot, clock.now, "desktop").find(({ id }) => id === campaign.id);
   if (!latest || !latest.landing.enabled) return null;
   const classes = latest.mobile && latest.desktop ? undefined : latest.mobile ? "md:hidden" : "hidden md:block";
   return <Fragment key={campaign.id}><div className={classes}>{children}</div></Fragment>;
