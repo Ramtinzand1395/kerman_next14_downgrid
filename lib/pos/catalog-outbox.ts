@@ -179,11 +179,23 @@ export async function saveProductWithCatalogChange(input: {
   previous: Record<string, any>;
   source?: CatalogMutationSource;
 }) {
+  const modifiedPaths = input.product.directModifiedPaths();
+  const editedValues = input.product.toObject({ depopulate: true, flattenMaps: true });
   return executeAtomicCatalogMutation<ProductDocument, ClientSession>({
     transaction: runCatalogTransaction,
     mutate: async (session) => {
-      // Build a fresh working document for each MongoDB transaction attempt.
-      const product = input.product.$clone() as ProductDocument;
+      // Rebuild from the pre-edit state on every attempt. Mongoose's $clone()
+      // can break embedded document ownership during pre-save validation.
+      const product = Product.hydrate(input.previous) as ProductDocument;
+      for (const path of modifiedPaths) {
+        const value = path.split(".").reduce((parent, key) => parent?.[key], editedValues);
+        product.set(path, value);
+        product.markModified(path);
+      }
+      // Preserve cast errors already recorded while applying the admin input.
+      for (const [path, error] of Object.entries(input.product.errors ?? {})) {
+        product.invalidate(path, error);
+      }
       product.$locals = { ...input.product.$locals };
       product.$where = {
         ...input.product.$where,
