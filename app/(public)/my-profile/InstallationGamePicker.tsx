@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, ChevronLeft, ChevronRight, HardDrive, Search, X } from "lucide-react";
 import { GameCardsSkeleton } from "@/app/components/loading/LoadingSystem";
 import GameCover from "@/app/components/games/GameCover";
-import { gameKey, installationGameTotal, installationSize, MAX_INSTALLATION_GAMES, type InstallationGame } from "@/lib/appointments/games";
+import { gameKey, installationKnownGameTotal, installationGameTotal, installationSize, MAX_INSTALLATION_GAMES, type InstallationGame } from "@/lib/appointments/games";
 import { formatPrice } from "@/helpers/Price";
+import { scrollToGameSelection } from "@/lib/appointments/game-scroll";
 
 type Props = {
   device: string;
@@ -26,7 +27,13 @@ export default function InstallationGamePicker({ device, installationType, showP
   const [error, setError] = useState("");
   const { totalSizeGB, unknownSizeCount } = installationSize(value);
   const selectedKeys = new Set(value.map(gameKey));
-  const gameTotal = installationGameTotal(value);
+  const gameTotal = installationKnownGameTotal(value);
+  const section = useRef<HTMLDivElement>(null);
+
+  function changePage(nextPage: number) {
+    setPage(nextPage);
+    scrollToGameSelection(section.current);
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -59,7 +66,7 @@ export default function InstallationGamePicker({ device, installationType, showP
   }
 
   return (
-    <div className="min-w-0 space-y-5">
+    <div ref={section} className="min-w-0 scroll-mt-28 space-y-5">
       <div>
         <h2 className="text-xl font-black text-slate-950">بازی‌های دلخواهت را انتخاب کن</h2>
         <p className="mt-2 text-sm leading-7 text-slate-500">{device === "ps5" ? "بازی‌های PS5 و نسخه‌های سازگار PS4 در یک فهرست نمایش داده می‌شوند؛ نسخه هر بازی روی کارت مشخص است." : "فهرست بازی‌ها متناسب با دستگاه و نوع نصب شماست."}</p>
@@ -72,6 +79,7 @@ export default function InstallationGamePicker({ device, installationType, showP
         <p className="mt-2 text-xs leading-6 text-blue-100">{value.length.toLocaleString("fa-IR")} بازی انتخاب شده{unknownSizeCount ? `؛ حجم ${unknownSizeCount.toLocaleString("fa-IR")} بازی هنوز مشخص نیست.` : "؛ حجم‌ها تقریبی‌اند."}</p>
         {showPrices && value.length > 0 && <p className="mt-2 text-sm font-bold">
           جمع قیمت بازی‌ها {gameTotal === null ? "پس از بررسی اعلام می‌شود" : `${formatPrice(gameTotal)} تومان`}
+          {gameTotal !== null && installationGameTotal(value) === null && " + قیمت بازی‌های نامشخص پس از بررسی"}
         </p>}
       </div>
       {value.length > 0 && <div>
@@ -94,9 +102,9 @@ export default function InstallationGamePicker({ device, installationType, showP
           </button>;
         })}</div>
         <nav aria-label="صفحه‌بندی بازی‌ها" className="flex items-center justify-between gap-2">
-          <button type="button" aria-label="صفحه قبل بازی‌ها" disabled={page <= 1} onClick={() => setPage((n) => n - 1)} className="flex h-11 w-11 items-center justify-center rounded-xl border disabled:opacity-40"><ChevronRight className="h-5 w-5" /></button>
+          <button type="button" aria-label="صفحه قبل بازی‌ها" disabled={page <= 1} onClick={() => changePage(page - 1)} className="flex h-11 w-11 items-center justify-center rounded-xl border disabled:opacity-40"><ChevronRight className="h-5 w-5" /></button>
           <span className="text-xs text-slate-500">صفحه {page.toLocaleString("fa-IR")} از {pages.toLocaleString("fa-IR")}</span>
-          <button type="button" aria-label="صفحه بعد بازی‌ها" disabled={page >= pages} onClick={() => setPage((n) => n + 1)} className="flex h-11 w-11 items-center justify-center rounded-xl border disabled:opacity-40"><ChevronLeft className="h-5 w-5" /></button>
+          <button type="button" aria-label="صفحه بعد بازی‌ها" disabled={page >= pages} onClick={() => changePage(page + 1)} className="flex h-11 w-11 items-center justify-center rounded-xl border disabled:opacity-40"><ChevronLeft className="h-5 w-5" /></button>
         </nav>
       </>}
     </div>

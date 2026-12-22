@@ -5,7 +5,7 @@ import { authOptions } from "@/app/api/auth/[...nextauth]/options";
 import InstallationGameSummary from "@/app/components/games/InstallationGameSummary";
 import PaymentBreakdown from "@/app/components/PaymentBreakdown";
 import { formatPrice } from "@/helpers/Price";
-import { isCopyCourierInstallation } from "@/lib/appointments/games";
+import { isCopyInstallation, installationFeeFromQuote } from "@/lib/appointments/games";
 import dbConnect from "@/lib/mongodb";
 import Appointment from "@/model/Appointment";
 import type { AppointmentItem } from "@/types/appointments";
@@ -26,8 +26,9 @@ export default async function GameOrderInvoice({ params }: { params: { appointme
   const item = await Appointment.findOne({
     _id: appointmentId, user: session.user.id, reservationFinalizedAt: { $ne: null },
   }).select("customerName trackingCode fulfillment serviceType device installationType status startsAt selectedGames pricing payment.status payment.refId payment.walletPaidAmount payment.gatewayPaidAmount").lean<AppointmentItem>();
-  if (!item || !isCopyCourierInstallation(item) || item.pricing?.finalAmount == null) notFound();
+  if (!item || !isCopyInstallation(item) || item.pricing?.finalAmount == null) notFound();
   const { pricing } = item;
+  const installationFee = installationFeeFromQuote(item.selectedGames ?? [], pricing.serviceBaseAmount ?? pricing.baseAmount);
   const { walletPaidAmount, gatewayPaidAmount } = item.payment ?? {};
   const rows = [
     { title: "مبلغ خدمت", amount: pricing.serviceBaseAmount ?? pricing.baseAmount },
@@ -52,6 +53,7 @@ export default async function GameOrderInvoice({ params }: { params: { appointme
         </header>
         <InstallationGameSummary games={item.selectedGames} showPrices />
         <dl className="space-y-2 rounded-2xl bg-slate-50 p-4 text-sm">
+          <div className="flex justify-between gap-3"><dt>هزینه نصب</dt><dd className="font-bold">{installationFee === null ? "نامشخص" : `${formatPrice(installationFee)} تومان`}</dd></div>
           {rows.map(({ title, amount }) => amount != null && (
             <div key={title} className="flex justify-between gap-3">
               <dt>{title}</dt><dd className="font-bold">{formatPrice(amount)} تومان</dd>

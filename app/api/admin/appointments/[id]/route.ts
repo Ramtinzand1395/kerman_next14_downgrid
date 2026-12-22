@@ -5,7 +5,7 @@ import {
 import GameList from "@/model/GameList";
 import {
   catalogPlatformAliases, gameKey, installationCatalog, installationGameTotal, installationPlatforms,
-  installationSize, INSTALLATION_GAME_FIELDS, isCopyCourierInstallation,
+  installationSize, INSTALLATION_GAME_FIELDS, isCopyCourierInstallation, isCopyInstallation,
   resolveInstallationGames, type GameCatalogDocument, type InstallationGame,
 } from "@/lib/appointments/games";
 import { websiteOrderDetails } from "@/lib/appointments/store-order-details";
@@ -315,12 +315,12 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     const docs = await GameList.find({ platform: { $in: catalogPlatformAliases(platforms) } })
       .select(INSTALLATION_GAME_FIELDS).lean() as GameCatalogDocument[];
     const previous = (current.selectedGames || []) as InstallationGame[];
-    const catalog = installationCatalog(docs, platforms, catalogPricedOrder);
+    const catalog = installationCatalog(docs, platforms, isCopyInstallation(current));
     const byKey = new Map(catalog.map((game) => [gameKey(game), game]));
     for (const game of previous) {
       if (!platforms.includes(game.platform)) continue;
       const key = gameKey(game);
-      if (!catalogPricedOrder || game.price != null || !byKey.has(key)) byKey.set(key, game);
+      byKey.set(key, game);
     }
     try {
       const games = resolveInstallationGames(selectedGames, [...byKey.values()]);

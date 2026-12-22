@@ -87,7 +87,7 @@ export default function ShippingSettingsPage() {
         <div className="space-y-4 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="flex items-center justify-between gap-3"><span className="font-bold">ارسال به شهرستان کرمان</span><span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-700">همیشه فعال</span></div>
           <Field label="عنوان قابل نمایش" value={settings.localDelivery.title} onChange={(title) => setSettings({ ...settings, localDelivery: { ...settings.localDelivery, title } })} />
-          <label className="block text-sm font-bold text-slate-700">ساعت حرکت پیک کالا به وقت تهران
+          <label className="block text-sm font-bold text-slate-700">ساعت حرکت پیک کالا
             <input type="time" value={settings.localDelivery.dispatchTime ?? DEFAULT_LOCAL_DISPATCH_TIME}
               onChange={(event) => setSettings({ ...settings, localDelivery: { ...settings.localDelivery, dispatchTime: event.target.value } })}
               className="mt-2 block w-full rounded-xl border border-slate-300 p-3" />
@@ -126,7 +126,7 @@ export default function ShippingSettingsPage() {
       <button type="button" onClick={save} disabled={saving || settings.coverage.cities.length === 0 || !SHIPPING_CLOCK_PATTERN.test(settings.localDelivery.dispatchTime ?? DEFAULT_LOCAL_DISPATCH_TIME)} className="inline-flex items-center gap-2 rounded-xl bg-blue-900 px-6 py-3 text-sm font-bold text-white disabled:bg-slate-300">{saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}ذخیره تنظیمات</button>
       {courierWindows && <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
         <h2 className="font-black">ساعت حرکت پیک نوبت‌ها</h2>
-        <p className="mt-1 text-sm text-slate-600">ساعت‌ها به وقت تهران‌اند. زمان حرکت را برای هر بازهٔ دریافت تعیین کنید. پس از ساعت حرکت، همان بازه برای درخواست جدید بسته می‌شود.</p>
+        <p className="mt-1 text-sm text-slate-600">زمان حرکت را برای هر بازهٔ دریافت تعیین کنید. پس از ساعت حرکت، همان بازه برای درخواست جدید بسته می‌شود.</p>
         <fieldset disabled={savingWindows}>
           <TimeWindowsEditor windows={courierWindows} max={10} showDepartureTime onChange={setCourierWindows} />
         </fieldset>

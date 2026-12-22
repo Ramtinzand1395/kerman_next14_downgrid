@@ -7,6 +7,7 @@ import {
   isCustomerBarcode, isCustomerDuplicateKey, normalizeCustomerBarcode,
 } from "@/lib/store-customer-barcodes";
 import User from "@/model/User";
+import Appointment from "@/model/Appointment";
 import { getServerSession } from "next-auth";
 import { NextResponse } from "next/server";
 
@@ -36,9 +37,17 @@ export async function GET(req: Request) {
         return fail("بارکد ثبت‌شده با شماره موبایل واردشده مطابقت ندارد.", 409);
       }
       const user = byBarcode ?? byMobile;
+      const lookupMobile = mobile || user?.mobile;
+      const appointments = lookupMobile ? await Appointment.find({
+        $or: [{ phone: lookupMobile }, ...(user ? [{ user: user._id }] : [])],
+        fulfillment: { $in: ["in_store", null] },
+        status: { $in: ["pending", "confirmed"] },
+        reservationFinalizedAt: { $ne: null },
+      }).select("trackingCode customerName device serviceType startsAt status payment.status payment.amount pricing.finalAmount")
+        .sort({ startsAt: 1 }).lean() : [];
       return user
-        ? NextResponse.json({ data: toStoreCustomer(user) })
-        : fail("خریدار پیدا نشد.", 404);
+        ? NextResponse.json({ data: toStoreCustomer(user), appointments })
+        : NextResponse.json({ message: "خریدار پیدا نشد.", appointments }, { status: 404 });
     }
 
     const pageValue = Number(searchParams.get("page"));

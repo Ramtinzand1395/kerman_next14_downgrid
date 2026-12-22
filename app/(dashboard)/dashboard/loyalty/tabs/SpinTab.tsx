@@ -373,7 +373,7 @@ export default function SpinTab() {
                 </select>
               </Field>
               {form.expiryUnit === "date"
-                ? <Field label="تاریخ شمسی و ساعت تهران">
+                ? <Field label="تاریخ شمسی و ساعت">
                   <input required dir="ltr" className={inputCls} value={form.expiryDate} placeholder="۱۴۰۵/۰۹/۳۰ ۲۰:۳۰"
                     onChange={event => setForm({ ...form, expiryDate: event.target.value })} />
                 </Field>

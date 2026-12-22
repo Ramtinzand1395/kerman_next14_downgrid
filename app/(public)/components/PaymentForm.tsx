@@ -633,7 +633,7 @@ export default function PaymentForm({
                             && displayedQuote?.summary.shippingCost === 0 ? "۰ تومان" : option.label}
                         </span>
                         {option.dispatchTime && <span className="mt-1 block text-xs font-semibold text-slate-600">
-                          ساعت حرکت برنامه‌ریزی‌شدهٔ پیک {option.dispatchTime.replace(/\d/g, digit => "۰۱۲۳۴۵۶۷۸۹"[Number(digit)])} به وقت تهران
+                          ساعت حرکت برنامه‌ریزی‌شدهٔ پیک {option.dispatchTime.replace(/\d/g, digit => "۰۱۲۳۴۵۶۷۸۹"[Number(digit)])}
                         </span>}
                       </span>
                     </span>

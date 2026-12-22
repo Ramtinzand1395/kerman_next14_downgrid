@@ -1,7 +1,7 @@
 import senSMS from "@/helpers/CustomerSms";
 import BusinessSmsEvent from "@/model/BusinessSmsEvent";
 
-export type BusinessSmsState = "pending" | "sending" | "sent" | "failed";
+export type BusinessSmsState = "pending" | "sending" | "sent" | "delivered" | "failed" | "unknown";
 
 type BusinessSmsInput = {
   eventKey: string;
@@ -11,6 +11,7 @@ type BusinessSmsInput = {
   bodyId?: number | null;
   to: string;
   args: string[];
+  sensitive?: boolean;
 };
 
 export type BusinessSmsResult = {
@@ -42,6 +43,8 @@ function publicResult(event: {
 export async function deliverBusinessSms(input: BusinessSmsInput): Promise<BusinessSmsResult> {
   const bodyId = Number(input.bodyId);
   const configured = Number.isSafeInteger(bodyId) && bodyId > 0;
+  const sensitive = input.sensitive || input.eventType === "OTP" || bodyId === 401950;
+  const now = new Date();
   const inserted = await BusinessSmsEvent.findOneAndUpdate(
     { eventKey: input.eventKey },
     {
@@ -52,7 +55,7 @@ export async function deliverBusinessSms(input: BusinessSmsInput): Promise<Busin
         entityId: input.entityId,
         bodyId: configured ? bodyId : null,
         destination: input.to,
-        args: input.args,
+        args: sensitive ? [] : input.args,
         status: configured ? "pending" : "failed",
         failedAt: configured ? null : new Date(),
         errorCode: configured ? null : "TEMPLATE_NOT_CONFIGURED",
@@ -68,8 +71,9 @@ export async function deliverBusinessSms(input: BusinessSmsInput): Promise<Busin
   const claimed = await BusinessSmsEvent.findOneAndUpdate(
     { _id: inserted._id, status: "pending", attempts: 0 },
     {
-      $set: { status: "sending", attemptedAt: new Date() },
+      $set: { status: "sending", attemptedAt: now },
       $inc: { attempts: 1 },
+      $push: { attemptHistory: { number: 1, startedAt: now, status: "sending" } },
     },
     { returnDocument: "after" },
   ).select("+destination +args");
@@ -79,30 +83,53 @@ export async function deliverBusinessSms(input: BusinessSmsInput): Promise<Busin
     return publicResult(current || inserted);
   }
 
-  const provider = await senSMS({
+  return finishSmsAttempt(claimed._id, 1, {
     bodyId,
     to: claimed.destination,
-    args: claimed.args,
+    args: sensitive ? input.args : claimed.args,
   });
-  const status: BusinessSmsState = provider.ok ? "sent" : "failed";
-  const updated = await BusinessSmsEvent.findByIdAndUpdate(
-    claimed._id,
+}
+
+async function finishSmsAttempt(id: unknown, number: number, input: { bodyId: number; to: string; args: string[] }) {
+  const provider = await senSMS(input);
+  const status: BusinessSmsState = provider.outcome;
+  const finishedAt = new Date();
+  const updated = await BusinessSmsEvent.findOneAndUpdate(
+    { _id: id, status: "sending", attempts: number, "attemptHistory.number": number },
     {
-      $set: provider.ok
-        ? {
-            status,
-            sentAt: new Date(),
-            providerStatus: provider.status,
-            errorCode: null,
-          }
-        : {
-            status,
-            failedAt: new Date(),
-            providerStatus: provider.status,
-            errorCode: provider.status ? "PROVIDER_REJECTED" : "PROVIDER_UNAVAILABLE",
-          },
+      $set: {
+        status,
+        providerStatus: provider.status,
+        providerId: provider.providerId,
+        errorCode: provider.errorCode,
+        retryable: provider.retryable && input.bodyId !== 401950,
+        ...(status === "sent" ? { sentAt: finishedAt } : status === "failed" ? { failedAt: finishedAt } : {}),
+        "attemptHistory.$.status": status,
+        "attemptHistory.$.finishedAt": finishedAt,
+        "attemptHistory.$.providerStatus": provider.status,
+        "attemptHistory.$.providerId": provider.providerId,
+        "attemptHistory.$.errorCode": provider.errorCode,
+      },
     },
     { returnDocument: "after" },
   );
+  if (!updated) throw new Error("SMS attempt could not be recorded.");
   return publicResult(updated);
+}
+
+export async function retryBusinessSms(id: string, expectedAttempts: number, actorId: string) {
+  const now = new Date();
+  const claimed = await BusinessSmsEvent.findOneAndUpdate({
+    _id: id, status: "failed", retryable: true, eventType: { $ne: "OTP" },
+    bodyId: { $gt: 0, $ne: 401950 }, attempts: expectedAttempts,
+    attemptedAt: { $lte: new Date(now.getTime() - 120_000) },
+  }, {
+    $set: { status: "sending", retryable: false, attemptedAt: now },
+    $inc: { attempts: 1 },
+    $push: { attemptHistory: { number: expectedAttempts + 1, startedAt: now, status: "sending", actorId } },
+  }, { returnDocument: "after" }).select("+destination +args");
+  if (!claimed) return null;
+  return finishSmsAttempt(claimed._id, expectedAttempts + 1, {
+    bodyId: claimed.bodyId, to: claimed.destination, args: claimed.args,
+  });
 }

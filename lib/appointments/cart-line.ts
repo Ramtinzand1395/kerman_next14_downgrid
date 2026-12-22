@@ -1,4 +1,5 @@
 import type { findCheckoutAppointment } from "./checkout";
+import { installationKnownGameTotal, installationFeeFromQuote, isCopyInstallation } from "./games";
 
 export type ServiceCartLine = {
   kind: "service";
@@ -11,6 +12,8 @@ export type ServiceCartLine = {
   gameNames: string[];
   gameCount: number;
   servicePrice: number;
+  gamePrice?: number | null;
+  installationPrice?: number | null;
   courierFee: number;
   discount: number;
   amount: number;
@@ -23,6 +26,8 @@ export function appointmentCartLine(appointment: NonNullable<Awaited<ReturnType<
     (pricing.serviceDiscountAmount ?? 0) + (pricing.shippingDiscountAmount ?? 0));
   const courierFee = pricing.shippingBaseAmount ?? (pricing.shippingFinalAmount ?? 0) + (pricing.shippingDiscountAmount ?? 0);
   const games = appointment.selectedGames ?? [];
+  const servicePrice = pricing.serviceBaseAmount ?? pricing.baseAmount ?? Math.max(0, amount + discount - courierFee);
+  const gamePrice = isCopyInstallation(appointment) ? installationKnownGameTotal(games) : undefined;
   return {
     kind: "service",
     id: String(appointment._id),
@@ -33,7 +38,9 @@ export function appointmentCartLine(appointment: NonNullable<Awaited<ReturnType<
     description: appointment.description ?? "",
     gameNames: games.slice(0, 4).map(({ name }: { name: string }) => name),
     gameCount: games.length,
-    servicePrice: pricing.serviceBaseAmount ?? pricing.baseAmount ?? Math.max(0, amount + discount - courierFee),
+    servicePrice,
+    gamePrice,
+    installationPrice: isCopyInstallation(appointment) ? installationFeeFromQuote(games, servicePrice) : undefined,
     courierFee,
     discount,
     amount,

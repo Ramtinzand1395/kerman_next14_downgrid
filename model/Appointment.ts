@@ -164,6 +164,8 @@ AppointmentSchema.index({ storeOrderDeliveryCode: 1 }, {
 AppointmentSchema.index({ user: 1, clientRequestKey: 1 }, { unique: true });
 AppointmentSchema.index({ serviceType: 1, startsAt: 1, status: 1 });
 AppointmentSchema.index({ fulfillment: 1, status: 1 });
+AppointmentSchema.index({ phone: 1, fulfillment: 1, status: 1, startsAt: 1 });
+AppointmentSchema.index({ user: 1, fulfillment: 1, status: 1 });
 
 export default mongoose.models.Appointment || mongoose.model("Appointment", AppointmentSchema);
 

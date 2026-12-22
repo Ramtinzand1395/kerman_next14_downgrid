@@ -9,6 +9,29 @@ const require = createRequire(import.meta.url);
 const id = "a".repeat(24);
 const mobile = "09123456789";
 
+test("manual customer lookup returns active in-store appointments for normalized mobile before registration", async () => {
+  const normalizer = load("./lib/store-customer-mobile.ts", {});
+  const user = { _id: id, mobile, firstName: "Test", lastName: "Customer" };
+  const User = { findOne: () => ({ select: () => ({ lean: async () => user }) }) };
+  let filter;
+  const appointments = [{ _id: id, trackingCode: "A1" }, { _id: "b".repeat(24), trackingCode: "A2" }];
+  const route = load("./app/api/admin/store-order/customer/route.ts", {
+    "@/app/api/auth/[...nextauth]/options": { authOptions: {} },
+    "next-auth": { getServerSession: async () => ({ user: { role: "admin" } }) },
+    "@/lib/mongodb": async () => {},
+    "@/model/User": User,
+    "@/model/Appointment": { find(value) { filter = value; return { select: () => ({ sort: () => ({ lean: async () => appointments }) }) }; } },
+    "@/lib/store-customer-account": load("./lib/store-customer-account.ts", { "@/model/User": User, "./store-customer-mobile": normalizer }),
+    "@/lib/store-customer-barcodes": load("./lib/store-customer-barcodes.ts", {}),
+  });
+  const result = await route.GET(new Request("http://localhost/api/admin/store-order/customer?mobile=" + encodeURIComponent("+۹۸ ۹۱۲ ۳۴۵ ۶۷۸۹")));
+  assert.equal(result.status, 200);
+  assert.deepEqual((await result.json()).appointments, appointments);
+  assert.deepEqual(filter.$or, [{ phone: mobile }, { user: id }]);
+  assert.deepEqual(filter.status, { $in: ["pending", "confirmed"] });
+  assert.deepEqual(filter.fulfillment, { $in: ["in_store", null] });
+});
+
 function load(path, dependencies) {
   const module = { exports: {} };
   const { outputText } = ts.transpileModule(readFileSync(new URL(path, import.meta.url), "utf8"), {
@@ -66,7 +89,7 @@ function orderHarness({ rejectPrintOnce = false, missingOwner = false } = {}) {
     storeProfile: { lastName: "فروشگاه", birthday: "۱۴۰۵/۰۵/۱۷" },
   };
   const account = {
-    ...load("./lib/store-customer-account.ts", { "@/model/User": {} }),
+    ...load("./lib/store-customer-account.ts", { "@/model/User": {}, "./store-customer-mobile": load("./lib/store-customer-mobile.ts", {}) }),
     findStoreCustomer: async () => missingOwner ? null : owner,
   };
   const StoreOrder = {

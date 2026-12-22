@@ -2,7 +2,8 @@ import GameCover from "@/app/components/games/GameCover";
 import { GameItem, storeOrder } from "@/types";
 import type { AppointmentItem } from "@/types/appointments";
 import { gameKey, installationGameTotal, isCopyCourierInstallation, type InstallationGame } from "@/lib/appointments/games";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { scrollToGameSelection } from "@/lib/appointments/game-scroll";
 
 interface GameDropdownProps {
   appointment?: AppointmentItem;
@@ -48,6 +49,7 @@ const GameDropdown: React.FC<GameDropdownProps> = ({
   setSelectedgames,
 }) => {
   const [search, setSearch] = useState("");
+  const section = useRef<HTMLDivElement>(null);
   const [page, setPage] = useState(1);
   const [pages, setPages] = useState(1);
   const [loading, setLoading] = useState(false);
@@ -156,10 +158,11 @@ const GameDropdown: React.FC<GameDropdownProps> = ({
     setError(false);
     setLoading(true);
     setPage(nextPage);
+    scrollToGameSelection(section.current);
   }
 
   return (
-    <div className="relative">
+    <div ref={section} className="relative scroll-mt-24">
       <input
         type="search"
         value={search}

@@ -24,7 +24,7 @@ function PrizeDetails({ prize }: { prize: PrizeSnapshot }) {
       {prize.message && <p className="whitespace-pre-line">{prize.message}</p>}
       {prize.type === "wallet_credit" && <p>{prize.value.toLocaleString("fa-IR")} تومان اعتبار</p>}
       {prize.discountCode && <p>کد تخفیف <code dir="ltr" className="rounded bg-slate-100 px-2 py-1 font-bold">{prize.discountCode}</code></p>}
-      {prize.expiresAt && <p>انقضا <time dateTime={prize.expiresAt}>{formatTehran(prize.expiresAt)}</time> به وقت تهران</p>}
+      {prize.expiresAt && <p>انقضا <time dateTime={prize.expiresAt}>{formatTehran(prize.expiresAt)}</time></p>}
       {prize.type === "free_shipping" && <p>ارسال رایگان در اولین سفارش واجد شرایط به‌صورت خودکار اعمال می‌شود.</p>}
       {prize.type === "special_gift" && <p>برای دریافت جایزه با پشتیبانی هماهنگ کنید.</p>}
     </div>

@@ -174,7 +174,7 @@ export default function MyWallet() {
           </p>
           {!!summary?.expiringCredits?.length && <ul className="mt-2 space-y-1 text-xs text-slate-600">
             {summary.expiringCredits.map(({ amount, expiresAt }, index) => (
-              <li key={`${expiresAt}-${index}`}>{toman(amount)} تا <time dateTime={expiresAt}>{formatTehran(expiresAt)}</time> به وقت تهران</li>
+              <li key={`${expiresAt}-${index}`}>{toman(amount)} تا <time dateTime={expiresAt}>{formatTehran(expiresAt)}</time></li>
             ))}
           </ul>}
         </div>

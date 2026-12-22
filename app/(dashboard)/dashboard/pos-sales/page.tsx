@@ -54,7 +54,7 @@ export default async function PosSalesPage({ searchParams }: {
 
   return <section className="space-y-5" dir="rtl">
     <h1 className="text-2xl font-bold">فروش‌های صندوق</h1>
-    <p>مشاهده فاکتورها و گردش موجودی؛ مبلغ‌ها به تومان و زمان‌ها به وقت تهران هستند.</p>
+    <p>مشاهده فاکتورها و گردش موجودی؛ مبلغ‌ها به تومان هستند.</p>
     <form className="flex flex-wrap gap-3" action="/dashboard/pos-sales">
       <label>وضعیت <select name="status" defaultValue={status} className="rounded border bg-slate-900 p-2">
         <option value="">همه</option><option value="synced">همگام‌شده</option>

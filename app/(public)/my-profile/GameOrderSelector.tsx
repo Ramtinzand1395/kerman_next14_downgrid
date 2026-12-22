@@ -42,7 +42,7 @@ import { profileRoute } from "@/lib/profileRoutes";
 import InstallationGamePicker from "./InstallationGamePicker";
 import InstallationGameSummary from "@/app/components/games/InstallationGameSummary";
 import ConsoleIcon from "@/app/components/games/ConsoleIcon";
-import { installationSize, isCopyCourierInstallation, type InstallationGame } from "@/lib/appointments/games";
+import { installationSize, isCopyCourierInstallation, installationKnownGameTotal, type InstallationGame } from "@/lib/appointments/games";
 import { formatPrice } from "@/helpers/Price";
 
 type Step = 1 | 2 | 3 | 4 | 5;
@@ -92,6 +92,7 @@ type CreatedAppointment = {
     addressSnapshot?: AddressItem & { recipientName?: string; recipientPhone?: string };
   };
   pricing?: PricingSummary;
+  selectedGames?: InstallationGame[];
 };
 
 const services = [
@@ -732,6 +733,7 @@ export default function GameOrderSelector({
           ) : (
             <div className="rounded-2xl bg-slate-50 p-4"><p className="text-xs text-slate-500">آدرس فروشگاه</p><p className="mt-2 text-sm font-bold leading-7 text-slate-900">{storeAddress}</p></div>
           )}
+          {created.selectedGames?.length ? <div className="md:col-span-2"><InstallationGameSummary games={created.selectedGames} showPrices={created.selectedGames.some(game => game.platform === "copy" || game.platform === "ps5Copy")} /></div> : null}
           <Link href="/my-profile/services" className="md:col-span-2 flex min-h-12 items-center justify-center rounded-2xl bg-[#001A6E] px-5 font-bold text-white">
             مشاهده نوبت‌های من
           </Link>
@@ -879,7 +881,7 @@ export default function GameOrderSelector({
 
               {step === 2 && serviceType === "game_install" && (
                 <div {...fieldProps("selectedGames")}>
-                  <InstallationGamePicker key={`${device}:${installationType}`} device={device} installationType={installationType} showPrices={allowsCopyPricing && fulfillment !== "in_store"} value={selectedGames} onChange={setSelectedGames} />
+                  <InstallationGamePicker key={`${device}:${installationType}`} device={device} installationType={installationType} showPrices={allowsCopyPricing} value={selectedGames} onChange={setSelectedGames} />
                   {renderFieldError("selectedGames")}
                 </div>
               )}
@@ -1001,7 +1003,7 @@ export default function GameOrderSelector({
                     <h2 className="text-xl font-black text-slate-950">خلاصه و ثبت درخواست</h2>
                     <p className="mt-1 text-sm text-slate-500">خلاصه سفارش را بررسی کنید و سپس درخواست را ثبت کنید.</p>
                   </div>
-                  {serviceType === "game_install" && <InstallationGameSummary games={courierPreview?.selectedGames ?? selectedGames} showPrices={fulfillment === "courier" && allowsCopyPricing} />}
+                  {serviceType === "game_install" && <InstallationGameSummary games={courierPreview?.selectedGames ?? selectedGames} showPrices={allowsCopyPricing} />}
                   <dl className="grid gap-3 rounded-2xl bg-slate-50 p-4 text-sm sm:grid-cols-2">
                     <div><dt className="text-slate-500">نام حساب کاربری</dt><dd className="mt-1 font-bold">{customerName || "کاربر"}</dd></div>
                     <div><dt className="text-slate-500">شماره موبایل حساب</dt><dd dir="ltr" className="mt-1 text-right font-bold">{phone || "هنگام ثبت از حساب شما دریافت می‌شود"}</dd></div>
@@ -1010,7 +1012,7 @@ export default function GameOrderSelector({
                     <div><dt className="text-slate-500">روز و ساعت</dt><dd className="mt-1 font-bold">{selectedDate && persianDate(`${selectedDate}T12:00:00+03:30`, { weekday: "long", month: "long", day: "numeric" })} · {fulfillment === "courier" ? `${fa(selectedCourierWindow?.start || "")} تا ${fa(selectedCourierWindow?.end || "")}` : fa(selectedSlot?.time || "")}</dd></div>
                     <div><dt className="text-slate-500">آدرس</dt><dd className="mt-1 font-bold leading-7">{fulfillment === "courier" ? `${selectedAddress?.city || ""}، ${selectedAddress?.address || ""}${selectedAddress?.plaque ? `، پلاک ${selectedAddress.plaque}` : ""}` : storeAddress}</dd></div>
                     {fulfillment === "courier" && <div><dt className="text-slate-500">حرکت برنامه‌ریزی‌شدهٔ پیک</dt>
-                      <dd className="mt-1 font-bold">{selectedCourierWindow?.departureTime ? `ساعت ${fa(selectedCourierWindow.departureTime)} به وقت تهران` : "هنوز اعلام نشده"}</dd>
+                      <dd className="mt-1 font-bold">{selectedCourierWindow?.departureTime ? `ساعت ${fa(selectedCourierWindow.departureTime)}` : "هنوز اعلام نشده"}</dd>
                     </div>}
                     {fulfillment === "courier" && courierPreview?.pricing && <div><dt className="text-slate-500">هزینه نهایی پیک</dt><dd className="mt-1 font-bold">{toman(courierPreview.pricing.shippingFinalAmount)}</dd></div>}
                     {courierPreview?.pricing?.serviceDiscountAmount ? <div><dt className="text-slate-500">تخفیف نصب</dt><dd className="mt-1 font-bold">{discountToman(courierPreview.pricing.serviceDiscountAmount)}</dd></div> : null}
@@ -1079,6 +1081,10 @@ export default function GameOrderSelector({
             <div className="flex justify-between gap-3"><dt className="text-slate-500">دستگاه</dt><dd className="font-bold">{device ? deviceLabels[device] || device : "انتخاب نشده"}</dd></div>
             <div className="flex justify-between gap-3"><dt className="text-slate-500">روش دریافت</dt><dd className="font-bold">{fulfillment === "in_store" ? "مراجعه حضوری" : fulfillment === "courier" ? "ارسال با پیک" : "انتخاب نشده"}</dd></div>
             {serviceType === "game_install" && <div className="flex justify-between gap-3"><dt className="text-slate-500">بازی‌ها</dt><dd className="text-left font-bold">{fa(selectedGames.length)} بازی · <span dir="ltr">{fa(installationSize(selectedGames).totalSizeGB)} GB</span></dd></div>}
+            {allowsCopyPricing && selectedGames.length > 0 && <>
+              <div className="flex justify-between gap-3"><dt className="text-slate-500">جمع قیمت بازی‌های قیمت‌دار</dt><dd className="text-left font-bold">{installationKnownGameTotal(selectedGames) == null ? "نامشخص" : `${formatPrice(installationKnownGameTotal(selectedGames)!)} تومان`}</dd></div>
+              <div className="flex justify-between gap-3"><dt className="text-slate-500">هزینه نصب</dt><dd className="text-left font-bold">پس از بررسی</dd></div>
+            </>}
             {fulfillment === "courier" && <div className="flex justify-between gap-3"><dt className="text-slate-500">آدرس</dt><dd className="max-w-44 text-left text-xs font-bold leading-6">{selectedAddress ? `${selectedAddress.city}، ${selectedAddress.address}` : "انتخاب نشده"}</dd></div>}
             <div className="flex justify-between gap-3"><dt className="text-slate-500">روز</dt><dd className="text-left font-bold">{selectedDate ? persianDate(`${selectedDate}T12:00:00+03:30`, { weekday: "long", month: "long", day: "numeric" }) : "انتخاب نشده"}</dd></div>
             <div className="flex justify-between gap-3"><dt className="text-slate-500">ساعت</dt><dd className="font-bold">{fulfillment === "courier" && selectedCourierWindow ? `${fa(selectedCourierWindow.start)} تا ${fa(selectedCourierWindow.end)}` : selectedSlot ? fa(selectedSlot.time) : "انتخاب نشده"}</dd></div>

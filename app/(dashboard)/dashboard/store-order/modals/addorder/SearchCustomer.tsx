@@ -9,7 +9,9 @@ import {
   MAX_CUSTOMER_BARCODE_LENGTH,
   normalizeCustomerBarcode,
 } from "@/lib/store-customer-barcodes";
-import { mobileSchema } from "@/validations/validation";
+import { storeCustomerMobile } from "@/lib/store-customer-mobile";
+import type { AppointmentItem } from "@/types/appointments";
+import { formatTehranDate, statusLabel, toman } from "../../../appointments/_components/appointment-ui";
 
 interface SearchCustomerProps {
   customerData: Customer;
@@ -29,18 +31,20 @@ const SearchCustomer = ({
   lockedMobile,
 }: SearchCustomerProps) => {
   const [searching, setSearching] = useState(false);
+  const [appointments, setAppointments] = useState<AppointmentItem[]>([]);
 
   const handleSearch = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (searching) return;
 
-    const mobile = customerData.mobile.trim();
+    const rawMobile = customerData.mobile.trim();
+    const mobile = storeCustomerMobile(rawMobile) || "";
     const normalizedBarcode = normalizeCustomerBarcode(barcode);
-    if (!mobile && !normalizedBarcode) {
+    if (!rawMobile && !normalizedBarcode) {
       toast.warning("شماره موبایل یا بارکد دستگاه را وارد کنید.");
       return;
     }
-    if (mobile && !mobileSchema.isValidSync(mobile)) {
+    if (rawMobile && !mobile) {
       toast.error("شماره موبایل معتبر نیست.");
       return;
     }
@@ -74,7 +78,8 @@ const SearchCustomer = ({
       }
 
       setBarcode(normalizedBarcode);
-      onNext();
+      if (data.appointments?.length) setAppointments(data.appointments);
+      else onNext();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "جست‌وجوی مشتری انجام نشد.");
     } finally {
@@ -96,9 +101,10 @@ const SearchCustomer = ({
           dir="ltr"
           type="tel"
           value={customerData.mobile}
-          onChange={(e) =>
-            setCustomerData((prev) => ({ ...prev, mobile: e.target.value }))
-          }
+          onChange={(e) => {
+            setAppointments([]);
+            setCustomerData((prev) => ({ ...prev, mobile: e.target.value }));
+          }}
           className="h-11 w-full rounded-xl border border-slate-300 px-3 text-base text-slate-700 outline-none ring-indigo-100 transition focus:ring-4"
           placeholder="09xxxxxxxxx"
         />
@@ -109,7 +115,7 @@ const SearchCustomer = ({
           dir="ltr"
           maxLength={MAX_CUSTOMER_BARCODE_LENGTH}
           value={barcode}
-          onChange={(event) => setBarcode(event.target.value)}
+          onChange={(event) => { setAppointments([]); setBarcode(event.target.value); }}
           className="h-11 w-full rounded-xl border border-slate-300 px-3 text-base text-slate-700 outline-none ring-indigo-100 transition focus:ring-4"
           placeholder="بارکد (اختیاری)"
         />
@@ -124,6 +130,20 @@ const SearchCustomer = ({
           جستجو و ادامه
         </button>
       </div>
+      {appointments.length > 0 && <section role="alert" dir="rtl" className="space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm">
+        <h3 className="font-bold text-amber-900">این مشتری نوبت حضوری فعال دارد.</h3>
+        <p>قبل از ثبت سفارش جدید، نوبت‌های مرتبط را بررسی کنید.</p>
+        {appointments.map(item => <article key={item._id} className="space-y-2 rounded-lg bg-white p-3">
+          <div className="flex flex-wrap justify-between gap-2 font-bold">
+            <span>{item.customerName} · <bdi>{item.trackingCode}</bdi></span>
+            <span>{statusLabel[item.status]}</span>
+          </div>
+          <div>{item.device.toUpperCase()} · {item.serviceType === "game_install" ? "نصب بازی" : "تعمیرات"} · {formatTehranDate(item.startsAt)}</div>
+          <div>پرداخت: {({ unpaid: "پرداخت نشده", paid: "پرداخت شده", initiating: "در حال شروع", pending: "در انتظار", failed: "ناموفق" } as Record<string, string>)[item.payment?.status || "unpaid"]} · مبلغ: {toman(item.pricing?.finalAmount ?? item.payment?.amount)}</div>
+          <a target="_blank" rel="noopener noreferrer" href={`/dashboard/appointments?appointment=${item._id}`} className="inline-block font-bold text-indigo-700 underline">مشاهده جزئیات نوبت</a>
+        </article>)}
+        <button type="button" disabled={searching} onClick={onNext} className="rounded-lg bg-indigo-600 px-4 py-2 font-bold text-white">ادامه ثبت سفارش دستی</button>
+      </section>}
     </form>
   );
 };

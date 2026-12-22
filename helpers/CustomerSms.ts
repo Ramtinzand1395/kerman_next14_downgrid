@@ -1,10 +1,11 @@
 
-"use server";
-
 type SmsResult = {
   ok: boolean;
   status: number | null;
-  body: string;
+  outcome: "sent" | "failed" | "unknown";
+  providerId: string | null;
+  errorCode: string | null;
+  retryable: boolean;
 };
 
 export default async function senSMS({
@@ -21,7 +22,7 @@ export default async function senSMS({
     return {
       ok: false,
       status: null,
-      body: "پیکربندی سرویس پیامک کامل نیست.",
+      outcome: "failed", providerId: null, errorCode: "PROVIDER_NOT_CONFIGURED", retryable: true,
     };
   }
 
@@ -35,24 +36,37 @@ export default async function senSMS({
       cache: "no-store",
     });
 
-    const body = await res.text();
-
     if (!res.ok) {
+      const rejected = res.status >= 400 && res.status < 500 && ![408, 409].includes(res.status);
       return {
         ok: false,
         status: res.status,
-        body: `خطای سرویس پیامک (${res.status})`,
+        outcome: rejected ? "failed" : "unknown", providerId: null,
+        errorCode: rejected ? "PROVIDER_REJECTED" : "PROVIDER_UNCERTAIN",
+        retryable: rejected,
       };
     }
-
-    return { ok: true, status: res.status, body };
+    const body = await res.json().catch(() => null);
+    const rawId = body?.recId;
+    const providerId = typeof rawId === "string" || Number.isSafeInteger(rawId) ? String(rawId) : "";
+    if (/^[1-9]\d{0,29}$/.test(providerId)) {
+      return { ok: true, status: res.status, outcome: "sent", providerId, errorCode: null, retryable: false };
+    }
+    // The console returns recId when it accepts a message. Never retain its raw
+    // response, which could contain provider credentials or SMS content.
+    const rejected = body && Object.hasOwn(body, "recId") && (rawId === null || rawId === 0 || rawId === "0") &&
+      typeof body.status === "string" && body.status.trim().length > 0;
+    return {
+      ok: false, status: res.status, outcome: rejected ? "failed" : "unknown", providerId: null,
+      errorCode: rejected ? "PROVIDER_REJECTED" : "PROVIDER_UNCERTAIN", retryable: Boolean(rejected),
+    };
   } catch {
     // خطای شبکه / تایم‌اوت اتصال به ملی‌پیامک — نباید کل عملیات را بشکند
     console.error("[business-sms] provider request failed");
     return {
       ok: false,
       status: null,
-      body: "اتصال به سرویس پیامک برقرار نشد. لطفا دوباره تلاش کنید.",
+      outcome: "unknown", providerId: null, errorCode: "PROVIDER_UNREACHABLE", retryable: false,
     };
   }
 }

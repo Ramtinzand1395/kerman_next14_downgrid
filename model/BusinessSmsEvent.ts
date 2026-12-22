@@ -11,7 +11,7 @@ const BusinessSmsEventSchema = new mongoose.Schema(
     args: { type: [String], default: [], select: false },
     status: {
       type: String,
-      enum: ["pending", "sending", "sent", "failed"],
+      enum: ["pending", "sending", "sent", "delivered", "failed", "unknown"],
       default: "pending",
       index: true,
     },
@@ -21,11 +21,30 @@ const BusinessSmsEventSchema = new mongoose.Schema(
     failedAt: { type: Date, default: null },
     providerStatus: { type: Number, default: null },
     errorCode: { type: String, default: null, maxlength: 80 },
+    providerId: { type: String, default: null },
+    retryable: { type: Boolean, default: false },
+    deliveryCheckedAt: Date,
+    deliveredAt: Date,
+    attemptHistory: [{
+      _id: false,
+      number: Number,
+      startedAt: Date,
+      finishedAt: Date,
+      status: String,
+      providerStatus: Number,
+      providerId: String,
+      errorCode: String,
+      actorId: String,
+    }],
   },
   { timestamps: true },
 );
 
 BusinessSmsEventSchema.index({ entityType: 1, entityId: 1, createdAt: -1 });
+BusinessSmsEventSchema.index({ destination: 1, createdAt: -1 });
+BusinessSmsEventSchema.index({ eventType: 1, createdAt: -1 });
+BusinessSmsEventSchema.index({ status: 1, createdAt: -1 });
+BusinessSmsEventSchema.index({ createdAt: -1, _id: -1 });
 
 export default mongoose.models.BusinessSmsEvent ||
   mongoose.model("BusinessSmsEvent", BusinessSmsEventSchema);

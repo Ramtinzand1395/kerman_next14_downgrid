@@ -13,6 +13,7 @@ import {
 import Otp from "@/model/Otp";
 import User from "@/model/User";
 import { randomUUID } from "node:crypto";
+import { deliverBusinessSms } from "@/lib/sms/business";
 
 export type SendOtpResult =
   | { success: true; otpId: string }
@@ -22,44 +23,6 @@ export type SendOtpResult =
       code?: string;
       retryAfter?: number;
     };
-
-async function sendSMS({
-  bodyId,
-  to,
-  args,
-}: {
-  bodyId: number;
-  to: string;
-  args: string[];
-}) {
-  const url = process.env.MELIPAYAMAK_SHARED_URL?.trim();
-  if (!url) {
-    throw new Error("MELIPAYAMAK_SHARED_URL is not configured.");
-  }
-  
-  const payload = { bodyId, to, args };
-  let res: Response;
-  try {
-    res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json; charset=UTF-8" },
-      body: JSON.stringify(payload),
-      // جلوگیری از معلق ماندن درخواست هنگام قطعی/کندی سرویس پیامک
-      signal: AbortSignal.timeout(8000),
-      cache: "no-store",
-    });
-  } catch (err) {
-    throw new Error(
-      "اتصال به سرویس پیامک برقرار نشد. لطفا چند لحظه دیگر دوباره تلاش کنید.",
-      { cause: err },
-    );
-  }
-  const text = await res.text();
-  if (!res.ok) {
-    throw new Error(`SMS provider error (${res.status})`);
-  }
-  return { status: res.status, body: text };
-}
 
 export async function sendOtpToUser(
   mobile: string,
@@ -144,11 +107,17 @@ export async function sendOtpToUser(
     });
 
     try {
-      await sendSMS({
+      const result = await deliverBusinessSms({
+        eventKey: `OTP:${otpDoc._id}`,
+        eventType: "OTP",
+        entityType: "Otp",
+        entityId: String(otpDoc._id),
+        sensitive: true,
         bodyId: 401950,
         to: mobile,
         args: [otp],
       });
+      if (result.state !== "sent") throw new Error("ارسال کد تأیید موفق نبود. دوباره تلاش کنید.");
     } catch (smsErr) {
       // در صورت خطای سرویس پیامک، OTP ساخته‌شده پاک شده و قفل Rate Limit آزاد می‌شود تا کاربر بی‌دلیل ۲ دقیقه قفل نشود
       await Otp.deleteOne({ _id: otpDoc._id }).catch(() => {});

@@ -17,11 +17,15 @@ export const MAX_INSTALLATION_GAMES = 100;
 export const INSTALLATION_GAME_FIELDS = "platform items._id items.name items.size items.price items.imageUrl items.imageAlt";
 export const gameKey = (game: InstallationGameRef) => `${game.platform}:${game.gameId}`;
 
-export function isCopyCourierInstallation(order: {
+export function isCopyInstallation(order: {
   fulfillment?: string | null; serviceType?: string | null; device?: string; installationType?: string | null;
 }) {
-  return order.fulfillment === "courier" && order.serviceType === "game_install" &&
+  return order.serviceType === "game_install" &&
     order.installationType === "copy" && (order.device === "ps4" || order.device === "ps5");
+}
+
+export function isCopyCourierInstallation(order: Parameters<typeof isCopyInstallation>[0]) {
+  return order.fulfillment === "courier" && isCopyInstallation(order);
 }
 
 function isGamePrice(price: number | null | undefined): price is number {
@@ -36,6 +40,19 @@ export function installationGameTotal(games: readonly { price?: number | null }[
     total += game.price;
   }
   return Number.isSafeInteger(total) ? total : null;
+}
+
+/** Subtotal for display only; an incomplete catalog is not a final payable quote. */
+export function installationKnownGameTotal(games: readonly { price?: number | null }[]) {
+  return installationGameTotal(games.filter(game => isGamePrice(game.price)));
+}
+
+export function installationFeeFromQuote(
+  games: readonly { price?: number | null }[],
+  serviceBase: number | null | undefined,
+) {
+  const total = installationGameTotal(games);
+  return total !== null && isGamePrice(serviceBase) && serviceBase >= total ? serviceBase - total : null;
 }
 
 function normalizeGamePlatform(platform: string) {

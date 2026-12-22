@@ -56,6 +56,16 @@ test('copy aliases retain PS4/PS5 tags and unknown sizes do not masquerade as ze
   assert.ok(games.catalogPlatformAliases(['copy']).includes('ps4copy'));
 });
 
+test('priced subtotal survives mixed selections without finalizing unknown service costs', () => {
+  const mixed = [{ price: 100_000 }, { price: null }, { price: 50_000 }];
+  assert.equal(games.installationKnownGameTotal(mixed), 150_000);
+  assert.equal(games.installationGameTotal(mixed), null);
+  assert.equal(games.installationKnownGameTotal([{ price: null }]), null);
+  assert.equal(games.installationKnownGameTotal([{ price: 0 }, {}]), 0);
+  assert.equal(games.installationFeeFromQuote(mixed, 200_000), null);
+  assert.equal(games.installationFeeFromQuote([{ price: 100_000 }], 150_000), 50_000);
+});
+
 test('snapshot resolution rejects duplicate, deleted, incompatible and excessive selections', () => {
   assert.equal(games.resolveInstallationGames(refs, legal).length, 2);
   for (const bad of [[], [refs[0], refs[0]], [{platform: 'xbox', gameId: idX}], [{...refs[0], gameId: idX}], Array(101).fill(refs[0])]) {

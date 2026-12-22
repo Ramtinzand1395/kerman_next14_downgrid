@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
-import { gameKey, installationGameTotal, isCopyCourierInstallation, MAX_INSTALLATION_GAMES, type InstallationGame } from "@/lib/appointments/games";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { gameKey, installationGameTotal, installationKnownGameTotal, isCopyCourierInstallation, isCopyInstallation, MAX_INSTALLATION_GAMES, type InstallationGame } from "@/lib/appointments/games";
+import { scrollToGameSelection } from "@/lib/appointments/game-scroll";
 import { formatPrice } from "@/helpers/Price";
 import MoneyInput from "@/app/components/forms/MoneyInput";
 import type { AppointmentItem } from "@/types/appointments";
@@ -25,7 +26,15 @@ export default function AppointmentGamesEditor({ item, onClose, onSaved }: Props
   const [catalogError, setCatalogError] = useState("");
   const [saveError, setSaveError] = useState("");
   const catalogPricing = isCopyCourierInstallation(item);
+  const showPrices = isCopyInstallation(item);
+  const heading = useRef<HTMLHeadingElement>(null);
   const gamesTotal = catalogPricing ? installationGameTotal(selected) : null;
+  const knownTotal = showPrices ? installationKnownGameTotal(selected) : null;
+
+  function changePage(nextPage: number) {
+    setPage(nextPage);
+    scrollToGameSelection(heading.current);
+  }
 
   function changeSelection(games: InstallationGame[]) {
     setSelected(games);
@@ -92,7 +101,7 @@ export default function AppointmentGamesEditor({ item, onClose, onSaved }: Props
     <div className="fixed inset-0 z-[65] grid place-items-center bg-slate-950/50 p-4">
       <form onSubmit={save} role="dialog" aria-modal="true" aria-labelledby="appointment-games-title"
         className="max-h-[90vh] w-full max-w-xl space-y-4 overflow-y-auto rounded-2xl bg-white p-5">
-        <h2 id="appointment-games-title" className="font-black text-slate-900">ویرایش بازی‌های سفارش</h2>
+        <h2 ref={heading} id="appointment-games-title" className="font-black text-slate-900">ویرایش بازی‌های سفارش</h2>
         <label className="block text-sm font-bold">
           جست‌وجو در فهرست بازی‌ها
           <input autoFocus type="search" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }}
@@ -107,25 +116,26 @@ export default function AppointmentGamesEditor({ item, onClose, onSaved }: Props
               <button key={key} type="button" disabled={saving || selected.length >= MAX_INSTALLATION_GAMES || selected.some((entry) => gameKey(entry) === key)}
                 onClick={() => changeSelection([...selected, game])}
                 className="block w-full rounded-lg px-3 py-1.5 text-right text-sm hover:bg-indigo-50 disabled:opacity-40">
-                افزودن {game.name} · {game.version}{catalogPricing && (game.price == null ? " · قیمت نامشخص" : ` · ${formatPrice(game.price)} تومان`)}
+                افزودن {game.name} · {game.version}{showPrices && (game.price == null ? " · قیمت نامشخص" : ` · ${formatPrice(game.price)} تومان`)}
               </button>
             );
           }) : <p className="p-2 text-sm">بازی پیدا نشد.</p>}
         </div>
         {pages > 1 && (
           <div className="flex items-center justify-between text-sm">
-            <button type="button" disabled={loading || page <= 1} onClick={() => setPage(page - 1)} className="disabled:opacity-40">قبلی</button>
+            <button type="button" disabled={loading || page <= 1} onClick={() => changePage(page - 1)} className="disabled:opacity-40">قبلی</button>
             <span>{page.toLocaleString("fa-IR")} / {pages.toLocaleString("fa-IR")}</span>
-            <button type="button" disabled={loading || page >= pages} onClick={() => setPage(page + 1)} className="disabled:opacity-40">بعدی</button>
+            <button type="button" disabled={loading || page >= pages} onClick={() => changePage(page + 1)} className="disabled:opacity-40">بعدی</button>
           </div>
         )}
         <p className="text-sm font-bold">بازی‌های انتخاب‌شده ({selected.length.toLocaleString("fa-IR")})</p>
+        {showPrices && <p className="text-sm font-bold">جمع قیمت بازی‌های قیمت‌دار {knownTotal == null ? "نامشخص" : `${formatPrice(knownTotal)} تومان`}</p>}
         <ul className="flex flex-wrap gap-2">
           {selected.map((game) => (
             <li key={gameKey(game)} className="rounded-lg bg-indigo-50 px-2 py-1 text-sm">
               <button type="button" disabled={saving} aria-label={`حذف ${game.name} نسخه ${game.version}`}
                 onClick={() => changeSelection(selected.filter((entry) => gameKey(entry) !== gameKey(game)))}>
-                {game.name} · {game.version}{catalogPricing && game.price != null && ` · ${formatPrice(game.price)} تومان`} ×
+                {game.name} · {game.version}{showPrices && game.price != null && ` · ${formatPrice(game.price)} تومان`} ×
               </button>
             </li>
           ))}

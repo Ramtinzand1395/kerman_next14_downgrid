@@ -36,6 +36,10 @@ export default function ServiceCartItem({ service, remove }: { service: ServiceC
       {description && <p className="whitespace-pre-wrap break-words text-sm leading-6 text-slate-700">{description}</p>}
       <dl className="space-y-2 border-t border-blue-100 pt-3 text-sm">
         <div className="flex justify-between gap-3"><dt>مبلغ تأییدشدهٔ خدمات</dt><dd>{formatPrice(servicePrice)} تومان</dd></div>
+        {service.gamePrice !== undefined && <>
+          <div className="flex justify-between gap-3"><dt>جمع قیمت بازی‌های قیمت‌دار</dt><dd>{service.gamePrice == null ? "نامشخص" : `${formatPrice(service.gamePrice)} تومان`}</dd></div>
+          <div className="flex justify-between gap-3"><dt>هزینه نصب</dt><dd>{service.installationPrice == null ? "نامشخص" : `${formatPrice(service.installationPrice)} تومان`}</dd></div>
+        </>}
         {courierFee > 0 && <div className="flex justify-between gap-3"><dt>هزینهٔ پیک خدمات</dt><dd>{formatPrice(courierFee)} تومان</dd></div>}
         {discount > 0 && <div className="flex justify-between gap-3 text-emerald-800"><dt>تخفیف سفارش خدمات</dt><dd>{formatPrice(discount)} تومان</dd></div>}
         <div className="flex justify-between gap-3 font-black text-blue-950"><dt>مبلغ نهایی خدمات</dt><dd>{formatPrice(amount)} تومان</dd></div>

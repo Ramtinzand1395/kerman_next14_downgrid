@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "@/app/components/navigation/NavigationFeedback";
 import { CalendarClock, Gamepad2, MapPin, RefreshCw, Wrench } from "lucide-react";
 import InstallationGameSummary from "@/app/components/games/InstallationGameSummary";
-import { isCopyCourierInstallation } from "@/lib/appointments/games";
+import { isCopyInstallation, installationFeeFromQuote } from "@/lib/appointments/games";
 import { courierWorkflow, serviceAmountFinalized } from "@/lib/appointments/courier-policy";
 import CourierProgress from "@/app/components/appointments/CourierProgress";
 import type { AppointmentItem } from "@/types/appointments";
@@ -151,7 +151,6 @@ export default function MyGameOrders() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-lg font-black text-slate-900">نوبت‌ها و خدمات من</h1>
-          <p className="mt-1 text-xs text-slate-500">زمان‌ها بر اساس منطقه زمانی تهران نمایش داده می‌شوند.</p>
         </div>
         <Link href="/my-profile?step=6" className="rounded-xl bg-[#001A6E] px-4 py-2.5 text-sm font-bold text-white">دریافت نوبت</Link>
       </div>
@@ -198,7 +197,8 @@ export default function MyGameOrders() {
                     کد تحویل <bdi dir="ltr">{item.storeOrderDeliveryCode.replace(/\d/g, digit => "۰۱۲۳۴۵۶۷۸۹"[Number(digit)])}</bdi>
                   </p>}
                   {item.installationType && <p className="text-slate-600">نوع نصب: <strong className="text-slate-900">{item.installationType === "copy" ? "کپی‌خور" : "اکانتی / قانونی"}</strong></p>}
-                  <InstallationGameSummary games={item.selectedGames} showPrices={isCopyCourierInstallation(item)} />
+                  <InstallationGameSummary games={item.selectedGames} showPrices={isCopyInstallation(item)} />
+                  {isCopyInstallation(item) && <p className="text-sm font-bold">هزینه نصب: {installationFeeFromQuote(item.selectedGames ?? [], item.pricing?.serviceBaseAmount ?? item.pricing?.baseAmount) === null ? "پس از بررسی" : `${installationFeeFromQuote(item.selectedGames ?? [], item.pricing?.serviceBaseAmount ?? item.pricing?.baseAmount)!.toLocaleString("fa-IR")} تومان`}</p>}
                   {item.repairIssue && <p className="text-slate-600">مشکل: <strong className="text-slate-900">{issues[item.repairIssue] || item.repairIssue}</strong></p>}
                   {item.description && <p className="rounded-xl bg-slate-50 p-3 leading-6 text-slate-600">{item.description}</p>}
                   {item.fulfillment === "courier" && item.courier?.addressSnapshot ? <p className="flex items-start gap-2 rounded-xl bg-cyan-50 p-3 text-xs leading-6 text-cyan-900"><MapPin className="mt-0.5 h-4 w-4 shrink-0" /> {item.courier.addressSnapshot.city}، {item.courier.addressSnapshot.address}</p> : <p className="flex items-start gap-2 rounded-xl bg-blue-50 p-3 text-xs leading-6 text-blue-900"><MapPin className="mt-0.5 h-4 w-4 shrink-0" /> خیابان ناصریه بین کوچه ۲ و ۴ نبش داروخانه مادر</p>}
@@ -228,7 +228,7 @@ export default function MyGameOrders() {
                   </div>
                   {item.serviceReview !== undefined && <ServiceReviewButton appointment={item._id} courier={item.fulfillment === "courier"} initial={item.serviceReview} />}
                   {item.deliveryReview && <DeliveryReviewButton source="appointment" target={item._id} slot={item.deliveryReview} />}
-                  {isCopyCourierInstallation(item) && item.pricing?.known && (
+                  {isCopyInstallation(item) && item.pricing?.known && (
                     <Link href={`/my-profile/game-orders/${item._id}/invoice`} className="inline-flex rounded-xl border border-blue-200 px-3 py-2 text-xs font-bold text-blue-900">
                       مشاهده صورتحساب
                     </Link>

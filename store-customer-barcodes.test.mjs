@@ -32,7 +32,7 @@ test("manual orders use one customer record and enforce unique device barcodes i
   const { MongoMemoryServer } = await import("mongodb-memory-server");
   const mongo = await MongoMemoryServer.create({
     binary: { version: "7.0.24" },
-    instance: { ip: "127.0.0.1", args: ["--nounixsocket"] },
+    instance: { ip: "127.0.0.1", args: process.platform === "win32" ? [] : ["--nounixsocket"] },
   });
   t.after(async () => {
     try {
@@ -46,9 +46,10 @@ test("manual orders use one customer record and enforce unique device barcodes i
   const { default: User } = loadRoute("./model/User.ts", {
     "@/types/loyalty": { VIP_TIERS: ["bronze", "silver", "gold"] },
   });
-  const account = loadRoute("./lib/store-customer-account.ts", { "@/model/User": User });
+  const account = loadRoute("./lib/store-customer-account.ts", { "@/model/User": User, "./store-customer-mobile": await import("./lib/store-customer-mobile.ts") });
   const dependencies = {
     "@/model/User": User,
+    "@/model/Appointment": { find: () => ({ select: () => ({ sort: () => ({ lean: async () => [] }) }) }) },
     "@/lib/store-customer-account": account,
     "@/lib/mongodb": async () => {},
     "@/lib/store-customer-barcodes": await import("./lib/store-customer-barcodes.ts"),

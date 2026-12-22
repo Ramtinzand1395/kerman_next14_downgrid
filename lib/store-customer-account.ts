@@ -3,19 +3,7 @@ import moment from "moment-jalaali";
 import User from "@/model/User";
 import type { Customer } from "@/types";
 
-export function asciiDigits(value: string) {
-  return value
-    .replace(/[۰-۹]/g, (digit) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(digit)))
-    .replace(/[٠-٩]/g, (digit) => String("٠١٢٣٤٥٦٧٨٩".indexOf(digit)));
-}
-
-export function storeCustomerMobile(value: unknown) {
-  if (typeof value !== "string") return null;
-  const mobile = asciiDigits(value)
-    .replace(/[\s()-]/g, "")
-    .replace(/^(?:\+98|0098|98)(?=9\d{9}$)/, "0");
-  return /^09\d{9}$/.test(mobile) ? mobile : null;
-}
+export { asciiDigits, storeCustomerMobile } from "./store-customer-mobile";
 
 export const storeCustomerFields = "mobile username firstName lastName gender birthday createdAt updatedAt role phoneVerifiedAt registrationCompletedAt storeOrderPendingSignup +storeProfile +barcodes +legacyCustomerId";
 
