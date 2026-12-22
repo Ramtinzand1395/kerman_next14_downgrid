@@ -2,6 +2,7 @@ import { requireAdmin, fail, ok } from "@/lib/loyalty/api";
 import { storeCustomerMobile, asciiDigits } from "@/lib/store-customer-mobile";
 import BusinessSmsEvent from "@/model/BusinessSmsEvent";
 import User from "@/model/User";
+import { canResendSms, hasOriginalSmsPayload } from "@/lib/sms/business";
 
 export const dynamic = "force-dynamic";
 
@@ -40,7 +41,7 @@ export async function GET(req: Request) {
   else if (status && ["sent", "delivered", "failed"].includes(status)) filter.status = status;
 
   const [rows, total, successful, failed, types] = await Promise.all([
-    BusinessSmsEvent.find(filter).select("+destination").sort({ createdAt: -1, _id: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+    BusinessSmsEvent.find(filter).select("+destination +args").sort({ createdAt: -1, _id: -1 }).skip((page - 1) * limit).limit(limit).lean(),
     BusinessSmsEvent.countDocuments(filter),
     BusinessSmsEvent.countDocuments({ ...baseFilter, status: { $in: ["sent", "delivered"] } }),
     BusinessSmsEvent.countDocuments({ ...baseFilter, status: "failed" }),
@@ -70,7 +71,8 @@ export async function GET(req: Request) {
     deliveredAt: row.deliveredAt,
     deliveryCheckedAt: row.deliveryCheckedAt,
     history: row.attemptHistory ?? [],
-    canRetry: row.status === "failed" && row.retryable === true && row.eventType !== "OTP" && row.bodyId !== 401950 && row.attempts < 3,
+    hasOriginalPayload: hasOriginalSmsPayload(row),
+    canRetry: canResendSms(row),
   }));
   return ok({ items, page, pages: Math.max(1, Math.ceil(total / limit)), total, successful, failed, types,
     deliveryAvailable: Boolean(process.env.MELIPAYAMAK_STATUS_URL?.trim()) });

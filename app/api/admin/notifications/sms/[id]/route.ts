@@ -8,13 +8,13 @@ export async function POST(req: Request, { params }: { params: { id: string } })
   if ("error" in auth) return auth.error;
   if (!mongoose.isValidObjectId(params.id)) return fail("شناسه پیامک نامعتبر است.", 422);
   const body = await req.json().catch(() => null);
-  if (body?.action !== "retry" || body.confirm !== true || !Number.isSafeInteger(body.attempts) || body.attempts < 1 || body.attempts >= 3) {
+  if (body?.action !== "retry" || body.confirm !== true || !Number.isSafeInteger(body.attempts) || body.attempts < 0 || body.attempts === Number.MAX_SAFE_INTEGER) {
     return fail("درخواست ارسال مجدد معتبر نیست.", 422);
   }
   const limited = withRateLimit(`sms-retry:${auth.userId}`, { limit: 10, windowMs: 60_000 });
   if (limited) return limited;
   const result = await retryBusinessSms(params.id, body.attempts, auth.userId);
-  if (!result) return fail("ارسال مجدد مجاز نیست یا هنوز دو دقیقه از تلاش قبلی نگذشته است.", 409);
+  if (!result) return fail("پیام در حال ارسال است، اطلاعات اولیه آن قابل استفاده نیست یا وضعیت پیام تغییر کرده است. گزارش را به‌روزرسانی کنید.", 409);
   return ok(result);
 }
 

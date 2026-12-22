@@ -9,6 +9,7 @@ const BusinessSmsEventSchema = new mongoose.Schema(
     bodyId: { type: Number, default: null },
     destination: { type: String, required: true, select: false },
     args: { type: [String], default: [], select: false },
+    sensitive: { type: Boolean, default: false },
     status: {
       type: String,
       enum: ["pending", "sending", "sent", "delivered", "failed", "unknown"],
@@ -35,6 +36,9 @@ const BusinessSmsEventSchema = new mongoose.Schema(
       providerId: String,
       errorCode: String,
       actorId: String,
+      deliveryStatus: String,
+      deliveryCheckedAt: Date,
+      deliveredAt: Date,
     }],
   },
   { timestamps: true },

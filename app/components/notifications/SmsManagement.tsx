@@ -24,12 +24,14 @@ const typeText = (type: string) => types[type] || type;
 type Attempt = {
   number: number; startedAt: string; finishedAt?: string; status: string;
   providerId?: string; errorCode?: string; providerStatus?: number;
+  deliveryStatus?: string; deliveryCheckedAt?: string; deliveredAt?: string;
 };
 type Sms = {
   id: string; mobile: string; name: string; type: string; template: number | null;
   entity: string; entityId: string; status: string; attempts: number; createdAt: string;
   sentAt?: string; attemptedAt?: string; providerId?: string; providerStatus?: number;
-  errorCode?: string; deliveredAt?: string; deliveryCheckedAt?: string; history: Attempt[]; canRetry: boolean;
+  errorCode?: string; deliveredAt?: string; deliveryCheckedAt?: string; history: Attempt[];
+  hasOriginalPayload: boolean; canRetry: boolean;
 };
 type Report = {
   items: Sms[]; page: number; pages: number; total: number; successful: number; failed: number;
@@ -75,7 +77,11 @@ export default function SmsManagement() {
 
   async function act(item: Sms, retry: boolean) {
     if (busy) return;
-    if (retry && !window.confirm(`ارسال مجدد پیامک به ${item.mobile} تأیید می‌شود؟`)) return;
+    if (retry) {
+      const duplicateNotice = ["sent", "delivered", "unknown"].includes(item.status)
+        ? "\nممکن است گیرنده این پیامک را قبلاً دریافت کرده باشد." : "";
+      if (!window.confirm(`همان پیامک قبلی دوباره به ${item.mobile} ارسال شود؟${duplicateNotice}`)) return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -125,6 +131,9 @@ export default function SmsManagement() {
           <span>{date(item.createdAt)}</span>
           <span className={item.status === "failed" ? "font-bold text-rose-700" : "font-bold text-slate-700"}>{labels[item.status] || item.status} · {item.attempts.toLocaleString("fa-IR")} تلاش</span>
         </button>
+        {item.hasOriginalPayload && <div className="mt-3 flex justify-end">
+          <button type="button" disabled={busy || loading || !item.canRetry} onClick={() => void act(item, true)} className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">ارسال مجدد</button>
+        </div>}
         {active === item.id && <div className="mt-3 space-y-3 border-t pt-3 text-sm">
           <dl className="grid gap-2 sm:grid-cols-2">
             <div>الگو: {item.type === "OTP" ? "کد تأیید (محرمانه)" : item.template ?? "—"}</div>
@@ -139,13 +148,14 @@ export default function SmsManagement() {
           {item.history.length > 0 && <div className="space-y-1 rounded-xl bg-slate-50 p-3">
             <h3 className="mb-2 font-bold">تاریخچه تلاش‌ها</h3>
             {item.history.map(attempt => <p key={attempt.number}>تلاش {attempt.number.toLocaleString("fa-IR")} · {date(attempt.startedAt)} · {labels[attempt.status] || attempt.status}
-              {attempt.finishedAt && ` · ${date(attempt.finishedAt)}`}{attempt.providerId && ` · ${attempt.providerId}`}{attempt.errorCode && ` · ${errorText(attempt.errorCode)}`}</p>)}
+              {attempt.finishedAt && ` · ${date(attempt.finishedAt)}`}{attempt.providerId && ` · ${attempt.providerId}`}{attempt.errorCode && ` · ${errorText(attempt.errorCode)}`}
+              {attempt.deliveryStatus && ` · استعلام: ${labels[attempt.deliveryStatus] || attempt.deliveryStatus}`}{attempt.deliveryCheckedAt && ` · ${date(attempt.deliveryCheckedAt)}`}</p>)}
           </div>}
           <div className="flex flex-wrap gap-2">
-            {item.canRetry && <button type="button" disabled={busy || loading} onClick={() => void act(item, true)} className="rounded-xl bg-indigo-600 px-4 py-2 font-bold text-white disabled:opacity-50">ارسال مجدد</button>}
             {item.providerId && report.deliveryAvailable && ["sent", "unknown"].includes(item.status) && <button type="button" disabled={busy || loading} onClick={() => void act(item, false)} className="rounded-xl border px-4 py-2 font-bold disabled:opacity-50">استعلام وضعیت تحویل</button>}
           </div>
-          {item.status === "unknown" && <p className="text-amber-800">نتیجه ارسال نامشخص است. ارسال مجدد مجاز نیست.</p>}
+          {item.status === "unknown" && <p className="text-amber-800">نتیجه ارسال قبلی نامشخص است و گیرنده ممکن است پیامک را دریافت کرده باشد.</p>}
+          {!item.hasOriginalPayload && <p className="text-slate-500">{item.type === "OTP" ? "ارسال مجدد کد تأیید قدیمی غیرفعال است." : "اطلاعات لازم برای ارسال دوباره همان پیامک موجود نیست."}</p>}
         </div>}
       </article>)}
     </div>
