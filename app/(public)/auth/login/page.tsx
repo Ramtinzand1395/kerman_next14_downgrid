@@ -414,7 +414,11 @@ export default function LoginWithOtp() {
         }),
       );
 
-      toast.success("کد تأیید ارسال شد؛ پیامک خود را بررسی کنید.");
+      if (result.deliveryUncertain) {
+        toast.info("درخواست کد ثبت شد؛ در صورت دریافت پیامک، کد تأیید را وارد کنید.");
+      } else {
+        toast.success("کد تأیید ارسال شد؛ پیامک خود را بررسی کنید.");
+      }
     } catch (err) {
       console.log(err);
       toast.error("کد تأیید ارسال نشد؛ اتصال اینترنت را بررسی و دوباره تلاش کنید.");
