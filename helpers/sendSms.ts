@@ -16,7 +16,7 @@ import { randomUUID } from "node:crypto";
 import { deliverBusinessSms } from "@/lib/sms/business";
 
 export type SendOtpResult =
-  | { success: true; otpId: string }
+  | { success: true; otpId: string; deliveryUncertain?: boolean }
   | {
       success: false;
       error: string;
@@ -106,6 +106,7 @@ export async function sendOtpToUser(
       createdAt: new Date(),
     });
 
+    let deliveryUncertain = false;
     try {
       const result = await deliverBusinessSms({
         eventKey: `OTP:${otpDoc._id}`,
@@ -117,7 +118,13 @@ export async function sendOtpToUser(
         to: mobile,
         args: [otp],
       });
-      if (result.state !== "sent") throw new Error("ارسال کد تأیید موفق نبود. دوباره تلاش کنید.");
+      // A successful HTTP response may lack a parseable receipt even when the SMS arrives.
+      // Preserve the challenge only in this confirmed response class; the OTP still must be verified.
+      deliveryUncertain = result.state === "unknown" && result.errorCode === "PROVIDER_UNCERTAIN" &&
+        result.providerStatus !== null && result.providerStatus >= 200 && result.providerStatus < 300;
+      if (result.state !== "sent" && !deliveryUncertain) {
+        throw new Error("ارسال کد تأیید موفق نبود. دوباره تلاش کنید.");
+      }
     } catch (smsErr) {
       // در صورت خطای سرویس پیامک، OTP ساخته‌شده پاک شده و قفل Rate Limit آزاد می‌شود تا کاربر بی‌دلیل ۲ دقیقه قفل نشود
       await Otp.deleteOne({ _id: otpDoc._id }).catch(() => {});
@@ -125,7 +132,7 @@ export async function sendOtpToUser(
       throw smsErr;
     }
 
-    // ثبت نهایی ارسال موفق در Rate Limiter
+    // Count accepted and uncertain 2xx attempts alike to prevent resend abuse.
     await commitOtpSlot(slot).catch((err) => {
       console.error("[RateLimit] Failed to commit slot:", err);
     });
@@ -133,6 +140,7 @@ export async function sendOtpToUser(
     return {
       success: true,
       otpId: otpDoc._id.toString(),
+      ...(deliveryUncertain ? { deliveryUncertain: true } : {}),
     };
   } catch (error: any) {
     // در صورتی که قبل از sendSMS خطایی رخ داده باشد، قفل رزرو آزاد شود

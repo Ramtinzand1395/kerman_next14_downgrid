@@ -128,3 +128,70 @@ test("OTP arguments are never written to the business SMS record", async () => {
   assert.equal(writes[1].filter.attempts, 0);
   assert.equal(writes[2].update.$set.retryable, false);
 });
+
+test("OTP preserves and rate-limits an uncertain successful HTTP response, but rejects failed sends", async () => {
+  const code = ts.transpileModule(readFileSync(new URL("./helpers/sendSms.ts", import.meta.url), "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+  }).outputText;
+  const cases = [
+    { state: "sent", providerStatus: 200, errorCode: null, accepted: true },
+    { state: "unknown", providerStatus: 200, errorCode: "PROVIDER_UNCERTAIN", accepted: true, uncertain: true },
+    { state: "unknown", providerStatus: 202, errorCode: "PROVIDER_UNCERTAIN", accepted: true, uncertain: true },
+    { state: "failed", providerStatus: 200, errorCode: "PROVIDER_REJECTED", accepted: false },
+    { state: "unknown", providerStatus: 503, errorCode: "PROVIDER_UNCERTAIN", accepted: false },
+    { state: "unknown", providerStatus: null, errorCode: "PROVIDER_UNREACHABLE", accepted: false },
+    { state: "pending", providerStatus: null, errorCode: null, accepted: false },
+  ];
+  for (const scenario of cases) {
+    const calls = [];
+    const id = "a".repeat(24);
+    const slot = {};
+    let challenge;
+    const service = { exports: {} };
+    const mocks = {
+      "@/lib/mongodb": async () => {},
+      "@/lib/loyalty/referral.policy": {
+        normalizeReferralCode: value => value,
+        referralCodeForSignupOtp: () => undefined,
+      },
+      "@/lib/rateLimit/otpRateLimit": {
+        reserveOtpSlot: async () => { calls.push("reserve"); return slot; },
+        commitOtpSlot: async value => { assert.equal(value, slot); calls.push("commit"); },
+        rollbackOtpSlot: async value => { assert.equal(value, slot); calls.push("rollback"); },
+      },
+      "@/model/Otp": {
+        deleteMany: async () => { calls.push("deleteOld"); },
+        create: async value => { challenge = value; calls.push("create"); return { _id: id }; },
+        deleteOne: async filter => { assert.equal(filter._id, id); calls.push("deleteNew"); },
+      },
+      "@/model/User": { findOne: () => ({ select: () => ({ lean: async () => null }) }) },
+      "node:crypto": { randomUUID: () => "signup-intent" },
+      "@/lib/sms/business": {
+        deliverBusinessSms: async input => {
+          assert.deepEqual(input.args, [challenge.otp]);
+          assert.equal(input.sensitive, true);
+          calls.push("send");
+          return scenario;
+        },
+      },
+    };
+    new Function("require", "module", "exports", code)(name => {
+      if (!(name in mocks)) throw new Error(name);
+      return mocks[name];
+    }, service, service.exports);
+    const result = await service.exports.sendOtpToUser("09123456789");
+    assert.equal(result.success, scenario.accepted, JSON.stringify(scenario));
+    assert.deepEqual(calls.slice(0, 4), ["reserve", "deleteOld", "create", "send"]);
+    assert.match(challenge.otp, /^\d{5}$/);
+    if (scenario.accepted) {
+      assert.equal(result.otpId, id);
+      assert.equal(Boolean(result.deliveryUncertain), Boolean(scenario.uncertain));
+      assert.deepEqual(calls.slice(4), ["commit"]);
+    } else {
+      assert.equal(result.otpId, undefined);
+      assert.ok(calls.includes("deleteNew"));
+      assert.ok(calls.includes("rollback"));
+      assert.ok(!calls.includes("commit"));
+    }
+  }
+});
