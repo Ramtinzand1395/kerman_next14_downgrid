@@ -20,7 +20,11 @@ const range = dates.resolveReportRange({range: 'last7'}, new Date('2026-11-06T12
 function reportModule(appointmentModel) {
   const models = Object.fromEntries(['Order', 'StoreOrder', 'Appointment', 'Product', 'User', 'VisitReward',
     'Loyalty Club/Referral', 'Loyalty Club/WalletTransaction'].map(name => [`@/model/${name}`, { __esModule: true, default: name === 'Appointment' ? appointmentModel : {} }]));
-  return load('./lib/dashboard-report.ts', {...models, '@/lib/dashboard-date-range': dates});
+  return load('./lib/dashboard-report.ts', {
+    ...models,
+    '@/lib/dashboard-date-range': dates,
+    '@/lib/product-inventory': load('./lib/product-inventory.ts'),
+  });
 }
 
 test('service receipts are bucketed by payment date and exposed separately from quotations', async () => {
