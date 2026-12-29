@@ -56,6 +56,8 @@ export async function GET(req: Request) {
   const yaldaSmsVip = searchParams.get("campaign") === YALDA_SMS_CAMPAIGN;
 
   const filter: Record<string, unknown> = {};
+  const customer = searchParams.get("customer");
+  if (customer && /^[a-f0-9]{24}$/.test(customer)) filter._id = customer;
   if (role) filter.role = role;
   if (yaldaSmsVip) filter.yaldaSmsVipJoinedAt = { $exists: true };
   if (query) {

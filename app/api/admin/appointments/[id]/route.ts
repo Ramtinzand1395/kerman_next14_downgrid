@@ -673,8 +673,9 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       eventKey: `COURIER_STATUS:${current._id}:${nextCourierStatus}`,
     }).catch(() => {});
 
-    if (nextCourierStatus === "returning" || nextCourierStatus === "delivered") {
+    if (nextCourierStatus === "scheduled" || nextCourierStatus === "returning" || nextCourierStatus === "delivered") {
       const bodyIdByStatus = {
+        scheduled: 636132,
         returning: Number(process.env.APPOINTMENT_SMS_HANDED_TO_COURIER_BODY_ID) || undefined,
         delivered: Number(process.env.APPOINTMENT_SMS_DELIVERED_BODY_ID) || undefined,
       };
@@ -685,7 +686,9 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
         entityId: current._id.toString(),
         bodyId: bodyIdByStatus[nextCourierStatus],
         to: current.phone,
-        args: [updated.storeOrderDeliveryCode ?? current.trackingCode],
+        args: nextCourierStatus === "scheduled"
+          ? [updated.customerName?.trim() || current.customerName?.trim() || "مشتری"]
+          : [updated.storeOrderDeliveryCode ?? current.trackingCode],
       }).catch(() => null);
     }
   }

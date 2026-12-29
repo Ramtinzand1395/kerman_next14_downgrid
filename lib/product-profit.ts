@@ -1,3 +1,5 @@
+import { recordedStoreUnits } from "./product-inventory.ts";
+
 type PurchasePrices = ReadonlyMap<string, number> | Record<string, number>;
 
 type ProductCost = {
@@ -10,6 +12,7 @@ type InventoryLine = {
   price: number;
   discountPrice?: number | null;
   stock?: number;
+  storeStock?: number | null;
   isActive?: boolean;
 };
 
@@ -42,6 +45,7 @@ export function summarizeProductInventory(product: InventoryProduct) {
   for (const line of lines) {
     const purchasePrice = getPurchasePrice(product, multi ? line._id : undefined);
     if (purchasePrice === null) missingPurchasePrice = true;
+
     if (line.isActive === false) continue;
 
     const quantity = Number(line.stock || 0);
@@ -69,6 +73,7 @@ export function summarizeInventory(products: Iterable<InventoryProduct>) {
     knownInventoryProfit: 0,
     missingPurchasePriceProducts: 0,
     inventoryValue: 0,
+    totalUnits: 0,
     lowStockProducts: 0,
   };
   for (const product of products) {
@@ -76,7 +81,10 @@ export function summarizeInventory(products: Iterable<InventoryProduct>) {
     totals.knownInventoryProfit += row.inventoryProfit ?? 0;
     if (row.missingPurchasePrice) totals.missingPurchasePriceProducts++;
     totals.inventoryValue += row.inventoryValue;
-    if (row.stock < 5) totals.lowStockProducts++;
+    const units = recordedStoreUnits(product);
+    if (units === null) continue;
+    totals.totalUnits += units;
+    if (units > 0 && units < 2) totals.lowStockProducts++;
   }
   return totals;
 }

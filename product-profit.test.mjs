@@ -76,8 +76,23 @@ test("inventory uses discounted variant prices and quantities, and excludes inco
     { productType: "multi", variants: [{ _id: "a", stock: 2 }] },
   ]);
   assert.equal(legacy.inventoryValue, 600);
-  assert.equal(legacy.lowStockProducts, 1);
+  assert.equal(legacy.lowStockProducts, 0);
   assert.equal(legacy.missingPurchasePriceProducts, 2);
+});
+
+test("store totals and low stock use recorded store counts, including inactive variants", () => {
+  const result = summarizeInventory([
+    { price: 100, stock: 10, storeStock: 1 },
+    { price: 100, stock: 1, storeStock: 0 },
+    { price: 100, stock: 1, storeStock: 2 },
+    { price: 100, stock: 1 },
+    { price: 100, productType: "multi", variants: [
+      { price: 100, stock: 0, storeStock: 1 },
+      { price: 100, stock: 0, storeStock: 3, isActive: false },
+    ] },
+  ]);
+  assert.equal(result.totalUnits, 7);
+  assert.equal(result.lowStockProducts, 1);
 });
 
 test("sales use historical costs, net merchandise revenue and full quantities", () => {

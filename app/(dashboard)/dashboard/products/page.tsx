@@ -24,7 +24,7 @@ import { formatPrice } from "@/helpers/Price";
 import StatsCard from "../components/StatsCard";
 import AddProductDrawer from "../components/drawers/AddProductDrawer";
 import InventoryQuickEdit from "../components/modals/InventoryQuickEdit";
-import { getProductOnlineStock, getProductWarehouseStock } from "@/lib/product-inventory";
+import { getProductOnlineStock, recordedStoreUnits } from "@/lib/product-inventory";
 
 type AdminProduct = Product & {
   purchasePrice: number | null;
@@ -45,6 +45,7 @@ type ProductList = {
   page: number;
   totalPages: number;
   total: number;
+  totalUnits: number;
 };
 
 type ProductRequest = {
@@ -76,6 +77,7 @@ export default function ProductsPage() {
 
   const [stats, setStats] = useState({
     total: 0,
+    totalUnits: 0,
     value: 0,
     lowStock: 0,
     knownInventoryProfit: 0,
@@ -210,7 +212,8 @@ export default function ProductsPage() {
     refreshProducts();
   };
 
-  const stockBadge = (stock: number) => {
+  const stockBadge = (stock: number | null) => {
+    if (stock === null) return <span>ثبت نشده</span>;
     if (!(stock > 0))
       return (
         <span className="rounded-full bg-red-100 px-2.5 py-1 text-xs font-medium text-red-700">
@@ -218,7 +221,7 @@ export default function ProductsPage() {
         </span>
       );
 
-    if (stock < 10)
+    if (stock < 2)
       return (
         <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-medium text-amber-700">
           موجودی کم
@@ -281,7 +284,7 @@ export default function ProductsPage() {
           </div>
         </section>
 
-        <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
           <StatsCard
             title="کل محصولات"
             value={new Intl.NumberFormat("fa-IR").format(stats.total)}
@@ -289,7 +292,13 @@ export default function ProductsPage() {
             color="blue"
           />
           <StatsCard
-            title="ارزش موجودی"
+            title="کل موجودی فروشگاه"
+            value={stats.totalUnits?.toLocaleString("fa-IR") ?? "—"}
+            icon={Package}
+            color="blue"
+          />
+          <StatsCard
+            title="ارزش موجودی فروشگاه"
             value={`${formatPrice(stats.value)} تومان`}
             icon={DollarSign}
             color="green"
@@ -385,7 +394,7 @@ export default function ProductsPage() {
                 >
                   <option value="all">همه موجودی‌ها</option>
                   <option value="in">موجود در فروشگاه</option>
-                  <option value="low">موجودی کم در فروشگاه (۱ تا ۹ عدد)</option>
+                  <option value="low">موجودی کم در فروشگاه (۱ عدد)</option>
                   <option value="out">ناموجود در فروشگاه</option>
                   <option value="online-out">ناموجود آنلاین</option>
                   <option value="warehouse-only">موجود در فروشگاه، ناموجود آنلاین</option>
@@ -520,7 +529,7 @@ export default function ProductsPage() {
                         </td>
 
                         <td className="px-4 py-3">
-                          {stockBadge(getProductOnlineStock(product))}
+                          {stockBadge(recordedStoreUnits(product))}
                         </td>
 
                         <td className="px-4 py-3 font-semibold text-slate-900">
@@ -545,7 +554,7 @@ export default function ProductsPage() {
                             : `${formatPrice(product.inventoryProfit)} تومان`}
                         </td>
                         <td className="px-4 py-3 text-slate-600">
-                          {getProductWarehouseStock(product)} عدد
+                          {recordedStoreUnits(product) ?? "—"} عدد
                         </td>
                         <td className="px-4 py-3 text-slate-600">
                           <span>{getProductOnlineStock(product)} عدد</span>

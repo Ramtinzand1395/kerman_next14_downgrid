@@ -69,8 +69,15 @@ export default function CartPage({ shippingSettings, service, invalidService }: 
   const serviceId = service?.id;
   useEffect(() => {
     try {
-      if (serviceId) sessionStorage.setItem(serviceCartKey, serviceId);
-      else if (invalidService) sessionStorage.removeItem(serviceCartKey);
+      if (serviceId) {
+        const previous = sessionStorage.getItem(serviceCartKey);
+        sessionStorage.setItem(serviceCartKey, serviceId);
+        if (previous !== serviceId) window.dispatchEvent(new CustomEvent("shop:service-change", { detail: true }));
+      }
+      else if (invalidService) {
+        sessionStorage.removeItem(serviceCartKey);
+        window.dispatchEvent(new Event("shop:service-change"));
+      }
       else {
         const saved = sessionStorage.getItem(serviceCartKey);
         if (saved && /^[a-f0-9]{24}$/.test(saved)) router.replace(serviceCheckoutPath(saved));
@@ -385,7 +392,10 @@ export default function CartPage({ shippingSettings, service, invalidService }: 
               {hasItems && (
                 <div className="space-y-4">
                   {service && <ServiceCartItem key={service.id} service={service} remove={() => {
-                    try { sessionStorage.removeItem(serviceCartKey); } catch { /* The cart URL retains the selection when storage is disabled. */ }
+                    try {
+                      sessionStorage.removeItem(serviceCartKey);
+                      window.dispatchEvent(new Event("shop:service-change"));
+                    } catch { /* The cart URL retains the selection when storage is disabled. */ }
                     router.replace("/cart?step=1", { scroll: false });
                   }} />}
                   {cart.map((item, index) => (

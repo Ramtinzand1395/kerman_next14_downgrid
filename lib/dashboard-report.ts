@@ -1,3 +1,4 @@
+import { recordedStoreUnitsExpression } from "@/lib/product-inventory";
 import Order from "@/model/Order";
 import StoreOrder from "@/model/StoreOrder";
 import Appointment from "@/model/Appointment";
@@ -442,18 +443,8 @@ export async function loadOverviewSection(range: ReportRange) {
     User.countDocuments(),
     Product.countDocuments(),
     Product.aggregate([
-      {
-        $project: {
-          units: {
-            $cond: [
-              { $eq: ["$productType", "multi"] },
-              { $sum: { $map: { input: { $ifNull: ["$variants", []] }, as: "variant", in: { $ifNull: ["$$variant.stock", 0] } } } },
-              { $ifNull: ["$stock", 0] },
-            ],
-          },
-        },
-      },
-      { $group: { _id: null, units: { $sum: "$units" } } },
+      { $match: { deletedAt: null } },
+      { $group: { _id: null, units: { $sum: recordedStoreUnitsExpression() } } },
     ]),
     User.countDocuments({
       storeOrderPendingSignup: { $ne: true },
@@ -472,7 +463,7 @@ export async function loadOverviewSection(range: ReportRange) {
     },
     rangeCounts: { usersCreated, productsCreated },
     definitions: {
-      totalInventoryUnits: "جمع Product.stock برای محصول تک‌مدلی و variants.stock برای محصول چندمدلی.",
+      totalInventoryUnits: "جمع موجودی ثبت‌شدهٔ فروشگاه برای محصولات حذف‌نشده، با احتساب همهٔ مدل‌ها.",
       rangeCounts: "رکوردهای User و Product ایجادشده در بازه بر اساس createdAt.",
     },
   };

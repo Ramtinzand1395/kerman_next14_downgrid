@@ -400,6 +400,11 @@ export async function GET(req: NextRequest) {
         }
       }
 
+      // Only record verified orders. Do not block the payment response on reporting.
+      void import("@/lib/store-activity").then(({ recordConversion }) =>
+        recordConversion(temp.userId, order._id, temp.items)
+      ).catch(() => console.warn("[store-activity] conversion unavailable"));
+
       await onSuccessfulPurchase({
         userId: String(temp.userId),
         orderId: order._id.toString(),

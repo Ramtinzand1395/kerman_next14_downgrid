@@ -76,8 +76,8 @@ const BasicInfoFields = ({
   const variantSummary = useMemo(() => {
     const activeVariants = variants.filter((v) => v.isActive !== false);
     const activeCount = activeVariants.length;
-    const totalStock = activeVariants.reduce(
-      (sum, v) => sum + (Number(v.stock) || 0),
+    const totalStock = variants.reduce(
+      (sum, v) => sum + (Number(v.storeStock) || 0),
       0,
     );
 
@@ -433,7 +433,7 @@ const BasicInfoFields = ({
               </strong>
             </div>
             <div className="flex flex-col">
-              <span className="text-slate-500">موجودی کل انبار:</span>
+              <span className="text-slate-500">موجودی کل فروشگاه:</span>
               <strong className="text-sm text-emerald-400 mt-0.5">
                 {toPersianDigits(variantSummary.totalStock)} عدد موجود
               </strong>

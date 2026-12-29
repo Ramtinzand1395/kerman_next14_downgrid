@@ -114,3 +114,31 @@ export function productWarehouseStockExpression() {
     storeStockExpression(),
   ] };
 }
+
+// Admin reports use recorded shop counts only. Unset inventory is unknown.
+export function recordedStoreUnits(product: ProductInventory): number | null {
+  if (product.productType !== "multi") return product.storeStock ?? null;
+  const variants = product.variants ?? [];
+  if (!variants.length || variants.some(item => item.storeStock == null)) return null;
+  return variants.reduce((sum, item) => sum + (item.storeStock ?? 0), 0);
+}
+
+export function recordedStoreUnitsExpression() {
+  const values = { $ifNull: ["$variants", []] };
+  return {
+    $cond: [
+      { $eq: ["$productType", "multi"] },
+      { $cond: [
+        { $and: [
+          { $gt: [{ $size: values }, 0] },
+          { $allElementsTrue: [{ $map: {
+            input: values, as: "variant", in: { $isNumber: "$$variant.storeStock" },
+          } }] },
+        ] },
+        { $sum: "$variants.storeStock" },
+        null,
+      ] },
+      { $ifNull: ["$storeStock", null] },
+    ],
+  };
+}

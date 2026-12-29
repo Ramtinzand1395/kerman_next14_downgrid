@@ -57,6 +57,8 @@ export async function smsProductOrderPaid(order: {
   trackingCode?: string | null;
   finalPrice: number;
   paymentStatus?: string | null;
+  paymentGateway?: string | null;
+  walletReservationId?: unknown;
   paymentRefId?: number | string | null;
   buyerSnapshot?: { mobile?: string | null } | null;
 }) {
@@ -64,8 +66,9 @@ export async function smsProductOrderPaid(order: {
   const to = order.buyerSnapshot?.mobile?.trim();
   if (!validMobile(to)) return null;
   const orderId = String(order._id);
-  const ref = order.paymentRefId == null ? "" : String(order.paymentRefId);
-  // The approved template requires a genuine payment reference; do not invent one for wallet payments.
+  // A settled wallet debit is traceable by its checkout reservation, without a gateway ref.
+  const reference = order.paymentGateway === "wallet" ? order.walletReservationId : order.paymentRefId;
+  const ref = String(reference ?? "").trim();
   if (!ref) return null;
   return deliverBusinessSms({
     eventKey: `PRODUCT_ORDER_PAID:${orderId}`,

@@ -6,6 +6,7 @@ import "react-loading-skeleton/dist/skeleton.css";
 import localFont from "next/font/local";
 import Script from "next/script";
 import { ToastContainer } from "react-toastify";
+import StoreMonitor from "./StoreMonitor";
 import AuthProvider from "../AuthProvider";
 import Navbar from "./(navbar)/Navbar";
 import CampaignProvider from "@/app/components/campaigns/CampaignProvider";
@@ -126,6 +127,7 @@ export default async function RootLayout({
         {/* Client-side wrappers (Auth, Navbar, Footer, Toast) are loaded dynamically */}
         <AuthProvider>
         <NavigationProvider>
+          <StoreMonitor />
           <Suspense fallback={null}><NavigationScroll /></Suspense>
           <CampaignProvider initial={campaign}>
           <CampaignTopBar />

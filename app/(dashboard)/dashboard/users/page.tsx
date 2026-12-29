@@ -77,6 +77,11 @@ export default function UsersPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [query, setQuery] = useState("");
+  const [customer, setCustomer] = useState<string | null>(null);
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get("customer");
+    setCustomer(id && /^[a-f0-9]{24}$/.test(id) ? id : "");
+  }, []);
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [roleFilter, setRoleFilter] = useState<"all" | User["role"]>("all");
   const [summary, setSummary] = useState<Summary>(emptySummary);
@@ -90,6 +95,7 @@ export default function UsersPage() {
   }, [query]);
 
   useEffect(() => {
+    if (customer === null) return;
     const controller = new AbortController();
 
     const fetchUsers = async () => {
@@ -100,7 +106,8 @@ export default function UsersPage() {
           page: String(page),
           limit: "12",
         });
-        if (debouncedQuery) params.set("query", debouncedQuery);
+        if (customer) params.set("customer", customer);
+        else if (debouncedQuery) params.set("query", debouncedQuery);
         if (roleFilter !== "all") params.set("role", roleFilter);
 
         const res = await fetch(`/api/admin/user?${params.toString()}`, {
@@ -129,7 +136,7 @@ export default function UsersPage() {
 
     fetchUsers();
     return () => controller.abort();
-  }, [debouncedQuery, page, roleFilter]);
+  }, [debouncedQuery, page, roleFilter, customer]);
 
   const overview = useMemo(() => {
     return [
@@ -211,9 +218,18 @@ export default function UsersPage() {
 
       <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm md:p-5">
         <div className="grid gap-3 md:grid-cols-3">
+          {customer && (
+            <button type="button" className="font-bold text-teal-700" onClick={() => {
+              window.history.replaceState(null, "", "/dashboard/users");
+              setCustomer("");
+              setPage(1);
+            }}>همه کاربران</button>
+          )}
           <input
             value={query}
             onChange={(event) => {
+              if (customer) window.history.replaceState(null, "", "/dashboard/users");
+              setCustomer("");
               setQuery(event.target.value);
               setPage(1);
             }}

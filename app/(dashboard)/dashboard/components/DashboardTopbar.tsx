@@ -1,22 +1,30 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 import { CalendarDays, LayoutDashboard, Moon, Sun } from "lucide-react";
 import NotificationBell from "@/app/components/notifications/NotificationBell";
 
 const pageTitles: Record<string, string> = {
-  "/dashboard": "نمای کلی داشبورد",
-  "/dashboard/products": "مدیریت محصولات",
-  "/dashboard/orders": "سفارشات فروشگاه",
-  "/dashboard/store-order": "سفارشات دستی",
-  "/dashboard/users": "مدیریت کاربران",
-  "/dashboard/notifications": "مرکز اعلان‌ها",
-  "/dashboard/appointments": "مدیریت نوبت‌ها",
-  "/dashboard/blogs": "مدیریت وبلاگ",
+  "/dashboard": "نمای کلی",
+  "/dashboard/products": "فهرست محصولات",
+  "/dashboard/orders": "سفارش‌های محصول",
+  "/dashboard/store-order": "سفارش‌های دستی",
+  "/dashboard/users": "کاربران",
+  "/dashboard/notifications": "اعلان‌ها",
+  "/dashboard/appointments": "نوبت‌ها",
+  "/dashboard/blogs": "وبلاگ",
   "/dashboard/pos-sales": "فروش‌های صندوق",
-  "/dashboard/loyalty": "باشگاه مشتریان",
+  "/dashboard/loyalty": "باشگاه و کیف پول",
   "/dashboard/shipping": "تنظیمات ارسال",
+  "/dashboard/campaigns": "کمپین‌ها",
+  "/dashboard/promotion-modals": "پیام‌های تبلیغاتی سایت",
+  "/dashboard/reviews": "نظرات",
+  "/dashboard/reviews/order": "نظرات سفارش",
+  "/dashboard/orders/accounts": "تحویل اکانت بازی",
+  "/dashboard/store-order/all-orders": "همه سفارش‌های دستی",
+  "/dashboard/store-order/all-gamelist": "آرشیو بازی‌ها",
+  "/dashboard/store-order/customers": "مشتریان سفارش‌های دستی",
 };
 
 export default function DashboardTopbar() {
@@ -41,17 +49,7 @@ export default function DashboardTopbar() {
     try { window.localStorage.setItem("kermanatari-admin-theme", next); } catch { /* storage unavailable */ }
   };
 
-  const title = useMemo(() => {
-    if (pathname.startsWith("/dashboard/store-order/all-orders")) {
-      return "همه سفارشات دستی";
-    }
-
-    if (pathname.startsWith("/dashboard/store-order/all-gamelist")) {
-      return "لیست بازی‌ها";
-    }
-
-    return pageTitles[pathname] || "پنل مدیریت";
-  }, [pathname]);
+  const title = pageTitles[pathname] || "پنل مدیریت";
 
   const today = new Intl.DateTimeFormat("fa-IR", {
     year: "numeric",
@@ -62,7 +60,7 @@ export default function DashboardTopbar() {
 
   return (
     <header className="dashboard-topbar">
-      <div className="flex min-w-0 items-center gap-3 pr-12 sm:pr-0">
+      <div className="flex min-w-0 items-center gap-3 pr-12 md:pr-0">
         <span aria-hidden="true" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-teal-100 bg-teal-50 text-teal-700">
           <LayoutDashboard className="h-5 w-5" />
         </span>

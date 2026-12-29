@@ -97,8 +97,14 @@ test('admin request pricing, pickup, completion and return match customer workfl
   assert.equal(h.redeemed,0,'initial price must not redeem the reward');
   assert.equal((await h.patch({status:'completed',baseAmount:800000})).status,409);
   assert.equal((await h.patch({courierStatus:'assigned'})).status,409);
+  h.current.customerName = "  علی رضایی  ";
   assert.equal((await h.patch({courierStatus:'scheduled'})).status,200);
+  const confirmations = () => h.messages.filter(message => message.bodyId === 636132);
+  assert.equal(confirmations().length, 1);
+  assert.equal(confirmations()[0].to, h.current.phone);
+  assert.deepEqual(confirmations()[0].args, ["علی رضایی"]);
   assert.equal((await h.patch({courierStatus:'assigned'})).status,200);
+  assert.equal(confirmations().length, 1);
   assert.equal((await h.patch({courierStatus:'returning'})).status,409);
   assert.equal((await h.patch({courierStatus:'at_store'})).status,409);
   assert.equal((await h.patch({courierStatus:'picked_up'})).status,200);

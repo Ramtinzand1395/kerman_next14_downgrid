@@ -585,6 +585,10 @@ const reportEffectsFailure = (error: unknown) => console.error(
 async function runHybridEffects(id: Types.ObjectId) {
   const attempt = await findAttempt(id);
   if (attempt?.status !== "completed" || attempt.effectsCompletedAt) return;
+  // Analytics runs outside settlement and cannot reject the purchase.
+  void import("./store-activity").then(({ recordConversion }) =>
+    recordConversion(attempt.user, id, attempt.snapshot.items, attempt.appointment)
+  ).catch(() => console.warn("[store-activity] conversion unavailable"));
   if (attempt.appointment) {
     const appointment = await Appointment.findOne({ _id: attempt.appointment, "payment.checkoutAttempt": id, "payment.status": "paid" })
       .select("trackingCode").lean();

@@ -4,7 +4,7 @@ import Category from "@/model/Category";
 import { isObjectIdOrHexString } from "mongoose";
 import { descendantIds } from "@/lib/catalog/category-seo";
 import { buildSearchPattern } from "@/lib/catalog/product-search";
-import { productOnlineStockExpression, productWarehouseStockExpression } from "@/lib/product-inventory";
+import { productOnlineStockExpression, recordedStoreUnitsExpression } from "@/lib/product-inventory";
 import { NextResponse } from "next/server";
 import Comment from "@/model/Comment";
 import {
@@ -88,11 +88,11 @@ export async function GET(req: Request) {
     }
   }
 
-  const storeStock = productWarehouseStockExpression();
+  const storeStock = recordedStoreUnitsExpression();
   const conditions = [
     ...(stock === "in" || stock === "low" || stock === "warehouse-only" ? [{ $gt: [storeStock, 0] }] : []),
-    ...(stock === "low" ? [{ $lt: [storeStock, 10] }] : []),
-    ...(stock === "out" ? [{ $lte: [storeStock, 0] }] : []),
+    ...(stock === "low" ? [{ $lt: [storeStock, 2] }] : []),
+    ...(stock === "out" ? [{ $eq: [storeStock, 0] }] : []),
     ...(onlineOut ? [{ $lte: [productOnlineStockExpression(), 0] }] : []),
     ...(searchParams.get("missingPurchasePrice") === "true" ? [missingPurchasePriceExpression] : []),
   ];
@@ -145,7 +145,7 @@ export async function GET(req: Request) {
 async function getProductStats() {
   const [products, comments, verifiedComments] = await Promise.all([
     Product.find({ deletedAt: null })
-      .select("price discountPrice stock productType variants purchasePrices")
+      .select("price discountPrice stock storeStock productType variants purchasePrices")
       .lean(),
     Comment.countDocuments(),
     Comment.countDocuments({ verified: false }),
@@ -153,6 +153,7 @@ async function getProductStats() {
   const inventory = summarizeInventory(products);
   return {
     total: products.length,
+    totalUnits: inventory.totalUnits,
     value: inventory.inventoryValue,
     lowStock: inventory.lowStockProducts,
     knownInventoryProfit: inventory.knownInventoryProfit,
