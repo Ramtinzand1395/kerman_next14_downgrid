@@ -29,6 +29,7 @@ function harness() {
     "@/lib/shipping": shipping, "@/model/StoreShippingSettings": model, "@/lib/mongodb": async () => {},
   });
   const route = load("./app/api/admin/shipping-settings/route.ts", {
+    "@/validations/shippingFee": load("./validations/shippingFee.ts"),
     "@/lib/shipping": shipping, "@/model/StoreShippingSettings": model, "@/lib/shippingSettings": settings,
     "@/lib/loyalty/api": {
       requireAdmin: async () => ({ userId: "a".repeat(24) }),
@@ -58,7 +59,7 @@ test("checkout shipping descriptions use the fee even if the caller supplied sta
 
 test("actual dashboard save/read roundtrip keeps the fee and generated copy synchronized", async () => {
   const h = harness();
-  for (const fee of [120000, 175000, 210000]) {
+  for (const fee of [0, 9, 90000, 120000, 175000, 210000]) {
     const body = structuredClone(shipping.DEFAULT_SHIPPING_SETTINGS);
     body.localDelivery.feeToman = fee;
     body.localDelivery.description = oldDescription;
@@ -75,9 +76,19 @@ test("actual dashboard save/read roundtrip keeps the fee and generated copy sync
   }
 });
 
+test("dashboard converts leading-zero decimal string and persists it", async () => {
+  const h = harness();
+  const body = structuredClone(shipping.DEFAULT_SHIPPING_SETTINGS);
+  body.localDelivery.feeToman = "09";
+  const result = await h.route.PATCH(new Request("https://example.test", { method:"PATCH", body:JSON.stringify(body) }));
+  assert.equal(result.status, 200);
+  assert.equal(h.stored.localDelivery.feeToman,9);
+  assert.equal((await (await h.route.GET()).json()).data.localDelivery.feeToman,9);
+});
+
 test("dashboard rejects invalid fees without writing and old orders retain their agreed fee", async () => {
   const h = harness();
-  for (const fee of [0, -1, 1.5, 100000001]) {
+  for (const fee of [-1, 1.5, 100000001, null, "", "invalid"]) {
     const body = structuredClone(shipping.DEFAULT_SHIPPING_SETTINGS);
     body.localDelivery.feeToman = fee;
     assert.equal((await h.route.PATCH(new Request("https://example.test", { method: "PATCH", body: JSON.stringify(body) }))).status, 422);
@@ -121,7 +132,7 @@ test("actual checkout shipping API and public policy page follow subsequent dash
     if (typeof element === "string" || typeof element === "number") return String(element);
     return element?.props ? visibleText(element.props.children) : "";
   }
-  for (const fee of [120000, 175000]) {
+  for (const fee of [120000, 0, 9, 90000, 175000]) {
     if (fee !== 120000) {
       const body = structuredClone(shipping.DEFAULT_SHIPPING_SETTINGS);
       body.localDelivery.feeToman = fee;

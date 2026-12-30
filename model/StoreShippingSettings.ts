@@ -8,7 +8,7 @@ const StoreShippingSettingsSchema = new mongoose.Schema(
     localDelivery: {
       dispatchTime: { type: String, default: DEFAULT_LOCAL_DISPATCH_TIME },
       enabled: { type: Boolean, default: true },
-      feeToman: { type: Number, default: DEFAULT_SHIPPING_SETTINGS.localDelivery.feeToman, min: 1 },
+      feeToman: { type: Number, default: DEFAULT_SHIPPING_SETTINGS.localDelivery.feeToman, min: 0, max: 100_000_000, validate: Number.isSafeInteger },
       title: { type: String, default: DEFAULT_SHIPPING_SETTINGS.localDelivery.title },
       description: {
         type: String,

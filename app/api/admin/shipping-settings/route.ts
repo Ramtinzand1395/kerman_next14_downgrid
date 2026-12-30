@@ -4,12 +4,14 @@ import StoreShippingSettings from "@/model/StoreShippingSettings";
 import { isValidIranDestination, SHIPPING_CLOCK_PATTERN } from "@/lib/shipping";
 import { getStoreShippingSettings, normalizeShippingSettings } from "@/lib/shippingSettings";
 
+import { shippingFee } from "@/validations/shippingFee";
+
 const text = z.string().trim().min(2).max(500);
 const schema = z.object({
   localDelivery: z.object({
     dispatchTime: z.string().regex(SHIPPING_CLOCK_PATTERN, "ساعت حرکت پیک معتبر نیست.").optional(),
     enabled: z.boolean(),
-    feeToman: z.number().int().min(1).max(100_000_000),
+    feeToman: shippingFee,
     title: text.max(100),
     description: z.string().trim().max(500).optional(),
   }),

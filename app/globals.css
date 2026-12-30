@@ -564,3 +564,64 @@ body:has(.landing-content-pending) > footer {
   color: #fff;
 }
 
+
+/* Storefront messages */
+.promo-strip {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 500;
+  line-height: 1.5;
+}
+.promo-strip button {
+  flex: none;
+  width: 40px;
+  color: inherit;
+}
+.promo-window {
+  display: flex;
+  align-items: center;
+  justify-content: safe center;
+  flex: 1;
+  min-width: 0;
+  direction: ltr;
+  overflow: auto hidden;
+  scrollbar-width: none;
+  color: inherit;
+}
+.promo-copy {
+  flex: none;
+  white-space: nowrap;
+  padding-inline: .75rem;
+}
+@keyframes promo-in {
+  from { opacity: 0; transform: translateY(-8px) scale(.99); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes promo-run {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100cqw); }
+}
+@keyframes promo-fade {
+  0%, 100% { opacity: .4; }
+  20%, 80% { opacity: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .promo-enter { animation: promo-in .32s ease-out; }
+  .promo-window:has(.promo-scroll) {
+    justify-content: flex-start;
+    overflow: hidden;
+    container-type: inline-size;
+  }
+  .promo-scroll { animation: promo-run linear infinite; }
+  .promo-fade { animation: promo-fade ease-in-out infinite; }
+  .promo-window:hover .promo-copy, .promo-window:focus-visible .promo-copy {
+    animation-play-state: paused;
+  }
+  .promo-strip button, .promo-enter a { transition: opacity .2s, background-color .2s; }
+  .promo-strip button:hover { background-color: #ffffff20; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .promo-control { display: none; }
+}

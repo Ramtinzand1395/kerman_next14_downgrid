@@ -1,12 +1,15 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { usePathname } from "next/navigation";
+import { useSession } from "next-auth/react";
+import { usePathname, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useCampaignClock } from "@/app/components/campaigns/CampaignProvider";
 import { campaignHref } from "@/app/components/campaigns/CampaignSurfaces";
 import { campaignStatus, eligibleCampaigns } from "@/lib/campaigns/policy";
 import type { PromotionOffer } from "@/lib/promotions/policy";
+import { pageOf } from "@/lib/promotions/policy";
+import PromotionSurface from "./PromotionSurface";
 import { createPromotionDisplayTracker } from "@/lib/promotions/session-display";
 
 const PromotionDialog = dynamic(() => import("./PromotionDialog"), { ssr: false });
@@ -17,6 +20,9 @@ const markFirstDisplay = createPromotionDisplayTracker(() => window.sessionStora
 export default function PromotionModalHost({ previewPath }: { previewPath?: string } = {}) {
   const actualPath = usePathname();
   const pathname = previewPath ?? actualPath;
+  const { data: session, status } = useSession();
+  const step = Number(useSearchParams().get("step"));
+  const page = pageOf(pathname, step);
   const blocked = /^\/(auth|checkout|payment)(\/|$)/.test(pathname)
     || /^\/my-profile\/game-orders\/[^/]+\/checkout\/?$/.test(pathname);
   const clock = useCampaignClock();
@@ -27,9 +33,6 @@ export default function PromotionModalHost({ previewPath }: { previewPath?: stri
     (!item.popup.paths.length || item.popup.paths.includes(pathname)),
   );
   const preview = clock?.preview ?? false;
-  const shown = useRef<string | null>(null);
-  const [offer, setOffer] = useState<PromotionOffer | null>(null);
-  const close = useCallback(() => setOffer(null), []);
 
   useEffect(() => {
     const media = window.matchMedia("(min-width: 768px)");
@@ -63,56 +66,108 @@ export default function PromotionModalHost({ previewPath }: { previewPath?: stri
     return () => window.clearTimeout(timeout);
   }, [campaign, pathname, preview]);
 
-  useEffect(() => {
-    shown.current = null;
-    setOffer(null);
-    if (blocked || campaign || preview) return;
-    const controller = new AbortController();
-    let disposed = false;
-    let requestNumber = 0;
-    async function refresh() {
-      const request = ++requestNumber;
-      try {
-        const response = await fetch("/api/promotions", { cache: "no-store", signal: controller.signal });
-        const data = response.ok ? await response.json() : { promotion: null };
-        const promotion: PromotionOffer | null = data.promotion ?? null;
-        if (disposed || request !== requestNumber) return;
-        if (!promotion || (promotion.expiresAt && Date.parse(promotion.expiresAt) <= Date.now())) {
-          setOffer(null); return;
-        }
-        if (shown.current === promotion.id) {
-          setOffer((current) => current?.id === promotion.id ? promotion : null); return;
-        }
-        if (!markFirstDisplay(promotion.id)) {
-          setOffer(null);
-          return;
-        }
-        shown.current = promotion.id;
-        setOffer(promotion);
-      } catch { if (!disposed && request === requestNumber) setOffer(null); }
-    }
-    const delay = window.setTimeout(() => { void refresh(); }, 800);
-    const onVisible = () => { if (document.visibilityState === "visible") void refresh(); };
-    document.addEventListener("visibilitychange", onVisible);
-    const onPageShow = (event: PageTransitionEvent) => { if (event.persisted) void refresh(); };
-    window.addEventListener("pageshow", onPageShow);
-    return () => {
-      disposed = true; controller.abort(); window.clearTimeout(delay);
-      document.removeEventListener("visibilitychange", onVisible);
-      window.removeEventListener("pageshow", onPageShow);
-    };
-  }, [blocked, campaign, preview]);
-
-  useEffect(() => {
-    if (!offer?.expiresAt) return;
-    const remaining = Date.parse(offer.expiresAt) - Date.now();
-    if (remaining <= 0) { close(); return; }
-    const timeout = window.setTimeout(close, Math.min(remaining, 2147483647));
-    return () => window.clearTimeout(timeout);
-  }, [offer, close]);
 
   if (campaign) return campaignOffer?.campaign?.id === campaign.id
     ? <PromotionDialog key={campaign.id} offer={campaignOffer} onClose={() => setCampaignOffer(null)} preview={preview} />
     : null;
-  return offer && !blocked && !preview ? <PromotionDialog offer={offer} onClose={close} /> : null;
+  if (status === "loading" || preview || /^\/(auth|payment)/.test(pathname)) return null;
+  const account = session?.user?.id ?? "guest";
+  return <PageMessage key={pathname + page + step + account} path={pathname} step={step} page={page} device={device} account={account} />;
+}
+
+const seenByAccount = new Map<string, Set<string>>();
+
+function send(offer: PromotionOffer, action: string) {
+  return fetch("/api/promotions", {
+    method: "POST", keepalive: true, headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ticket: offer.ticket, action }),
+  }).then(response => response.ok).catch(() => false);
+}
+
+function PageMessage({ path, step, page, device, account }: { path: string; step: number; page: string; device: string; account: string }) {
+  const [offer, setOffer] = useState<PromotionOffer | null>(null);
+  const active = useRef<PromotionOffer | null>(null);
+  const pending = useRef<Promise<boolean> | null>(null);
+  const viewed = useCallback(() => {
+    if (!offer || pending.current || document.hidden) return;
+    pending.current = send(offer, "view");
+  }, [offer]);
+
+  function finish(action: string) {
+    if (!offer) return;
+    viewed();
+    void pending.current?.then(ok => { if (ok) return send(offer, action); });
+    active.current = null;
+    setOffer(null);
+  }
+
+  useEffect(() => {
+    const seen = seenByAccount.get(account) ?? new Set<string>();
+    seenByAccount.set(account, seen);
+    const controller = new AbortController();
+    let timer: number;
+    let version = 0;
+    async function refresh() {
+      if (document.hidden) return;
+      const request = ++version;
+      window.clearTimeout(timer);
+      const skip = Array.from(seen).filter(id => id !== active.current?.id).slice(-100);
+      while (!controller.signal.aborted && request === version) {
+        try {
+          const params = new URLSearchParams({ path, step: String(Number.isInteger(step) && step > 0 && step <= 999 ? step : 0), page, device, skip: skip.join(",") });
+          const response = await fetch("/api/promotions?" + params, { cache: "no-store", signal: controller.signal });
+          const { promotion, retry }: { promotion: PromotionOffer | null; retry: number } = await response.json();
+          if (controller.signal.aborted || request !== version) return;
+          const schedule = (ms: number) => { timer = window.setTimeout(refresh, Math.max(1000, ms)); };
+          if (!promotion) {
+            active.current = null;
+            setOffer(null);
+            schedule(retry || 120000);
+            return;
+          }
+          const remaining = promotion.expiresAt ? Date.parse(promotion.expiresAt) - Date.now() : Infinity;
+          if (remaining <= 0) return;
+          if (active.current?.id !== promotion.id) {
+            if (!promotion.repeatMinutes && (seen.has(promotion.id) || !markFirstDisplay(account + ":" + promotion.id))) {
+              if (skip.length >= 100) return;
+              seen.add(promotion.id);
+              skip.push(promotion.id);
+              continue;
+            }
+            if (!promotion.repeatMinutes) seen.add(promotion.id);
+            pending.current = null;
+          }
+          if (!pending.current) {
+            active.current = promotion;
+            setOffer(promotion);
+          }
+          schedule(Math.min(retry || 120000, remaining));
+          return;
+        } catch { return; }
+      }
+    }
+    timer = window.setTimeout(refresh, 800);
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("pageshow", refresh);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("pageshow", refresh);
+    };
+  }, [page, device, account, path, step]);
+
+  useEffect(() => {
+    if (!offer?.expiresAt) return;
+    const remaining = Date.parse(offer.expiresAt) - Date.now();
+    if (remaining > 2147483647) return;
+    const timeout = window.setTimeout(() => {
+      active.current = null;
+      setOffer(null);
+    }, remaining);
+    return () => window.clearTimeout(timeout);
+  }, [offer]);
+
+  if (!offer) return null;
+  return <PromotionSurface offer={offer} view={viewed} close={() => finish("close")} click={() => finish("click")} />;
 }

@@ -33,22 +33,81 @@ test("active dashboard message is available to guests independently of coupon el
     ctaHref: "/products", dismissLabel: "Close", isActive: true, coupon: null };
   const records = [active, { ...active, _id: "disabled", isActive: false }];
   const chain = {
-    sort: () => chain, limit: () => chain, populate: () => chain,
+    sort: (order) => {
+      assert.deepEqual(order, { priority: -1, createdAt: -1 });
+      return chain;
+    }, limit: () => chain, populate: () => chain,
     lean: async () => records.filter((row) => row.isActive === true),
   };
-  const { GET } = loadApplication({
-    "next-auth": { getServerSession: async () => { throw new Error("Session unavailable"); } },
-    "next/server": { NextResponse: Response },
+  const events = [];
+  const history = [];
+  let browserCookie;
+  const { GET, POST } = loadApplication({
+    "@/lib/loyalty/api": { rateLimit: () => true },
+    "next-auth": { getServerSession: async () => null },
+    "next/server": { NextResponse: class extends Response {
+      cookies = { set(name, value) { browserCookie = name + "=" + value; } };
+      static json(data, options) { return new this(JSON.stringify(data), options); }
+    } },
     "@/lib/mongodb": async () => null,
-    "@/model/PromotionModal": { find(filter) { assert.deepEqual(filter, { isActive: true, deletedAt: null }); return chain; } },
+    "@/lib/promotions/policy": await import("./lib/promotions/policy.ts"),
+    "@/model/PromotionView": { find: () => ({ select: () => ({ lean: async () => history }) }),
+      updateOne: async (filter, update) => {
+        events.push({ filter, update });
+        return { modifiedCount: 1 };
+      } },
+    "@/model/Order": {},
+    "@/model/PromotionModal": { findOne: () => ({ lean: async () => active }), find(filter) {
+      assert.equal(filter.isActive, true);
+      assert.equal(filter.deletedAt, null);
+      assert.equal(filter.$and[0].$or[0].pages, "home");
+      return chain;
+    } },
     "@/model/Loyalty Club/Coupon": {},
     "@/model/Loyalty Club/CouponUsage": {},
   })("app/api/promotions/route");
-  const response = await GET();
+  const secret = process.env.NEXTAUTH_SECRET;
+  process.env.NEXTAUTH_SECRET = "test-only";
+  const request = new Request("https://example.test/api/promotions?page=home&device=mobile");
+  const response = await GET(request);
+  const forged = await POST(new Request(request.url, { method: "POST",
+    headers: { origin: "https://example.test", "content-type": "application/json" },
+    body: JSON.stringify({ action: "view", ticket: "fake" }) }));
+  assert.equal(forged.status,403);
+  const { promotion } = await response.clone().json();
+  for (const action of ["view", "click"]) {
+    const event = new Request(request.url, { method: "POST",
+      headers: { origin: "https://example.test", "content-type": "application/json", cookie: browserCookie },
+      body: JSON.stringify({ action, ticket: promotion.ticket }) });
+    assert.equal((await POST(event)).status, 204);
+  }
+  assert.equal(events.length, 2);
+  assert.equal(events[0].update.$inc.views,1);
+  assert.equal(events[0].update.$inc.mobile,1);
+  assert.equal(events[0].update.$inc["pages.home"],1);
+  assert.equal(events[1].filter.nonce,events[0].update.$set.nonce);
+  assert.equal(events[1].filter.clicked,false);
+  assert.equal(events[1].update.$inc.clicks,1);
+  const lower = { ...active, _id: "second" };
+  records.push(lower);
+  active.maxViews = 1;
+  history.push({promotion: active._id,views:1,last:new Date()});
+  assert.equal((await (await GET(request)).json()).promotion.id,lower._id);
+  active.maxViews = 2;
+  active.repeatMinutes = 60;
+  assert.equal((await (await GET(request)).json()).promotion.id,lower._id);
+  history[0].last = new Date(Date.now() - 61 * 60000);
+  assert.equal((await (await GET(request)).json()).promotion.id,active._id);
+  active.startsAt = new Date(Date.now() + 60000);
+  assert.equal((await (await GET(request)).json()).promotion.id,lower._id);
+  records.pop();
+  active.startsAt = null;
   assert.match(response.headers.get("cache-control"), /no-store/);
   assert.equal((await response.json()).promotion.id, "offer");
   active.isActive = false;
-  assert.equal((await (await GET()).json()).promotion, null);
+  assert.equal((await (await GET(request)).json()).promotion, null);
+  if (secret === undefined) delete process.env.NEXTAUTH_SECRET;
+  else process.env.NEXTAUTH_SECRET = secret;
 });
 const coupon = {
   isActive: true, scope: "public", perUserLimit: 1, allowedUsers: [], usedCount: 0,
@@ -101,3 +160,26 @@ test("empty copy, unexpected fields and invalid priorities are rejected", () => 
     assert.equal(promotionSchema.safeParse({ ...modal, ...changed }).success, false);
 });
 import { loadApplication } from "./scripts/test-load-application.mjs";
+
+test("manual paths and compact strip settings", async () => {
+  const { pathTargets, defaultStrip, formats } = await import("./lib/promotions/policy.ts");
+  assert.deepEqual(Object.keys(formats), ["popup","bar","float"]);
+  const draft = { ...modal, format:"bar", strip:defaultStrip, pages:["/", "/products", "/product/*", "/cart?step=3"] };
+  assert.equal(promotionSchema.safeParse(draft).success, true);
+  assert.equal(pathTargets("/cart", 2).includes("/cart?step=3"), false);
+  assert.equal(pathTargets("/cart", 3).includes("/cart?step=3"), true);
+  assert.ok(pathTargets("/product/" + encodeURIComponent("بازی"), 0).includes("/product/بازی"));
+  assert.ok(pathTargets("/product/test/", 0).includes("/product/*"));
+  assert.ok(!pathTargets("/products", 0).includes("/product/*"));
+  for (const path of ["https://example.com", "//example.com", "/product*", "/#hash", ""]) {
+    assert.equal(promotionSchema.safeParse({...draft,pages:[path]}).success,false);
+  }
+  for (const format of Object.keys(formats)) {
+    const strip = {...defaultStrip,accent:"#ffbb44",side:"right",radius:12};
+    const parsed = promotionSchema.parse({...draft,format,strip});
+    assert.deepEqual(JSON.parse(JSON.stringify(parsed.strip)),strip);
+  }
+  for (const bad of [{radius:33},{side:"center"},{accent:"red"},{height:70},{fontSize:8},{background:"url(test)"},{seconds:0}]) {
+    assert.equal(promotionSchema.safeParse({...draft,strip:{...defaultStrip,...bad}}).success,false);
+  }
+});

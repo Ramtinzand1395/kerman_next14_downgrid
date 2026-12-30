@@ -12,8 +12,8 @@ const text = (value: unknown, fallback: string) =>
   typeof value === "string" && value.trim() ? value.trim() : fallback;
 
 export function normalizeShippingSettings(value: any): StoreShippingSettingsValue {
-  const fee = Number(value?.localDelivery?.feeToman);
-  const localFee = Number.isSafeInteger(fee) && fee > 0 ? fee : DEFAULT_SHIPPING_SETTINGS.localDelivery.feeToman;
+  const fee = Number(value?.localDelivery?.feeToman ?? NaN);
+  const localFee = Number.isSafeInteger(fee) && fee >= 0 ? fee : DEFAULT_SHIPPING_SETTINGS.localDelivery.feeToman;
   const localTitle = text(
     value?.localDelivery?.title,
     DEFAULT_SHIPPING_SETTINGS.localDelivery.title,

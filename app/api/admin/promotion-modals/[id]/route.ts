@@ -13,8 +13,8 @@ export async function PATCH(req: Request, { params }: Context) {
   if (!mongoose.isValidObjectId(params.id)) return fail("شناسه نامعتبر است", 400);
   const { data, error } = await parseBody(req, promotionSchema);
   if (error) return error;
-  const coupon = await Coupon.findOne({ _id: data!.coupon, perUserLimit: 1 });
-  if (!coupon) return fail("کد این پیام باید برای هر کاربر فقط یک بار قابل استفاده باشد.", 422);
+  const coupon = data!.coupon && await Coupon.findOne({ _id: data!.coupon, perUserLimit: 1 });
+  if (data!.coupon && !coupon) return fail("کد این پیام باید برای هر کاربر فقط یک بار قابل استفاده باشد.", 422);
   const item = await PromotionModal.findOneAndUpdate({ _id: params.id, deletedAt: null },
     { $set: data! }, { returnDocument: "after", runValidators: true });
   return item ? ok(item) : fail("پیام پیدا نشد", 404);

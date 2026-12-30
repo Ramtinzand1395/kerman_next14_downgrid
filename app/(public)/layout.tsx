@@ -131,10 +131,10 @@ export default async function RootLayout({
           <Suspense fallback={null}><NavigationScroll /></Suspense>
           <CampaignProvider initial={campaign}>
           <CampaignTopBar />
+          <Suspense fallback={null}><PromotionModalHost /></Suspense>
           <CampaignTimerSlot slot="above-header" />
           <Navbar />
           <CampaignTimerSlot slot="below-header" />
-          <PromotionModalHost />
           <main id="content">{children}</main>
           </CampaignProvider>
           {/* <SpeedInsights /> */}
