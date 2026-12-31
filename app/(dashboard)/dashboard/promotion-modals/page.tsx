@@ -270,7 +270,7 @@ export default function PromotionModalsPage() {
                 value={form.pages?.join("\n") ?? ""}
                 onChange={event => setForm({...form,pages:event.target.value.split(/[\n,،]/)})} />
             </label>
-            <p className="text-xs leading-6 text-slate-600">هر مسیر را در یک خط بنویسید. برای صفحه اصلی <bdi dir="ltr">/</bdi>، برای همه محصولات <bdi dir="ltr">/product/*</bdi> و برای همه صفحات مجاز <bdi dir="ltr">/*</bdi> وارد کنید.</p>
+            <p className="text-xs leading-6 text-slate-600">هر مسیر را در یک خط بنویسید. برای صفحه اصلی <bdi dir="ltr">/</bdi>، برای همه محصولات <bdi dir="ltr">{"/product/*"}</bdi> و برای همه صفحات مجاز <bdi dir="ltr">{"/*"}</bdi> وارد کنید.</p>
 
 
             <div className="grid min-w-0 gap-3 sm:grid-cols-2">
